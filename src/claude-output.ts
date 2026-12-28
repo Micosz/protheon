@@ -1,11 +1,16 @@
+import { readFileSync, writeFileSync } from 'node:fs';
 import type { Quota } from './agent.ts';
 import { MAX_OUTPUT, type AgentOutput } from './codex-output.ts';
 
 const minutes: Record<string, number> = { five_hour: 300, seven_day: 10_080 };
 
-export function createClaudeParser() {
+/** `file` keeps the last known quota windows, because Claude reports them only with an answer. */
+export function createClaudeParser(file: string) {
   const commands = new Map<string, string>(); // Results name only the ID of their command.
   let limits: any;
+  try {
+    limits = { unifiedWindows: JSON.parse(readFileSync(file, 'utf8')) }; // Not the status: an old "rejected" must not fail a new run.
+  } catch {}
 
   /** Turns one parsed line of `claude -p --output-format stream-json` into Samut events. Unknown lines give none. */
   function parse(line: any): AgentOutput[] {
@@ -35,6 +40,11 @@ export function createClaudeParser() {
         });
       case 'rate_limit_event':
         limits = line.rate_limit_info;
+        try {
+          if (limits.unifiedWindows) writeFileSync(file, JSON.stringify(limits.unifiedWindows), { mode: 0o600 });
+        } catch (error) {
+          console.error('จำโควตาของ Claude ไม่ได้', error);
+        }
         return limits.isUsingOverage
           ? [{ type: 'notice', payload: { code: 'extra_usage', message: 'โควตาแพ็กเกจหมดแล้ว Claude กำลังใช้ usage credit ซึ่งคิดเงินเพิ่ม' } }]
           : [];

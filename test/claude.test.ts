@@ -97,6 +97,7 @@ test('a lost session is rebuilt, and quota comes from the last answer', async (t
   await app.send(chat.id, 'one');
   await app.finished(chat.id);
   assert.deepEqual((await app.request('GET', 'quota')).body.claude, { exhausted: false, windows: [{ minutes: 300, usedPercent: 35, resetsAt: 1900000000000 }] });
+  assert.equal((await createClaude(join(app.root, 'data')).quota())?.windows[0]?.usedPercent, 35); // Still known after a restart.
   app.mode('no-session');
   await app.send(chat.id, 'two');
   const rebuilt = await app.finished(chat.id);
@@ -110,6 +111,7 @@ test('a lost session is rebuilt, and quota comes from the last answer', async (t
   await app.send(chat.id, 'four');
   const out = await app.finished(chat.id);
   assert.equal(out.runs.at(-1).status, 'quota_exhausted');
+  assert.equal((await createClaude(join(app.root, 'data')).quota())?.exhausted, false); // An old refusal must not fail a new run.
   assert.equal(out.messages.at(-1).text, 'four'); // The CLI's error text is not an answer.
 });
 

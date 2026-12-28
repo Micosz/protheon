@@ -24,7 +24,7 @@ One Node.js process (Node 26 or later, macOS only) serves the page and API on `1
 
 | Path | Contents |
 |---|---|
-| `~/Library/Application Support/Samut/` | `samut.sqlite`, `attachments/`, `snapshots/`, `runs/`, `codex-home/`. Directories 0700, files 0600 |
+| `~/Library/Application Support/Samut/` | `samut.sqlite`, `attachments/`, `snapshots/`, `runs/`, `codex-home/`, `claude-quota.json`. Directories 0700, files 0600 |
 | `~/Samut/<chat-id>/` | Default workspace when the user does not choose one |
 
 `SAMUT_DATA_DIR`, `SAMUT_WORKSPACES_DIR` and `SAMUT_PORT` (default 4777) override these. Tests must set the first two to temporary folders. Only one Samut may use a data folder: it holds an exclusive SQLite lock, which macOS releases even after a crash. If the port is taken, exit with a clear message; do not choose another port.
@@ -304,7 +304,7 @@ claude -p --safe-mode --strict-mcp-config --setting-sources "" --output-format s
 | `result` | `usage` and completion, or failure if `is_error` |
 | `result` with `resume_target_not_found` | `session_missing` |
 
-Quota is known only after the first answer since Samut started.
+Quota comes only with an answer, so the last windows are kept in `claude-quota.json` in the data folder and shown after a restart, until they reset.
 
 ### Reviews
 

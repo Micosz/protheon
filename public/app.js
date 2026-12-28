@@ -417,7 +417,7 @@ async function showQuota() {
     textContent: quota[name]?.windows.length
       ? `${names[name]} ${quota[name].windows.map(({ minutes, usedPercent, resetsAt }) =>
         `ใช้ไป ${Math.round(usedPercent)}% ของรอบ ${span(minutes)}${resetsAt ? ` เริ่มใหม่ ${new Date(resetsAt).toLocaleString('th-TH', { dateStyle: 'medium', timeStyle: 'short' })}` : ''}`).join(', ')}`
-      : `${names[name]} ไม่ทราบโควตา`,
+      : name === 'claude' ? 'โควตา Claude จะแสดงหลังจาก Claude ตอบ' : `${names[name]} ไม่ทราบโควตา`,
   })));
 }
 

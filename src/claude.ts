@@ -62,7 +62,7 @@ function build(access: RunAccess, more: string[] = []) {
 const quote = (text: string) => `'${text.replaceAll("'", `'\\''`)}'`;
 
 export function createClaude(dataDir: string): Agent {
-  const { parse, quota } = createClaudeParser();
+  const { parse, quota } = createClaudeParser(join(dataDir, 'claude-quota.json'));
 
   const claude = (args: string[], env: Record<string, string>, cwd: string) => new Promise<{ missing: boolean; output: string }>((resolve) => {
     execFile('claude', args, { cwd, env: { ...childEnv(cwd), ...env }, timeout: 20_000, killSignal: 'SIGKILL', maxBuffer: 10_000_000 },
