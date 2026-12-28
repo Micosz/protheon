@@ -9,7 +9,15 @@ const args = process.argv.slice(2);
 appendFileSync(join(folder, 'calls.jsonl'), `${JSON.stringify({ args, env: process.env })}\n`);
 
 if (args[0] === '--version') console.log('codex-cli 9.9.9');
-else if (args[0] === 'login') process.exit(mode === 'signed-out' ? 1 : 0);
+else if (args[0] === 'app-server') {
+  const gone = mode === 'no-quota';
+  process.stdin.setEncoding('utf8').on('data', (chunk) => {
+    for (const { id } of chunk.trim().split('\n').map((line) => JSON.parse(line))) {
+      const window = { usedPercent: gone ? 100 : 7, windowDurationMins: 300, resetsAt: 1900000000 };
+      if (id) console.log(JSON.stringify({ id, result: id === 1 ? {} : { rateLimits: { primary: window, secondary: null, rateLimitReachedType: gone ? 'primary' : null } } }));
+    }
+  });
+} else if (args[0] === 'login') process.exit(mode === 'signed-out' ? 1 : 0);
 else if (args[0] === 'sandbox' && args.at(-2) === 'zsh') { // The read-only check.
   console.log(readFileSync('file.txt', 'utf8'));
   writeFileSync(join(args.at(-1), 'ok'), '');
@@ -29,6 +37,10 @@ else if (args[0] === 'sandbox' && args.at(-2) === 'zsh') { // The read-only chec
   if (mode === 'network') await new Promise((done) => get(`http://127.0.0.1:${port}`, (res) => res.resume().on('end', done)));
 } else if (mode === 'no-session' && args.includes('resume')) {
   console.error('Error: no rollout found for thread id');
+  process.exit(1);
+} else if (mode === 'no-quota') {
+  console.log(JSON.stringify({ type: 'thread.started', thread_id: 'x' }));
+  console.log(JSON.stringify({ type: 'turn.failed', error: { message: 'limit' } }));
   process.exit(1);
 } else if (mode === 'bad-config') {
   console.error('Error: invalid permission profile');

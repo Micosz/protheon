@@ -4,6 +4,7 @@ import { delimiter, join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { createCodex, permissionArgs } from '../src/codex.ts';
+import { fakeCodex } from './fake-agent.ts';
 import { client, tempFolder, testOptions } from './helper.ts';
 import { startServer } from '../src/server.ts';
 
@@ -20,7 +21,7 @@ async function startCodex(t: TestContext) {
   process.env.PATH = bin + delimiter + path;
   t.after(() => { process.env.PATH = path; });
 
-  const options = { ...testOptions(root), agents: { codex: createCodex(join(root, 'data')) } };
+  const options = { ...testOptions(root), agents: { codex: createCodex(join(root, 'data')), claude: fakeCodex } };
   const server = await startServer(options);
   t.after(() => server.stop());
   const calls = () => readFileSync(join(bin, 'calls.jsonl'), 'utf8').trim().split('\n').map((line) => JSON.parse(line));
@@ -93,6 +94,25 @@ test('CLI failures are readable', async (t) => {
   await app.send(chat.id, 'hello');
   const failed = (await app.finished(chat.id)).runs.at(-1);
   assert.deepEqual([failed.errorCode, failed.errorMessage], ['agent_failed', 'Error: invalid permission profile']);
+});
+
+test('running out of quota has its own status, and the message can go to the other agent', async (t) => {
+  const app = await startCodex(t);
+  const chat = await app.createChat();
+  assert.deepEqual((await app.request('GET', 'quota')).body, {
+    codex: { exhausted: false, windows: [{ minutes: 300, usedPercent: 7, resetsAt: 1900000000000 }] }, claude: null,
+  });
+  app.mode('no-quota');
+  const { body: { runId } } = await app.send(chat.id, 'hello');
+  const out = await app.finished(chat.id);
+  assert.deepEqual([out.runs[0].status, out.runs.length], ['quota_exhausted', 1]);
+  assert.match(out.runs[0].errorMessage, /หมดแล้ว ใช้ได้อีกครั้ง .*2573/);
+
+  assert.equal((await app.request('POST', `runs/${runId}/retry`, { agent: 'claude' })).status, 202);
+  const data = await app.finished(chat.id);
+  assert.deepEqual(data.messages.map((m: any) => m.author), ['user', 'claude']);
+  assert.match(data.messages[1].text, /^รับข้อความแล้ว: hello\n/);
+  for (const id of [runId, data.runs[1].id]) assert.equal((await app.request('POST', `runs/${id}/retry`, { agent: 'claude' })).status, 400);
 });
 
 test('a model name reaches the CLI, and nothing else can', async (t) => {

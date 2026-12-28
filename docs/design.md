@@ -115,7 +115,8 @@ JSON in and out, with camelCase field names. Errors are `{"error":{"code":"...",
 
 | Request | Does |
 |---|---|
-| `GET /api/status` | Agents (installed, signed in, sandbox check, quota), lease and backup state |
+| `GET /api/status` | Agents (installed, signed in, sandbox check), lease and backup state |
+| `GET /api/quota` | Quota of each agent, or null. Separate because reading it can take seconds |
 | `POST /api/status` | Checks the agents again, then returns the same as `GET` |
 | `GET /api/chats` | List, newest activity first |
 | `POST /api/chats` | `{title?, workspace?}` |
