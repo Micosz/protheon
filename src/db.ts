@@ -69,6 +69,29 @@ CREATE TABLE attachments (
 CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL) STRICT;
 `];
 
+function inTransaction<T>(sql: DatabaseSync, work: () => T): T {
+  sql.exec('BEGIN IMMEDIATE');
+  try {
+    const result = work();
+    sql.exec('COMMIT');
+    return result;
+  } catch (error) {
+    sql.exec('ROLLBACK');
+    throw error;
+  }
+}
+
+export function migrate(sql: DatabaseSync) {
+  const { user_version: version } = sql.prepare('PRAGMA user_version').get() as { user_version: number };
+  if (version > migrations.length) throw new Error('ข้อมูลนี้มาจาก Samut เวอร์ชันใหม่กว่า กรุณาอัปเดต Samut');
+  for (let i = version; i < migrations.length; i++) {
+    inTransaction(sql, () => {
+      sql.exec(migrations[i]!);
+      sql.exec(`PRAGMA user_version = ${i + 1}`);
+    });
+  }
+}
+
 export type Db = ReturnType<typeof openDb>;
 
 export function openDb(dataDir: string) {
@@ -89,28 +112,13 @@ export function openDb(dataDir: string) {
   const get = <T>(query: string, ...args: (string | number | null)[]) => sql.prepare(query).get(...args) as T | undefined;
   const all = <T>(query: string, ...args: (string | number | null)[]) => sql.prepare(query).all(...args) as T[];
   const run = (query: string, ...args: (string | number | null)[]) => sql.prepare(query).run(...args);
-  const transaction = <T>(work: () => T): T => {
-    sql.exec('BEGIN IMMEDIATE');
-    try {
-      const result = work();
-      sql.exec('COMMIT');
-      return result;
-    } catch (error) {
-      sql.exec('ROLLBACK');
-      throw error;
-    }
-  };
+  const transaction = <T>(work: () => T) => inTransaction(sql, work);
 
-  const version = get<{ user_version: number }>('PRAGMA user_version')!.user_version;
-  if (version > migrations.length) {
+  try {
+    migrate(sql);
+  } catch (error) {
     sql.close();
-    throw new Error('ข้อมูลนี้มาจาก Samut เวอร์ชันใหม่กว่า กรุณาอัปเดต Samut');
-  }
-  for (let i = version; i < migrations.length; i++) {
-    transaction(() => {
-      sql.exec(migrations[i]!);
-      sql.exec(`PRAGMA user_version = ${i + 1}`);
-    });
+    throw error;
   }
   return { get, all, run, transaction, close: () => sql.close() };
 }

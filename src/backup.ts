@@ -1,0 +1,220 @@
+import { createHash, randomUUID } from 'node:crypto';
+import { accessSync, constants, realpathSync, rmSync, statSync } from 'node:fs';
+import { chmod, copyFile, open, readdir, rename, rm, stat } from 'node:fs/promises';
+import { hostname } from 'node:os';
+import { isAbsolute, join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { migrate, type Db } from './db.ts';
+import { AppError } from './errors.ts';
+import { overlaps } from './workspace.ts';
+
+export type BackupInfo = { id: string; parentId: string | null; deviceId: string; deviceName: string; createdAt: number };
+
+const KEEP = 14;
+const DAY = 24 * 60 * 60 * 1000;
+const NAME = /^samut-(\d{4}-\d\d-\d\dT\d\d-\d\d-\d\d\.\d{3}Z)-([0-9a-f-]{36})\.sqlite$/;
+const stamp = () => new Date().toISOString().replaceAll(':', '-');
+const invalid = (message: string) => new AppError(400, 'invalid_backup', message);
+
+/** What a backup carries, in an order that satisfies foreign keys. */
+const tables = {
+  chats: 'id, title, workspace, network, created_at, updated_at',
+  runs: 'id, chat_id, agent, model, kind, status, error_code, error_message, prompt_seq, created_at, started_at, ended_at',
+  messages: 'chat_id, seq, run_id, author, kind, text, partial, created_at',
+  attachments: 'id, chat_id, run_id, name, size, created_at',
+};
+
+export function createBackups(options: { db: Db; dataDir: string; deviceName?: string }) {
+  const { db, dataDir } = options;
+  const setting = (key: string) => db.get<{ value: string }>('SELECT value FROM settings WHERE key = ?', key)?.value ?? null;
+  const save = (key: string, value: string | null) => (value === null
+    ? db.run('DELETE FROM settings WHERE key = ?', key)
+    : db.run('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT DO UPDATE SET value = excluded.value', key, value));
+  if (!setting('deviceId')) save('deviceId', randomUUID());
+  const device = { id: setting('deviceId')!, name: options.deviceName ?? hostname().replace(/\.local$/, '') };
+  const folder = () => setting('backupFolder');
+  let problem: string | null = null;
+  let running: Promise<string> | undefined;
+
+  /** Changes when anything a backup would carry changes. */
+  function digest() {
+    const hash = createHash('sha256');
+    for (const [table, columns] of Object.entries(tables)) {
+      for (const row of db.all(`SELECT ${columns} FROM ${table} ORDER BY rowid`)) hash.update(JSON.stringify(row));
+    }
+    return hash.digest('hex');
+  }
+
+  function setFolder(input: unknown, workspaces: string[]) {
+    if (input === '' || input === null) return save('backupFolder', null);
+    const bad = (message: string) => new AppError(400, 'invalid_input', message);
+    if (typeof input !== 'string' || !isAbsolute(input)) throw bad('กรุณาใส่ path เต็มของโฟลเดอร์สำรอง');
+    let path: string;
+    try {
+      path = realpathSync.native(input);
+      if (!statSync(path).isDirectory()) throw new Error('not a folder');
+      accessSync(path, constants.W_OK);
+    } catch {
+      throw bad('ไม่พบโฟลเดอร์สำรอง หรือเขียนลงไปไม่ได้');
+    }
+    if (overlaps(path, realpathSync.native(dataDir))) throw bad('โฟลเดอร์สำรองต้องอยู่แยกจากข้อมูลของ Samut');
+    // An agent there could read every chat, or change a backup.
+    if (workspaces.some((workspace) => overlaps(path, workspace))) throw bad('โฟลเดอร์สำรองต้องอยู่แยกจากโฟลเดอร์งานของแชต');
+    save('backupFolder', path);
+  }
+
+  const files = async (path: string) => (await readdir(path)).flatMap((name) => {
+    const match = NAME.exec(name);
+    return match ? [{ name, id: match[2]!, createdAt: Date.parse(match[1]!.replace(/T(\d\d)-(\d\d)-/, 'T$1:$2:')) }] : [];
+  }).sort((a, b) => b.name.localeCompare(a.name));
+
+  async function write(): Promise<string> {
+    const target = folder();
+    if (!target) throw new AppError(400, 'invalid_input', 'ยังไม่ได้เลือกโฟลเดอร์สำรอง');
+    const id = randomUUID();
+    const local = join(dataDir, `backup-${id}.tmp`);
+    const partial = join(target, `.samut-${id}.partial`);
+    try {
+      const content = digest();
+      // shortcut: this blocks Samut while it copies, move it to a worker if chats grow past about 1 GB.
+      db.run('VACUUM INTO ?', local);
+      await chmod(local, 0o600);
+      const copy = new DatabaseSync(local);
+      try {
+        copy.exec(`
+          PRAGMA foreign_keys = ON;
+          DELETE FROM run_events; DELETE FROM agent_state; DELETE FROM settings;
+          DELETE FROM attachments WHERE run_id IS NULL;
+          UPDATE runs SET before_snapshot = NULL, after_snapshot = NULL, pid = NULL, pid_started = NULL;
+          UPDATE runs SET status = 'failed', error_code = 'interrupted', error_message = 'สำรองไว้ระหว่างงานนี้กำลังทำ' WHERE status IN ('queued', 'running');
+          CREATE TABLE backup_info (id TEXT, parent_id TEXT, device_id TEXT, device_name TEXT, created_at INTEGER) STRICT;`);
+        copy.prepare('INSERT INTO backup_info VALUES (?, ?, ?, ?, ?)').run(id, setting('lastBackup'), device.id, device.name, Date.now());
+        copy.exec('PRAGMA journal_mode = DELETE; VACUUM'); // Deleted rows would otherwise stay readable in the file.
+        check(copy);
+      } finally {
+        copy.close();
+      }
+      await copyFile(local, partial);
+      const file = await open(partial, 'r+');
+      try {
+        await file.chmod(0o600);
+        await file.sync();
+      } finally {
+        await file.close();
+      }
+      await rename(partial, join(target, `samut-${stamp()}-${id}.sqlite`));
+      remember(id, content);
+      for (const old of (await files(target)).slice(KEEP)) await rm(join(target, old.name), { force: true });
+      return id;
+    } finally {
+      await rm(local, { force: true });
+      await rm(partial, { force: true }).catch(() => {});
+    }
+  }
+
+  function remember(id: string, content: string) {
+    db.transaction(() => {
+      save('lastBackup', id);
+      save('lastBackupAt', String(Date.now()));
+      save('lastBackupDigest', content);
+    });
+  }
+
+  function check(sql: DatabaseSync) {
+    const { integrity_check: result } = sql.prepare('PRAGMA integrity_check').get() as { integrity_check: string };
+    if (result !== 'ok' || sql.prepare('PRAGMA foreign_key_check').get()) throw invalid('ไฟล์สำรองเสียหาย');
+  }
+
+  function backUp(): Promise<string> {
+    return running ??= write().then((id) => { problem = null; return id; }, (error) => {
+      problem = error instanceof AppError ? error.message : 'สำรองข้อมูลไม่สำเร็จ ดูรายละเอียดใน Terminal';
+      if (!(error instanceof AppError)) console.error(error);
+      throw error instanceof AppError ? error : new AppError(500, 'backup_failed', problem);
+    }).finally(() => { running = undefined; });
+  }
+
+  /** Copies a backup next to the database and proves that it is whole. The caller deletes it. */
+  async function fetch(id: string): Promise<{ file: string; info: BackupInfo }> {
+    const source = folder() && (await files(folder()!)).find((file) => file.id === id);
+    if (!source) throw new AppError(404, 'not_found', 'ไม่พบไฟล์สำรองนี้');
+    const file = join(dataDir, `restore-${randomUUID()}.tmp`);
+    try {
+      await copyFile(join(folder()!, source.name), file);
+      await chmod(file, 0o600);
+      const sql = new DatabaseSync(file);
+      try {
+        check(sql);
+        const info = sql.prepare(
+          'SELECT id, parent_id AS parentId, device_id AS deviceId, device_name AS deviceName, created_at AS createdAt FROM backup_info').get() as BackupInfo;
+        if (info?.id !== id) throw invalid('ไฟล์สำรองเสียหาย');
+        migrate(sql);
+        return { file, info };
+      } finally {
+        sql.close();
+      }
+    } catch (error) {
+      rmSync(file, { force: true });
+      if (error instanceof AppError) throw error;
+      if (String(error).includes('เวอร์ชันใหม่กว่า')) throw invalid('ไฟล์สำรองนี้มาจาก Samut เวอร์ชันใหม่กว่า กรุณาอัปเดต Samut ก่อน');
+      console.error(error);
+      throw invalid('ไฟล์สำรองเสียหาย');
+    }
+  }
+
+  /** `isIdle` is asked right before the change, because fetching takes time. */
+  async function restore(id: string, isIdle: () => boolean) {
+    const busy = new AppError(409, 'run_active', 'มีงานกำลังทำอยู่ รอให้เสร็จหรือหยุดก่อนกู้คืน');
+    if (!isIdle()) throw busy;
+    const { file } = await fetch(id);
+    try {
+      if (!isIdle()) throw busy;
+      const kept = join(dataDir, `before-restore-${stamp()}.sqlite`);
+      db.run('VACUUM INTO ?', kept);
+      await chmod(kept, 0o600);
+      if (!isIdle()) throw busy;
+      // Rows are copied, not the file: a backup folder may be shared, so its schema and triggers are not trusted.
+      db.run('ATTACH ? AS backup', file);
+      try {
+        db.transaction(() => {
+          db.run('DELETE FROM chats');
+          for (const [table, columns] of Object.entries(tables)) db.run(`INSERT INTO main.${table} (${columns}) SELECT ${columns} FROM backup.${table} ORDER BY rowid`);
+        });
+      } finally {
+        db.run('DETACH backup');
+      }
+      remember(id, digest());
+    } finally {
+      await rm(file, { force: true });
+    }
+  }
+
+  async function list() {
+    if (!folder()) return [];
+    return (await files(folder()!)).map(({ id, createdAt }) => ({ id, createdAt }));
+  }
+
+  return {
+    setFolder, backUp, restore, list, folder,
+    status: async () => {
+      let backups: Awaited<ReturnType<typeof list>> = [];
+      let folderProblem: string | null = null;
+      try {
+        backups = await list();
+      } catch {
+        folderProblem = 'เปิดโฟลเดอร์สำรองไม่ได้';
+      }
+      return {
+        backupFolder: folder(), dailyBackup: setting('dailyBackup') !== '0', deviceName: device.name,
+        lastBackupAt: Number(setting('lastBackupAt')) || null, problem: folderProblem ?? problem, backups,
+      };
+    },
+    setDaily: (on: boolean) => save('dailyBackup', on ? null : '0'),
+    /** Call often; it does the work at most once a day, and only when something changed. */
+    async daily(now = Date.now()) {
+      if (!folder() || setting('dailyBackup') === '0' || now - Number(setting('lastBackupAt') ?? 0) < DAY) return;
+      if (setting('lastBackupDigest') === digest()) return;
+      await backUp().catch(() => {}); // The settings page shows the problem.
+    },
+    async idle() { await running?.catch(() => {}); },
+  };
+}

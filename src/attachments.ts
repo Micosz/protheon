@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { createWriteStream, mkdirSync, realpathSync, rmSync } from 'node:fs';
+import { createWriteStream, existsSync, mkdirSync, realpathSync, rmSync } from 'node:fs';
 import type { IncomingMessage } from 'node:http';
 import { join } from 'node:path';
 import { Transform } from 'node:stream';
@@ -81,7 +81,9 @@ export function createAttachments(db: Db, dataDir: string) {
     paths: (chatId: string, promptSeq: number) => db.all<{ id: string; name: string }>(
       `SELECT id, name FROM attachments
        WHERE run_id = (SELECT run_id FROM messages WHERE chat_id = ? AND seq = ?) ORDER BY created_at, rowid`, chatId, promptSeq)
-      .map(({ id, name }) => realpathSync.native(join(folderOf(chatId, id), name))),
+      .map(({ id, name }) => join(folderOf(chatId, id), name))
+      .filter((path) => existsSync(path)) // A restored chat has the names, not the files.
+      .map((path) => realpathSync.native(path)),
     forgetChat: (chatId: string) => rmSync(folderOf(chatId), { recursive: true, force: true }),
     cleanUp(now = Date.now()) {
       for (const { id } of db.all<{ id: string }>('SELECT id FROM attachments WHERE run_id IS NULL AND created_at < ?', now - DAY)) remove(id);

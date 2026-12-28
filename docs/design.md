@@ -141,12 +141,12 @@ JSON in and out, with camelCase field names. Errors are `{"error":{"code":"...",
 
 | Status | `code` |
 |---|---|
-| 400 | `invalid_input`, `invalid_workspace` |
+| 400 | `invalid_input`, `invalid_workspace`, `invalid_backup` |
 | 401, 403 | `no_session`, `bad_origin`, `bad_host` |
 | 404 | `not_found` |
 | 409 | `run_active`, `workspace_busy`, `workspace_missing`, `device_locked`, `backup_conflict` |
 | 413 | `too_large` |
-| 500 | `internal`, `restore_failed` |
+| 500 | `internal`, `restore_failed`, `backup_failed` |
 | 503 | `starting`, `agent_missing`, `agent_signed_out`, `sandbox_failed` |
 
 Limits: message 200,000 characters, attachment 25 MB, 10 attachments per message, title 200 characters. `model` must match `^[A-Za-z0-9._\[\]-]{1,64}$`; when absent, the CLI chooses. #3 and #11 always leave it out; #4 adds a text field for it.
@@ -374,7 +374,9 @@ Backups hold chats, runs and messages. Remove `run_events` from the copy before 
 | No | Yes | Offer to restore |
 | Yes | Yes | `backup_conflict`: the user picks one, and the other is kept as a file |
 
-Before restoring, check integrity and schema version (reject newer ones), and keep a copy of the local database. After restoring, clear `agent_state`, because sessions exist only on the device that made them. If a workspace is missing, ask the user to choose a folder before the next run.
+The backup folder must not overlap any workspace: an agent there could read every chat or change a backup.
+
+Before restoring, check integrity and schema version (reject newer ones), and keep a copy of the local database as `before-restore-<time>.sqlite` in the data folder. Copy the rows, not the file, so the backup's own schema and triggers never run. After restoring, clear `agent_state`, because sessions exist only on the device that made them. If a workspace is missing, ask the user to choose a folder before the next run.
 
 Sync can be slow, so the lease is a warning, not a guarantee.
 
