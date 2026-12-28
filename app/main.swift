@@ -1,0 +1,246 @@
+// Samut.app: a window for the local Samut server. It starts the server, shows its page, and stops it on quit.
+import Cocoa
+import WebKit
+
+final class App: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandlerWithReply {
+  let server = Process()
+  let log = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Logs/Samut.log")
+  var output = Data()
+  var origin: URL?
+  var ready = false
+  var waitingFolder: String?
+  var quitting = false
+  var window: NSWindow!
+  var web: WKWebView!
+
+  func applicationDidFinishLaunching(_ notification: Notification) {
+    NSWindow.allowsAutomaticWindowTabbing = false
+    NSApp.mainMenu = makeMenu()
+
+    let settings = WKWebViewConfiguration()
+    settings.websiteDataStore = .nonPersistent() // The session cookie must not outlive the server.
+    settings.userContentController.addScriptMessageHandler(self, contentWorld: .page, name: "samut")
+    web = WKWebView(frame: .zero, configuration: settings)
+    web.navigationDelegate = self
+    web.uiDelegate = self
+    web.loadHTMLString("<meta name='color-scheme' content='light dark'><p style='font:16px system-ui;text-align:center;margin-top:40vh'>กำลังเปิด Samut", baseURL: nil)
+
+    window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1160, height: 780),
+                      styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
+    window.title = "Samut"
+    window.minSize = NSSize(width: 480, height: 400)
+    window.isReleasedWhenClosed = false // Closing the window keeps the runs going.
+    window.contentView = web
+    window.center()
+    window.setFrameAutosaveName("main")
+    showWindow()
+    startServer()
+  }
+
+  func showWindow() {
+    window.makeKeyAndOrderFront(nil)
+    NSApp.activate(ignoringOtherApps: true)
+  }
+
+  func applicationShouldHandleReopen(_ app: NSApplication, hasVisibleWindows: Bool) -> Bool {
+    showWindow()
+    return false
+  }
+
+  // MARK: Server
+
+  func startServer() {
+    do {
+      try FileManager.default.createDirectory(at: log.deletingLastPathComponent(), withIntermediateDirectories: true)
+      FileManager.default.createFile(atPath: log.path, contents: nil, attributes: [.posixPermissions: 0o600])
+      let pipe = Pipe()
+      server.executableURL = URL(fileURLWithPath: "/bin/sh")
+      server.arguments = [Bundle.main.path(forResource: "start", ofType: "sh")!]
+      // Samut stops by itself if this app is killed.
+      server.environment = ProcessInfo.processInfo.environment.merging(["SAMUT_APP_PID": String(getpid())]) { $1 }
+      server.standardInput = FileHandle.nullDevice
+      server.standardOutput = pipe
+      server.standardError = try FileHandle(forWritingTo: log)
+      server.terminationHandler = { _ in DispatchQueue.main.async { self.serverEnded() } }
+      pipe.fileHandleForReading.readabilityHandler = { handle in
+        let data = handle.availableData
+        if data.isEmpty { handle.readabilityHandler = nil }
+        DispatchQueue.main.async { self.read(data) }
+      }
+      try server.run()
+    } catch {
+      fail(error.localizedDescription)
+    }
+  }
+
+  /// The server prints "login <url>" once it is ready. The URL holds a one-time token, so it is never logged.
+  func read(_ data: Data) {
+    output.append(data)
+    while let end = output.firstIndex(of: 10) {
+      let line = String(decoding: output[output.startIndex..<end], as: UTF8.self)
+      output.removeSubrange(output.startIndex...end)
+      if line.hasPrefix("login "), let url = URL(string: String(line.dropFirst(6))) {
+        origin = url
+        web.load(URLRequest(url: url))
+      }
+    }
+  }
+
+  func serverEnded() {
+    if quitting { return NSApp.reply(toApplicationShouldTerminate: true) }
+    let text = (try? String(contentsOf: log, encoding: .utf8)) ?? ""
+    fail(text.split(separator: "\n").suffix(3).joined(separator: "\n"))
+  }
+
+  func fail(_ reason: String) {
+    let alert = NSAlert()
+    alert.messageText = "Samut หยุดทำงาน"
+    alert.informativeText = "\(reason)\n\nดูทั้งหมดได้ที่ ~/Library/Logs/Samut.log"
+    alert.runModal()
+    NSApp.terminate(nil)
+  }
+
+  func applicationShouldTerminate(_ app: NSApplication) -> NSApplication.TerminateReply {
+    guard server.isRunning, !quitting else { return .terminateNow }
+    quitting = true
+    window.orderOut(nil)
+    server.terminate() // Samut stops its runs and makes a last backup first.
+    DispatchQueue.main.asyncAfter(deadline: .now() + 30) { app.reply(toApplicationShouldTerminate: true) }
+    return .terminateLater
+  }
+
+  // MARK: Page
+
+  func isSamut(_ scheme: String?, _ host: String?, _ port: Int?) -> Bool {
+    origin != nil && scheme == "http" && host == origin?.host && port == origin?.port
+  }
+
+  func webView(_ web: WKWebView, decidePolicyFor action: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+    let url = action.request.url
+    decisionHandler(url?.absoluteString == "about:blank" || isSamut(url?.scheme, url?.host, url?.port) ? .allow : .cancel)
+  }
+
+  func webView(_ web: WKWebView, didFinish navigation: WKNavigation!) {
+    guard isSamut(web.url?.scheme, web.url?.host, web.url?.port) else { return }
+    ready = true
+    if let folder = waitingFolder { waitingFolder = nil; open(folder: folder) }
+  }
+
+  func webViewWebContentProcessDidTerminate(_ web: WKWebView) { web.reload() }
+
+  /// The page may ask for two things only: a folder the user picks, and showing a path in Finder.
+  func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage,
+                             replyHandler: @escaping (Any?, String?) -> Void) {
+    let from = message.frameInfo.securityOrigin
+    guard message.frameInfo.isMainFrame, isSamut(from.protocol, from.host, from.port),
+          let body = message.body as? [String: String] else { return replyHandler(nil, "refused") }
+    if body["do"] == "pickFolder" {
+      pickFolder { replyHandler($0 ?? "", nil) }
+    } else if body["do"] == "reveal", let path = body["path"] {
+      NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)]) // Shows it, never runs it.
+      replyHandler("", nil)
+    } else {
+      replyHandler(nil, "refused")
+    }
+  }
+
+  func pickFolder(_ done: @escaping (String?) -> Void) {
+    let panel = NSOpenPanel()
+    panel.canChooseFiles = false
+    panel.canChooseDirectories = true
+    panel.canCreateDirectories = true
+    panel.prompt = "เลือก"
+    panel.message = "AI จะอ่านและแก้ไฟล์ได้เฉพาะในโฟลเดอร์งาน"
+    panel.beginSheetModal(for: window) { done($0 == .OK ? panel.url?.path : nil) }
+  }
+
+  func open(folder: String) {
+    showWindow()
+    guard ready else { waitingFolder = folder; return }
+    web.callAsyncJavaScript("window.dispatchEvent(new CustomEvent('samut-folder', { detail: path }))",
+                            arguments: ["path": folder], in: nil, in: .page)
+  }
+
+  /// A folder dropped on the Dock icon, or opened with Samut from Finder.
+  func application(_ app: NSApplication, open urls: [URL]) {
+    if let folder = urls.first(where: { $0.isFileURL && $0.hasDirectoryPath }) { waitingFolder = folder.path }
+    // This can arrive before the window exists.
+    DispatchQueue.main.async { if let folder = self.waitingFolder, self.ready { self.waitingFolder = nil; self.open(folder: folder) } }
+  }
+
+  func webView(_ web: WKWebView, runOpenPanelWith parameters: WKOpenPanelParameters, initiatedByFrame frame: WKFrameInfo,
+               completionHandler: @escaping ([URL]?) -> Void) {
+    let panel = NSOpenPanel()
+    panel.allowsMultipleSelection = parameters.allowsMultipleSelection
+    panel.prompt = "แนบ"
+    panel.beginSheetModal(for: window) { completionHandler($0 == .OK ? panel.urls : nil) }
+  }
+
+  func webView(_ web: WKWebView, runJavaScriptConfirmPanelWithMessage message: String, initiatedByFrame frame: WKFrameInfo,
+               completionHandler: @escaping (Bool) -> Void) {
+    let alert = NSAlert()
+    alert.messageText = message
+    alert.addButton(withTitle: "ตกลง")
+    alert.addButton(withTitle: "ยกเลิก")
+    alert.beginSheetModal(for: window) { completionHandler($0 == .alertFirstButtonReturn) }
+  }
+
+  // MARK: Menu
+
+  func press(_ id: String) {
+    showWindow()
+    guard ready else { return }
+    web.callAsyncJavaScript("document.getElementById(id).click()", arguments: ["id": id], in: nil, in: .page)
+  }
+  @objc func newChat() { press("new-chat") }
+  @objc func openSettings() { press("open-settings") }
+  @objc func reload() { if ready { web.reload() } }
+  @objc func openFolder() {
+    showWindow()
+    if window.attachedSheet == nil { pickFolder { if let folder = $0 { self.open(folder: folder) } } }
+  }
+
+  func makeMenu() -> NSMenu {
+    let bar = NSMenu()
+    func add(_ title: String, _ items: [NSMenuItem]) {
+      let menu = NSMenu(title: title)
+      menu.items = items
+      let holder = NSMenuItem()
+      holder.submenu = menu
+      bar.addItem(holder)
+    }
+    func item(_ title: String, _ action: Selector, _ key: String, _ modifiers: NSEvent.ModifierFlags = .command) -> NSMenuItem {
+      let item = NSMenuItem(title: title, action: action, keyEquivalent: key)
+      item.keyEquivalentModifierMask = modifiers
+      return item
+    }
+    add("Samut", [
+      item("เกี่ยวกับ Samut", #selector(NSApplication.orderFrontStandardAboutPanel(_:)), ""), .separator(),
+      item("ตั้งค่า…", #selector(openSettings), ","), .separator(),
+      item("ซ่อน Samut", #selector(NSApplication.hide(_:)), "h"),
+      item("ออกจาก Samut", #selector(NSApplication.terminate(_:)), "q"),
+    ])
+    add("ไฟล์", [
+      item("แชตใหม่", #selector(newChat), "n"),
+      item("เปิดโฟลเดอร์…", #selector(openFolder), "o"), .separator(),
+      item("ปิดหน้าต่าง", #selector(NSWindow.performClose(_:)), "w"),
+    ])
+    // Without these items the usual shortcuts do nothing in the page.
+    add("แก้ไข", [
+      item("เลิกทำ", Selector(("undo:")), "z"), item("ทำซ้ำ", Selector(("redo:")), "z", [.command, .shift]), .separator(),
+      item("ตัด", #selector(NSText.cut(_:)), "x"), item("คัดลอก", #selector(NSText.copy(_:)), "c"),
+      item("วาง", #selector(NSText.paste(_:)), "v"), item("เลือกทั้งหมด", #selector(NSText.selectAll(_:)), "a"),
+    ])
+    add("หน้าต่าง", [
+      item("ย่อ", #selector(NSWindow.performMiniaturize(_:)), "m"),
+      item("เต็มจอ", #selector(NSWindow.toggleFullScreen(_:)), "f", [.command, .control]),
+      item("โหลดใหม่", #selector(reload), "r"),
+    ])
+    return bar
+  }
+}
+
+let delegate = App()
+NSApplication.shared.delegate = delegate
+NSApplication.shared.setActivationPolicy(.regular)
+NSApplication.shared.run()

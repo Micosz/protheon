@@ -19,3 +19,11 @@ jobs:
       - run: npm ci --ignore-scripts
       - run: npm run typecheck
       - run: npm test
+      - run: sh test/app.sh
+        env:
+          SCREENSHOT: ${{ runner.temp }}/shot
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: shots
+          path: ${{ runner.temp }}/shot-*.png

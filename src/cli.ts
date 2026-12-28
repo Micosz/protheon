@@ -9,11 +9,11 @@ export function readPort(): number {
 }
 
 export async function runCli(readOptions: () => ServerOptions) {
-  let open = () => {};
-  process.on('SIGUSR2', () => open()); // Samut.app sends it when its icon is clicked again.
+  const app = Number(process.env.SAMUT_APP_PID);
   try {
     const server = await startServer(readOptions());
-    open = () => execFile('/usr/bin/open', [server.loginUrl()], (error) => {
+    // Samut.app reads this line and shows the page in its own window.
+    const open = () => app ? console.log(`login ${server.loginUrl()}`) : execFile('/usr/bin/open', [server.loginUrl()], (error) => {
       if (error) console.error('เปิดเบราว์เซอร์ไม่ได้ กด Enter เพื่อลองใหม่');
     });
     console.log(`Samut ทำงานอยู่ที่ http://127.0.0.1:${server.port}`);
@@ -25,7 +25,6 @@ export async function runCli(readOptions: () => ServerOptions) {
       void server.stop().then(() => process.exit(0));
     };
     for (const signal of ['SIGINT', 'SIGTERM'] as const) process.on(signal, stop);
-    const app = Number(process.env.SAMUT_APP_PID);
     if (app) {
       const watch = setInterval(() => {
         try {

@@ -92,6 +92,9 @@ dialog { width: min(32rem, calc(100vw - 2rem)); padding: 1.5rem; border: 1px sol
 dialog::backdrop { background: rgb(10 15 25 / .45); }
 dialog h2 { font-size: 1.15rem; }
 dialog label { display: block; margin-top: 1rem; font-weight: 600; }
+.pick { display: flex; gap: .4rem; }
+.pick button { flex: none; }
+.dropping #composer { outline: 2px dashed var(--pen); outline-offset: -4px; }
 dialog .check { font-weight: 400; }
 .check input { width: auto; }
 dialog .notice { margin-top: .4rem; font-size: .85rem; }

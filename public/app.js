@@ -7,6 +7,7 @@ let agents = [];
 let readOnly = false;
 let stream = null;
 let loading = 0;
+const native = window.webkit?.messageHandlers?.samut; // Only inside Samut.app.
 const changes = new Map(); // File lists already loaded, by run ID.
 
 function element(tag, props = {}, ...children) {
@@ -189,6 +190,7 @@ function draw() {
   $('pdf-hint').hidden = !attachments.some((file) => !file.runId && /\.pdf$/i.test(file.name));
 
   $('missing').hidden = !chat.workspaceMissing;
+  $('reveal').hidden = !native || chat.workspaceMissing;
 
   const busy = readOnly || runs.some((run) => run.status === 'running' || run.status === 'queued');
   $('stop').hidden = !runs.some((run) => run.status === 'running' || run.status === 'queued');
@@ -282,6 +284,28 @@ $('chat-dialog').addEventListener('submit', async (event) => {
   }
 });
 
+function useFolder(path) {
+  $('chat-workspace').value = path;
+  if (!editing && $('chat-title').value === 'แชตใหม่') $('chat-title').value = path.split('/').at(-1).slice(0, 200);
+}
+for (const button of document.querySelectorAll('[data-pick]')) {
+  button.hidden = !native;
+  button.addEventListener('click', async () => {
+    const path = await native.postMessage({ do: 'pickFolder' });
+    if (!path) return;
+    if (button.dataset.pick === 'chat-workspace') useFolder(path);
+    else $(button.dataset.pick).value = path;
+  });
+}
+if (native) $('workspace-help').textContent = 'เว้นว่างเพื่อให้ Samut สร้างโฟลเดอร์ใหม่ใน ~/Samut';
+$('reveal').addEventListener('click', guard(() => native.postMessage({ do: 'reveal', path: current.chat.workspace })));
+/** Samut.app sends this for "open folder" and for a folder dropped on its Dock icon. */
+window.addEventListener('samut-folder', ({ detail }) => {
+  if (readOnly || document.querySelector('dialog[open]')) return;
+  $('new-chat').click();
+  useFolder(detail);
+});
+
 $('network').addEventListener('change', guard(async () => {
   const { id } = current.chat;
   try {
@@ -328,9 +352,8 @@ $('review').addEventListener('click', guard(async () => {
   }
 }));
 $('attach').addEventListener('click', () => $('files').click());
-$('files').addEventListener('change', guard(async () => {
-  const files = [...$('files').files];
-  $('files').value = ''; // So the same file can be chosen again.
+async function attach(files) {
+  if (!current || readOnly) throw new Error('เปิดแชตก่อนแนบไฟล์');
   const { id } = current.chat;
   if (current.attachments.filter((file) => !file.runId).length + files.length > 10) throw new Error('แนบได้ไม่เกิน 10 ไฟล์ต่อข้อความ');
   const large = files.find((file) => file.size > 25 * 1024 * 1024);
@@ -341,6 +364,33 @@ $('files').addEventListener('change', guard(async () => {
   } finally {
     if (current?.chat.id === id) await openChat(id);
   }
+}
+$('files').addEventListener('change', guard(async () => {
+  const files = [...$('files').files];
+  $('files').value = ''; // So the same file can be chosen again.
+  await attach(files);
+}));
+$('text').addEventListener('paste', guard(async (event) => {
+  const files = [...event.clipboardData.files];
+  if (!files.length || event.clipboardData.types.includes('text/plain')) return; // Office apps add a picture to copied text.
+  event.preventDefault();
+  await attach(files);
+}));
+const dragsFiles = (event) => event.dataTransfer.types.includes('Files');
+document.addEventListener('dragover', (event) => {
+  if (!dragsFiles(event)) return;
+  event.preventDefault(); // Or the browser opens the file instead of the page.
+  document.body.classList.add('dropping');
+});
+document.addEventListener('dragleave', (event) => { if (!event.relatedTarget) document.body.classList.remove('dropping'); });
+document.addEventListener('drop', guard(async (event) => {
+  if (!dragsFiles(event)) return;
+  event.preventDefault();
+  document.body.classList.remove('dropping');
+  if ([...event.dataTransfer.items].some((item) => item.webkitGetAsEntry()?.isDirectory)) {
+    throw new Error(native ? 'ลากโฟลเดอร์ไปวางที่ไอคอน Samut ใน Dock เพื่อเปิดเป็นแชตใหม่' : 'แนบทั้งโฟลเดอร์ไม่ได้ เลือกเป็นโฟลเดอร์งานตอนสร้างแชตแทน');
+  }
+  await attach([...event.dataTransfer.files]);
 }));
 $('agent').addEventListener('change', () => { $('model').value = ''; }); // Each agent has its own model names.
 $('text').addEventListener('keydown', (event) => {

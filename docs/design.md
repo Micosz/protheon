@@ -20,6 +20,8 @@ How to build v1. The [spec (#1, Thai)](https://github.com/Micosz/samut/issues/1)
 
 One Node.js process (Node 26 or later, macOS only) serves the page and API on `127.0.0.1`, owns the SQLite database and starts agent processes. TypeScript runs directly in Node, so use erasable syntax only. There are no runtime dependencies. `typescript` and `@types/node` are allowed as dev dependencies for type checking. The page is plain HTML, CSS and JavaScript, with no build step.
 
+`app/main.swift` is Samut.app: one window with a `WKWebView` that starts this process, shows the same page, and stops the process on quit. `app/install.sh` compiles it on the user's Mac with Apple's Command Line Tools. Features belong in the page; the app holds only what a page cannot do.
+
 | Path | Contents |
 |---|---|
 | `~/Library/Application Support/Samut/` | `samut.sqlite`, `attachments/`, `snapshots/`, `runs/`, `codex-home/`. Directories 0700, files 0600 |
@@ -330,7 +332,9 @@ Any website open in the browser can send requests to `127.0.0.1`, and Samut can 
 4. Send `Content-Security-Policy: default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`, plus `X-Content-Type-Options: nosniff` and `Referrer-Policy: no-referrer`.
 5. Show agent text with `textContent`. v1 shows plain text with code blocks, not rendered Markdown. A test must fail if `public/` uses `innerHTML`, `outerHTML`, `insertAdjacentHTML` or `document.write`.
 
-**Workspace rules:** the user types or pastes a full path; an empty field means the default folder. A browser cannot give a page the real path of a picked folder, so v1 has no folder picker. The folder must already exist. Resolve it with `fs.realpathSync.native`, which also fixes letter case on macOS **[tested]**, and compare folders by device and inode while walking up the parents, not by text.
+**Samut.app:** the server prints `login <url>` to the app through a pipe instead of opening a browser; the app never writes it to the log. The app keeps cookies in memory only and refuses to load any other address. Its page can ask for two things through `webkit.messageHandlers.samut`: `pickFolder`, where the user chooses, and `reveal`, which shows a path in Finder and never opens it. Do not add a call that reads, writes or runs files.
+
+**Workspace rules:** the user types or pastes a full path; an empty field means the default folder. A browser cannot give a page the real path of a picked folder, so only Samut.app has a folder picker. A picked path goes through the same checks as a typed one. The folder must already exist. Resolve it with `fs.realpathSync.native`, which also fixes letter case on macOS **[tested]**, and compare folders by device and inode while walking up the parents, not by text.
 
 Reject `/`, the home folder or anything containing it, the default workspaces folder itself, anything containing or inside the Samut data folder, and these folders with everything inside them: `~/Library`, any hidden folder directly under home, and system folders (`/System`, `/Library`, `/usr`, `/bin`, `/sbin`, `/etc`, `/private`, `/Applications`). Folders inside a cloud drive are allowed, although macOS keeps them in `~/Library`: anything below `~/Library/CloudStorage/<drive>/` or `~/Library/Mobile Documents/<app>/`, but not those folders themselves.
 
@@ -388,5 +392,7 @@ Sync can be slow, so the lease is a warning, not a guarantee.
 ## 12. Tests
 
 Test through HTTP, with fake `claude` and `codex` programs first on `PATH`. The fakes save their arguments, environment and stdin, and replay scripted output: success, failure, quota, slow output, ignored SIGINT, broken JSON and unknown events. Use real SQLite and real temporary folders. Two things need a direct test instead: the function that renders message text, using a small stand-in for the DOM, and the escaping of Codex settings.
+
+`test/app.sh` builds Samut.app on a Mac, opens a folder with it, creates a chat and quits. CI runs it.
 
 `npm test` must use no quota, no network and no real CLI sign-in. `npm run test:sandbox` is separate: it uses the real CLIs with test files, and a person runs it. Its first part repeats the sandbox check and needs only an installed CLI. Its second part sends one short message through each real agent, checks that a planted config cannot loosen the sandbox, and checks sub-agents. That part needs a sign-in (a free ChatGPT account works for Codex) and uses a little quota.

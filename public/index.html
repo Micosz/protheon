@@ -34,6 +34,7 @@
       <section id="chat" hidden aria-labelledby="title">
         <header>
           <div><h1 id="title"></h1><p id="workspace"></p></div>
+          <button id="reveal" type="button" hidden>เปิดใน Finder</button>
           <label id="network-label"><input id="network" type="checkbox"> ให้คำสั่งต่อเน็ตได้</label>
           <button id="rename" type="button">เปลี่ยนชื่อ</button>
           <button id="delete" type="button">ลบแชต</button>
@@ -75,7 +76,7 @@
       <input id="chat-title" maxlength="200" required autocomplete="off">
       <div id="workspace-field">
         <label for="chat-workspace">โฟลเดอร์งาน</label>
-        <input id="chat-workspace" autocomplete="off" spellcheck="false" aria-describedby="workspace-help">
+        <div class="pick"><input id="chat-workspace" autocomplete="off" spellcheck="false" aria-describedby="workspace-help"><button type="button" data-pick="chat-workspace" hidden>เลือก…</button></div>
         <p id="workspace-help">วาง path เต็มของโฟลเดอร์ หรือเว้นว่างเพื่อให้ Samut สร้างโฟลเดอร์ใหม่ใน ~/Samut ใน Finder คลิกขวาที่โฟลเดอร์ กด Option ค้าง แล้วเลือกคัดลอกเป็นชื่อพาธ</p>
       </div>
       <p id="dialog-problem" role="alert"></p>
@@ -87,7 +88,7 @@
     <form>
       <h2 id="settings-title">ตั้งค่าการสำรองแชต</h2>
       <label for="backup-folder">โฟลเดอร์สำรอง</label>
-      <input id="backup-folder" autocomplete="off" spellcheck="false" aria-describedby="backup-help">
+      <div class="pick"><input id="backup-folder" autocomplete="off" spellcheck="false" aria-describedby="backup-help"><button type="button" data-pick="backup-folder" hidden>เลือก…</button></div>
       <p id="backup-help" class="notice">วาง path เต็ม เช่นโฟลเดอร์ใน Google Drive เว้นว่างคือไม่สำรอง</p>
       <label class="check"><input id="daily" type="checkbox"> สำรองทุกวันเมื่อมีอะไรเปลี่ยน</label>
       <p class="notice">ไฟล์สำรองไม่ได้เข้ารหัส คนที่เปิดโฟลเดอร์นี้ได้จะอ่านแชตได้ทั้งหมด และไม่มีไฟล์งาน ไฟล์แนบ จุดย้อนกลับ หรือการล็อกอินของ AI</p>
