@@ -3,6 +3,7 @@ import { renderText } from './render.js';
 const $ = (id) => document.getElementById(id);
 const names = { user: 'คุณ', claude: 'Claude', codex: 'Codex' };
 let current = null; // The open chat, as sent by GET /api/chats/:id.
+let agents = [];
 let stream = null;
 let loading = 0;
 const changes = new Map(); // File lists already loaded, by run ID.
@@ -57,9 +58,9 @@ async function loadChats() {
   return chats;
 }
 
-function entry(author, model, nodes) {
+function entry(author, label, nodes) {
   const article = element('article', { className: author }, element('h2', { textContent: names[author] }));
-  if (model) article.append(element('p', { className: 'notice', textContent: `รุ่น ${model}` }));
+  if (label) article.append(element('p', { className: 'notice', textContent: label }));
   article.append(...nodes);
   return article;
 }
@@ -144,11 +145,11 @@ function draw() {
     const mine = messages.filter((message) => message.runId === run.id);
     const asked = mine.filter((message) => message.author === 'user');
     return [
-      ...asked.map((message) => entry('user', null, [
+      ...asked.map((message) => entry('user', '', [
         ...renderText(message.text, document),
         ...attachments.filter((file) => file.runId === run.id).map((file) => element('p', { className: 'notice', textContent: `แนบ ${file.name}` })),
       ])),
-      entry(run.agent, run.model, answerNodes(run, events.filter((event) => event.runId === run.id), mine)),
+      entry(run.agent, [run.kind === 'review' && 'ตรวจงาน', run.model && `รุ่น ${run.model}`].filter(Boolean).join(' '), answerNodes(run, events.filter((event) => event.runId === run.id), mine)),
     ];
   }));
   log.querySelectorAll('details').forEach((node, i) => { node.open = opened.has(i); });
@@ -170,6 +171,14 @@ function draw() {
   $('stop').disabled = false;
   $('send').disabled = busy || !$('agent').options.length;
   $('delete').disabled = busy;
+
+  const answer = messages.findLast((message) => message.author !== 'user' && message.kind === 'chat');
+  const reviewer = agents.find(({ name }) => name === (answer?.author === 'codex' ? 'claude' : 'codex'));
+  $('review').textContent = `ให้ ${names[reviewer.name]} ตรวจ`;
+  $('review').hidden = !answer;
+  $('review').disabled = busy || !reviewer.available;
+  $('review').value = reviewer.name;
+  $('review-problem').textContent = answer && !reviewer.available ? `${names[reviewer.name]} ตรวจให้ไม่ได้: ${reviewer.problem.message}` : '';
 }
 
 async function openChat(id) {
@@ -279,6 +288,15 @@ $('composer').addEventListener('submit', guard(async (event) => {
   }
   if (current?.chat.id === id) await openChat(id);
 }));
+$('review').addEventListener('click', guard(async () => {
+  const { id } = current.chat;
+  $('review').disabled = true;
+  try {
+    await api('POST', `chats/${id}/review`, { agent: $('review').value });
+  } finally {
+    await openChat(id);
+  }
+}));
 $('attach').addEventListener('click', () => $('files').click());
 $('files').addEventListener('change', guard(async () => {
   const files = [...$('files').files];
@@ -312,7 +330,8 @@ document.addEventListener('visibilitychange', guard(async () => {
   else if (current) await openChat(current.chat.id);
 }));
 
-function showAgents({ agents }) {
+function showAgents(status) {
+  agents = status.agents;
   const chosen = $('agent').value;
   const available = agents.filter((agent) => agent.available);
   $('agent').replaceChildren(...available.map(({ name }) => element('option', { value: name, textContent: names[name] })));

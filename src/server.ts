@@ -60,6 +60,11 @@ function readTitle(value: unknown): string {
   return value.trim();
 }
 
+function readAgent(value: unknown): AgentName {
+  if (value !== 'claude' && value !== 'codex') throw bad('กรุณาเลือก AI');
+  return value;
+}
+
 function readModel(value: unknown): string | null {
   if (value === undefined || value === '') return null;
   if (typeof value !== 'string' || !/^[A-Za-z0-9._\[\]-]{1,64}$/.test(value)) throw bad('ชื่อรุ่นไม่ถูกต้อง');
@@ -208,12 +213,14 @@ export async function startServer(options: ServerOptions) {
       case 'POST chats/:id/messages': {
         const body = await readJson(req);
         const chat = findChat(id!);
-        if (body.agent !== 'claude' && body.agent !== 'codex') throw bad('กรุณาเลือก AI');
         if (typeof body.text !== 'string' || !body.text.trim()) throw bad('กรุณาพิมพ์ข้อความ');
         if (body.text.length > 200_000) throw new AppError(413, 'too_large', 'ข้อความยาวเกิน 200,000 ตัวอักษร');
-        return reply(202, {
-          runId: await runner.send(chat.id, body.agent, { text: body.text, attachmentIds: body.attachmentIds ?? [], model: readModel(body.model) }),
-        });
+        const message = { text: body.text, attachmentIds: body.attachmentIds ?? [] };
+        return reply(202, { runId: await runner.send(chat.id, readAgent(body.agent), readModel(body.model), message) });
+      }
+      case 'POST chats/:id/review': {
+        const body = await readJson(req);
+        return reply(202, { runId: await runner.send(findChat(id!).id, readAgent(body.agent), readModel(body.model)) });
       }
       case 'POST chats/:id/attachments':
         return reply(201, { attachment: await attachments.add(findChat(id!).id, req) });

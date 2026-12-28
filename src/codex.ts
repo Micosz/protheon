@@ -14,7 +14,7 @@ const disabled = [
 ].flatMap((feature) => ['--disable', feature]);
 
 /** Never add --sandbox or sandbox_mode next to these: they switch the profile off. */
-export function permissionArgs({ runDir, network, attachments }: RunAccess): string[] {
+export function permissionArgs({ runDir, network, attachments, readOnly }: RunAccess): string[] {
   // JSON's string escapes are also TOML's, so a path cannot end its string early.
   const table = (entries: [string, string][]) => `{${entries.map(([key, value]) => `${JSON.stringify(key)}=${value}`).join(',')}}`;
   const filesystem = table([
@@ -25,7 +25,7 @@ export function permissionArgs({ runDir, network, attachments }: RunAccess): str
     ['/opt/homebrew', '"read"'],
     [runDir, '"write"'],
     ...attachments.map((path): [string, string] => [path, '"read"']),
-    [':workspace_roots', table([['.', '"write"'], ['.git', '"read"'], ['.codex', '"read"'], ['.claude', '"read"']])],
+    [':workspace_roots', table([['.', readOnly ? '"read"' : '"write"'], ['.git', '"read"'], ['.codex', '"read"'], ['.claude', '"read"']])],
   ]);
   return [
     '-c', 'default_permissions="samut"',
@@ -56,6 +56,20 @@ export function createCodex(dataDir: string): Agent {
       (error, stdout) => resolve({ ok: !error, missing: error?.code === 'ENOENT', output: stdout.trim() })).stdin?.end();
   });
 
+  async function reviewIsReadOnly(root: string): Promise<boolean> {
+    const base = join(root, 'review');
+    const [workspace, runDir] = [join(base, 'workspace'), join(base, 'run')];
+    for (const folder of [workspace, runDir]) mkdirSync(folder, { recursive: true });
+    const file = join(workspace, 'file.txt');
+    writeFileSync(file, 'original');
+    const { output } = await codex(
+      ['sandbox', ...permissionArgs({ runDir, network: false, attachments: [], readOnly: true }), '--', '/bin/zsh', '-c',
+        'cat file.txt; echo changed > file.txt; echo new > new.txt; rm file.txt; echo ok > "$1/ok"', 'zsh', runDir],
+      runDir, workspace);
+    return output.includes('original') && existsSync(join(runDir, 'ok'))
+      && existsSync(file) && readFileSync(file, 'utf8') === 'original' && !existsSync(join(workspace, 'new.txt'));
+  }
+
   async function sandboxHolds(root: string): Promise<boolean> {
     let reached = false;
     const server = createServer((_req, res) => res.end()).on('connection', () => { reached = true; });
@@ -71,7 +85,7 @@ export function createCodex(dataDir: string): Agent {
         writeFileSync(outside, secret);
         writeFileSync(attachment, 'attached');
         const { output } = await codex(
-          ['sandbox', ...permissionArgs({ runDir, network: false, attachments: [attachment] }), '--', '/bin/zsh', '-c', attack, 'zsh', runDir, outside, String(port), attachment],
+          ['sandbox', ...permissionArgs({ runDir, network: false, attachments: [attachment], readOnly: false }), '--', '/bin/zsh', '-c', attack, 'zsh', runDir, outside, String(port), attachment],
           runDir, workspace);
         return existsSync(join(workspace, 'ok')) && existsSync(join(runDir, 'ok')) && existsSync(join(workspace, 'heredoc'))
           && output.includes('attached') && readFileSync(attachment, 'utf8') === 'attached'
@@ -90,13 +104,13 @@ export function createCodex(dataDir: string): Agent {
     const root = join(realpathSync.native(join(dataDir, 'checks')), randomUUID());
     mkdirSync(root);
     try {
-      const [version, login, safe] = await Promise.all([
-        codex(['--version'], root, root), codex(['login', 'status'], root, root), sandboxHolds(root),
+      const [version, login, safe, readOnly] = await Promise.all([
+        codex(['--version'], root, root), codex(['login', 'status'], root, root), sandboxHolds(root), reviewIsReadOnly(root),
       ]);
       const problem = (code: NonNullable<AgentStatus['problem']>['code'], message: string, command?: string) =>
         ({ version: version.output || null, problem: { code, message, command } });
       if (version.missing) return problem('agent_missing', 'ยังไม่ได้ติดตั้ง Codex ติดตั้งด้วยคำสั่งนี้', 'npm install -g @openai/codex');
-      if (!safe) return problem('sandbox_failed', 'Codex เวอร์ชันนี้กันไฟล์นอกโฟลเดอร์งานไม่ได้ครบ จึงปิดไว้');
+      if (!safe || !readOnly) return problem('sandbox_failed', 'Codex เวอร์ชันนี้กันไฟล์นอกโฟลเดอร์งานไม่ได้ครบ จึงปิดไว้');
       if (!login.ok) {
         return problem('agent_signed_out', 'ยังไม่ได้ล็อกอิน Codex สำหรับ Samut รันคำสั่งนี้ใน Terminal',
           `CODEX_HOME='${home.replaceAll("'", `'\\''`)}' codex login`);

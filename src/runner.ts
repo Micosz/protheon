@@ -26,6 +26,7 @@ type Job = {
   agentName: AgentName;
   agent: Agent;
   workspace: string;
+  kind: 'chat' | 'review';
   model: string | null;
   rebuilt: boolean;
   started: boolean;
@@ -37,6 +38,7 @@ type Job = {
   done: PromiseWithResolvers<void>;
 };
 
+const REVIEW = 'Review the latest assistant answer and the files it changed. List concrete problems, most serious first. Do not change files.';
 const DAY = 24 * 60 * 60 * 1000;
 
 export function createRunner(options: {
@@ -67,12 +69,12 @@ export function createRunner(options: {
     return { id: Number(lastInsertRowid), chatId, runId, type, payload, createdAt };
   };
 
-  const addMessage = (chatId: string, runId: string, author: string, text: string, partial: boolean) => {
+  const addMessage = (chatId: string, runId: string, author: string, text: string, partial: boolean, kind = 'chat') => {
     const { seq } = db.get<{ seq: number }>('SELECT coalesce(max(seq), 0) + 1 AS seq FROM messages WHERE chat_id = ?', chatId)!;
     db.run(
       `INSERT INTO messages (chat_id, seq, run_id, author, kind, text, partial, created_at)
-       VALUES (?, ?, ?, ?, 'chat', ?, ?, ?)`,
-      chatId, seq, runId, author, text, partial ? 1 : 0, Date.now());
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      chatId, seq, runId, author, kind, text, partial ? 1 : 0, Date.now());
     return seq;
   };
 
@@ -81,9 +83,9 @@ export function createRunner(options: {
       const ok = result.status === 'succeeded';
       const text = db.all<{ payload: string }>("SELECT payload FROM run_events WHERE run_id = ? AND type = 'text' ORDER BY id", runId)
         .map((row) => JSON.parse(row.payload).text).join('\n\n');
-      const { prompt_seq } = db.get<{ prompt_seq: number }>('SELECT prompt_seq FROM runs WHERE id = ?', runId)!;
-      const seen = text ? addMessage(chatId, runId, agent, text, !ok) : prompt_seq;
-      if (launched) db.run(
+      const { prompt_seq, kind } = db.get<{ prompt_seq: number; kind: string }>('SELECT prompt_seq, kind FROM runs WHERE id = ?', runId)!;
+      const seen = text ? addMessage(chatId, runId, agent, text, !ok, kind) : prompt_seq;
+      if (launched && kind === 'chat') db.run(
         `INSERT INTO agent_state (chat_id, agent, session_id, seen_seq) VALUES (?, ?, ?, ?)
          ON CONFLICT DO UPDATE SET session_id = excluded.session_id, seen_seq = excluded.seen_seq`,
         chatId, agent, ok ? result.sessionId ?? null : null, ok ? seen : 0);
@@ -100,7 +102,8 @@ export function createRunner(options: {
     events.forEach(options.onEvent);
   }
 
-  async function send(chatId: string, agentName: AgentName, message: { text: string; attachmentIds: unknown; model: string | null }): Promise<string> {
+  /** Without a message, the agent reviews the latest answer. */
+  async function send(chatId: string, agentName: AgentName, model: string | null, message?: { text: string; attachmentIds: unknown }): Promise<string> {
     const agent = agents[agentName];
     if (!agent) throw new AppError(503, 'agent_missing', 'ยังใช้ AI ตัวนี้ไม่ได้');
     const { problem } = await agent.check();
@@ -114,16 +117,23 @@ export function createRunner(options: {
       throw new AppError(409, 'run_active', 'แชตนี้กำลังทำงานอยู่');
     }
 
+    if (!message && !db.get("SELECT 1 FROM messages WHERE chat_id = ? AND author != 'user' AND kind = 'chat'", chatId)) {
+      throw new AppError(400, 'invalid_input', 'ยังไม่มีคำตอบให้ตรวจ');
+    }
+
     const runId = randomUUID();
+    const kind = message ? 'chat' : 'review';
     db.transaction(() => {
       const now = Date.now();
-      db.run(`INSERT INTO runs (id, chat_id, agent, model, kind, status, created_at) VALUES (?, ?, ?, ?, 'chat', 'queued', ?)`, runId, chatId, agentName, message.model, now);
-      db.run('UPDATE runs SET prompt_seq = ? WHERE id = ?', addMessage(chatId, runId, 'user', message.text, false), runId);
-      options.attachments.claim(chatId, message.attachmentIds, runId);
+      db.run(`INSERT INTO runs (id, chat_id, agent, model, kind, status, created_at) VALUES (?, ?, ?, ?, ?, 'queued', ?)`, runId, chatId, agentName, model, kind, now);
+      if (message) {
+        db.run('UPDATE runs SET prompt_seq = ? WHERE id = ?', addMessage(chatId, runId, 'user', message.text, false), runId);
+        options.attachments.claim(chatId, message.attachmentIds, runId);
+      }
       db.run('UPDATE chats SET updated_at = ? WHERE id = ?', now, chatId);
     });
     jobs.set(runId, {
-      runId, chatId, agentName, agent, model: message.model, workspace: row.workspace, rebuilt: false, started: false, launched: false, done: Promise.withResolvers(),
+      runId, chatId, agentName, agent, kind, model, workspace: row.workspace, rebuilt: false, started: false, launched: false, done: Promise.withResolvers(),
     });
     schedule();
     return runId;
@@ -168,7 +178,7 @@ export function createRunner(options: {
       if (!job.stopReason) return launch(job);
       result = { status: 'stopped' };
     }
-    await saveChanges(job);
+    if (job.kind === 'chat') await saveChanges(job);
     settle(job, result);
   }
 
@@ -193,6 +203,18 @@ export function createRunner(options: {
     schedule();
   }
 
+  async function saveBefore(job: Job) {
+    const before = await snapshots.take(job.workspace).catch((error) => {
+      console.error(error);
+      throw new AppError(500, 'snapshot_failed', 'เก็บจุดย้อนกลับไม่ได้ จึงไม่เริ่มงาน ดูรายละเอียดใน Terminal');
+    });
+    db.run('UPDATE runs SET before_snapshot = ? WHERE id = ?', before.id, job.runId);
+    if (before.skipped.length) {
+      const names = before.skipped.slice(0, 20).join(', ') + (before.skipped.length > 20 ? ` และอีก ${before.skipped.length - 20} ไฟล์` : '');
+      options.onEvent(saveEvent(job.chatId, job.runId, 'notice', { code: 'snapshot_skipped', message: `ไฟล์ใหญ่เกิน 50 MB จะย้อนกลับไม่ได้: ${names}` }));
+    }
+  }
+
   async function begin(job: Job) {
     job.started = true;
     try {
@@ -202,15 +224,7 @@ export function createRunner(options: {
         if (problem) throw new AppError(503, problem.code, problem.message);
       }
       recheckWorkspace(job.workspace, rules);
-      const before = await snapshots.take(job.workspace).catch((error) => {
-        console.error(error);
-        throw new AppError(500, 'snapshot_failed', 'เก็บจุดย้อนกลับไม่ได้ จึงไม่เริ่มงาน ดูรายละเอียดใน Terminal');
-      });
-      db.run('UPDATE runs SET before_snapshot = ? WHERE id = ?', before.id, job.runId);
-      if (before.skipped.length) {
-        const names = before.skipped.slice(0, 20).join(', ') + (before.skipped.length > 20 ? ` และอีก ${before.skipped.length - 20} ไฟล์` : '');
-        options.onEvent(saveEvent(job.chatId, job.runId, 'notice', { code: 'snapshot_skipped', message: `ไฟล์ใหญ่เกิน 50 MB จะย้อนกลับไม่ได้: ${names}` }));
-      }
+      if (job.kind === 'chat') await saveBefore(job);
       recheckWorkspace(job.workspace, rules);
       if (job.stopReason) return settle(job, { status: 'stopped' });
       launch(job);
@@ -232,12 +246,12 @@ export function createRunner(options: {
     const { runId, chatId, agentName, agent } = job;
     mkdirSync(join(runsDir, runId), { recursive: true, mode: 0o700 });
     const runDir = realpathSync.native(join(runsDir, runId));
-    const resumed = db.get<{ session_id: string | null }>(
+    const resumed = job.kind === 'review' ? null : db.get<{ session_id: string | null }>(
       'SELECT session_id FROM agent_state WHERE chat_id = ? AND agent = ?', chatId, agentName)?.session_id ?? null;
-    const { prompt_seq } = db.get<{ prompt_seq: number }>('SELECT prompt_seq FROM runs WHERE id = ?', runId)!;
-    const attachments = options.attachments.paths(chatId, prompt_seq);
-    const { file, args, env } = agent.command({ sessionId: resumed, runDir, network: Boolean(readChat(chatId)!.network), attachments, model: job.model });
-    const { text } = db.get<{ text: string }>('SELECT text FROM messages WHERE chat_id = ? AND seq = ?', chatId, prompt_seq)!;
+    const { prompt_seq } = db.get<{ prompt_seq: number | null }>('SELECT prompt_seq FROM runs WHERE id = ?', runId)!;
+    const attachments = prompt_seq === null ? [] : options.attachments.paths(chatId, prompt_seq);
+    const { file, args, env } = agent.command({ sessionId: resumed, runDir, network: Boolean(readChat(chatId)!.network), attachments, model: job.model, readOnly: job.kind === 'review' });
+    const text = db.get<{ text: string }>('SELECT text FROM messages WHERE chat_id = ? AND seq = ?', chatId, prompt_seq)?.text ?? REVIEW;
     const { prompt, omitted } = buildPrompt(db, {
       chatId, agentName, runDir, promptSeq: prompt_seq,
       request: attachments.length
@@ -332,12 +346,12 @@ export function createRunner(options: {
   }
 
   async function recover() {
-    const leftovers = db.all<{ id: string; chat_id: string; agent: string; pid: number | null; pid_started: string | null; started_at: number | null; workspace: string }>(
-      `SELECT r.id, chat_id, agent, pid, pid_started, started_at, workspace FROM runs r JOIN chats c ON c.id = chat_id
+    const leftovers = db.all<{ id: string; chat_id: string; agent: string; pid: number | null; pid_started: string | null; started_at: number | null; workspace: string; kind: string }>(
+      `SELECT r.id, chat_id, agent, kind, pid, pid_started, started_at, workspace FROM runs r JOIN chats c ON c.id = chat_id
        WHERE status IN ('queued', 'running')`);
     for (const run of leftovers) if (run.pid) await stopLeftover(run.pid, run.pid_started ?? '', run.started_at!);
     for (const run of leftovers) {
-      if (run.started_at) await saveChanges({ runId: run.id, chatId: run.chat_id, workspace: run.workspace });
+      if (run.started_at && run.kind === 'chat') await saveChanges({ runId: run.id, chatId: run.chat_id, workspace: run.workspace });
       finish(run.chat_id, run.id, run.agent, { status: 'failed', code: 'interrupted', message: 'Samut ปิดไประหว่างทำงาน' });
     }
     rmSync(runsDir, { recursive: true, force: true });
