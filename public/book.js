@@ -225,6 +225,8 @@ export function createBook(canvas, onPick) {
     gl.uniform1f(at.written, written);
     gl.uniform1f(at.hovered, hovered);
     gl.drawArraysInstanced(gl.TRIANGLES, 0, grid.length / 2, PANELS);
+    const D = (window.DBG ??= { n: 0 }); D.n++; D.size = [w, h]; D.unf = unfolded; D.wr = written; D.t = Math.round(performance.now());
+    const px = new Uint8Array(4 * 9); for (let i = 0; i < 9; i++) { const one = new Uint8Array(4); gl.readPixels(Math.round(w * .5), Math.round(h * (i + .5) / 9), 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, one); px.set(one, i * 4); } D.px = [...px].join(','); D.err = gl.getError(); D.lost = gl.isContextLost();
   }
 
   function step(now) {
@@ -292,7 +294,7 @@ export function createBook(canvas, onPick) {
         write();
         book.ready = true;
       }
-      wake();
+      wake(); (window.DBG ??= { n: 0 }).shown = performance.now() | 0; const e = gl.getExtension('WEBGL_debug_renderer_info'); window.DBG.r = e && gl.getParameter(e.UNMASKED_RENDERER_WEBGL);
     },
     /** Folds the book away. Resolves once it is closed. */
     hide: () => new Promise((resolve) => {
