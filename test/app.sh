@@ -21,10 +21,8 @@ sh "$repo/app/install.sh" "$work"
 open -a "$app" --env SAMUT_DATA_DIR="$work/data" --env SAMUT_WORKSPACES_DIR="$work/workspaces" --env SAMUT_PORT=4788 "$folder"
 wait_for answers
 sleep 5 # The page asks for the chat's name once it has loaded.
-[ -z "${SCREENSHOT:-}" ] || screencapture -x "$SCREENSHOT-1.png"
 osascript -e 'tell application "System Events" to key code 36' # Return creates the chat.
 sleep 3
-[ -z "${SCREENSHOT:-}" ] || screencapture -x "$SCREENSHOT-2.png"
 osascript -e 'tell application id "io.github.micosz.samut" to quit'
 wait_for gone
 
