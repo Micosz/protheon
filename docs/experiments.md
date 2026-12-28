@@ -33,6 +33,27 @@ default_permissions = "hub"
 enabled = false
 ```
 
+ทดลองเพิ่มหลังรีวิว:
+
+| เรื่องที่ลอง | ผล |
+|---|---|
+| สร้าง `.git`, `.codex`, `.claude`, `.agents` ที่ยังไม่มีอยู่ รวมถึงสะกด `.Codex` และ `.GIT` | ถูกบล็อก |
+| โฟลเดอร์งานและโฟลเดอร์ของงานที่ชื่อมีช่องว่าง | ใช้ได้ |
+| `codex sandbox` กับ `CODEX_HOME` ว่างและยังไม่ล็อกอิน | ใช้ได้ |
+| ค่า profile ที่ TOML พัง | Codex หยุดพร้อม error ไม่รันต่อ |
+| `--ignore-user-config` กับ `CODEX_HOME` เดิม | **ยังโหลด `AGENTS.md` และ skills ส่วนตัว** |
+| `CODEX_HOME` แยก | ไม่โหลด `AGENTS.md` และ skills ใน `~/.codex` แต่ยังเห็นชื่อ skills ใน `~/.agents/skills` |
+| `--strict-config` กับการปิด feature ตามเอกสารออกแบบ | รันได้ แต่ยังมีเครื่องมือ sub-agent |
+| `codex login status` | ล็อกอินแล้ว exit 0, ยังไม่ล็อกอิน exit 1 |
+| resume session ที่ไม่มี | exit 1 ไม่มี JSON |
+
+ตัวอย่างผลลัพธ์: [`codex-exec.jsonl`](../experiments/codex-exec.jsonl) และ [`codex-exec-failed.jsonl`](../experiments/codex-exec-failed.jsonl)
+
+ยังไม่ได้ทดลอง:
+- [ ] ล็อกอินและส่งข้อความด้วย `CODEX_HOME` แยก
+- [ ] sub-agent ทำงานอยู่ใน sandbox เดียวกัน
+- [ ] ผลลัพธ์จริงเมื่อโควตาหมด
+
 ข้อที่ต้องระวัง:
 - ห้ามใส่ `--sandbox` คู่กับ profile เพราะจะกลับไปใช้ระบบเก่า
 - permission profile ยังเป็น beta จึงต้องทดสอบ sandbox ซ้ำเมื่อ Codex เปลี่ยนเวอร์ชัน

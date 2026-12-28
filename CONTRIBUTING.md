@@ -9,7 +9,7 @@
 
 ## Setup
 
-You need macOS, Node.js 26 or later, and Git. Normal development and `npm test` use fake agents, so no Claude or ChatGPT account is needed. Issue #3 adds the `npm` commands.
+You need macOS, Node.js 26 or later, and Git. `npm test` uses fake agents, so most issues need no Claude or ChatGPT account. #2 needs a paid Claude plan. #11 needs a ChatGPT account; a free one works. #4, #7 and #8 need both agents for their final check. Issue #3 adds the `npm` commands.
 
 Real-agent checks need `claude` or `codex` installed and signed in with **your own** account. Never share a sign-in or token.
 
@@ -26,5 +26,5 @@ Real-agent checks need `claude` or `codex` installed and signed in with **your o
 - `npm test` and `npm run typecheck` pass.
 - No new runtime dependency.
 - No real chat, account detail, token or personal path is in code, fixtures, logs or screenshots.
-- A change to an adapter or sandbox includes `npm run test:sandbox` output, with personal paths removed.
+- A change to an adapter or sandbox includes `npm run test:sandbox` output from someone signed in to that agent, with personal paths removed.
 - Another person has reviewed it.
