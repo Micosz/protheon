@@ -7,7 +7,7 @@ export type AgentOutput =
   | { type: 'completed' }
   | { type: 'failed'; message: string };
 
-const MAX_OUTPUT = 20_000;
+export const MAX_OUTPUT = 20_000;
 
 /** Turns one parsed line of `codex exec --json` into Samut events. Unknown lines give none. */
 export function parseCodex(line: any): AgentOutput[] {

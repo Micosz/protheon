@@ -1,0 +1,65 @@
+import type { Quota } from './agent.ts';
+import { MAX_OUTPUT, type AgentOutput } from './codex-output.ts';
+
+const minutes: Record<string, number> = { five_hour: 300, seven_day: 10_080 };
+
+export function createClaudeParser() {
+  const commands = new Map<string, string>(); // Results name only the ID of their command.
+  let limits: any;
+
+  /** Turns one parsed line of `claude -p --output-format stream-json` into Samut events. Unknown lines give none. */
+  function parse(line: any): AgentOutput[] {
+    switch (line?.type) {
+      case 'system':
+        return line.subtype === 'init' ? [{ type: 'session', sessionId: String(line.session_id) }] : [];
+      case 'assistant':
+        if (line.message.model === '<synthetic>') return []; // The CLI's own error text. The result line has it too.
+        return line.message.content.flatMap((block: any): AgentOutput[] => {
+          if (block.type === 'text' && block.text) return [{ type: 'text', payload: { text: block.text } }];
+          if (block.type !== 'tool_use' || block.name !== 'Bash') return [];
+          commands.set(block.id, String(block.input.command));
+          return [{ type: 'command', payload: { id: block.id, command: String(block.input.command) } }];
+        });
+      case 'user':
+        if (!Array.isArray(line.message.content)) return [];
+        return line.message.content.flatMap((block: any): AgentOutput[] => {
+          const command = commands.get(block.tool_use_id);
+          if (block.type !== 'tool_result' || command === undefined) return [];
+          commands.delete(block.tool_use_id);
+          const text = typeof block.content === 'string' ? block.content : (block.content ?? []).map((part: any) => part.text ?? '').join('\n');
+          const [, code, output] = /^Exit code (\d+)\n?([^]*)$/.exec(text) ?? [];
+          return [{
+            type: 'command',
+            payload: { id: block.tool_use_id, command, exitCode: block.is_error ? Number(code ?? 1) : 0, output: (block.is_error ? output ?? text : text).slice(0, MAX_OUTPUT) },
+          }];
+        });
+      case 'rate_limit_event':
+        limits = line.rate_limit_info;
+        return limits.isUsingOverage
+          ? [{ type: 'notice', payload: { code: 'extra_usage', message: 'โควตาแพ็กเกจหมดแล้ว Claude กำลังใช้ usage credit ซึ่งคิดเงินเพิ่ม' } }]
+          : [];
+      case 'result': {
+        if (line.startup_failure_reason === 'resume_target_not_found') return []; // Saying nothing means a missing session.
+        if (line.is_error || line.subtype !== 'success') return [{ type: 'failed', message: String(line.result || line.errors?.join('\n') || '') }];
+        const { input_tokens = 0, cache_creation_input_tokens = 0, cache_read_input_tokens = 0, output_tokens = 0 } = line.usage ?? {};
+        return [
+          { type: 'usage', payload: { inputTokens: input_tokens + cache_creation_input_tokens + cache_read_input_tokens, cachedInputTokens: cache_read_input_tokens, outputTokens: output_tokens } },
+          { type: 'completed' },
+        ];
+      }
+      default:
+        return [];
+    }
+  }
+
+  /** As of the last answer. A window that has reset since then is left out. */
+  function quota(): Quota | null {
+    const windows = Object.entries<any>(limits?.unifiedWindows ?? {})
+      .map(([name, { utilization, resetsAt }]) => ({ minutes: minutes[name]!, usedPercent: Math.round(utilization * 100), resetsAt: resetsAt * 1000 }))
+      .filter((window) => window.minutes && window.resetsAt > Date.now());
+    const exhausted = limits?.status === 'rejected' && !limits.isUsingOverage && !(limits.resetsAt * 1000 <= Date.now());
+    return windows.length || exhausted ? { exhausted, windows } : null;
+  }
+
+  return { parse, quota };
+}

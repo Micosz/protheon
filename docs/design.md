@@ -1,6 +1,6 @@
 # Samut v1 design
 
-How to build v1. The [spec (#1, Thai)](https://github.com/Micosz/samut/issues/1) says what and why; this file says how. If they disagree, ask in the issue before coding. Evidence for claims marked **[tested]** is in [experiments.md](experiments.md). Values marked **[provisional]** depend on the Claude experiment (#2).
+How to build v1. The [spec (#1, Thai)](https://github.com/Micosz/samut/issues/1) says what and why; this file says how. If they disagree, ask in the issue before coding. Evidence for claims marked **[tested]** is in [experiments.md](experiments.md).
 
 **Security first:** if a rule here cannot be met, stop and ask. Do not ship a weaker version.
 
@@ -273,34 +273,36 @@ Output is one JSON object per line. Real samples are `experiments/codex-exec.jso
 - **Missing session:** resume exits 1 before any `thread.started`, with plain text on stderr. **[tested]** Treat that as `session_missing`.
 - **Out of quota:** not seen yet, so do not match message text. After `turn.failed`, read the quota. If `ordinaryUsageAllowed` is false or `rateLimitReachedType` is set, use `quota_exhausted`.
 
-### Claude [provisional]
+### Claude
 
-Start from this and correct it from the results of #2:
+**[tested]** with Claude Code 2.1.337. `src/claude.ts` has the exact settings.
 
 ```text
-claude -p --safe-mode --strict-mcp-config --output-format stream-json --verbose
-  --permission-mode acceptEdits --settings SETTINGS_JSON
-  [--resume SESSION_ID] [--model MODEL]
+claude -p --safe-mode --strict-mcp-config --setting-sources "" --output-format stream-json --verbose
+  --permission-mode acceptEdits --permission-prompts none --tools TOOLS --settings SETTINGS_JSON
+  [--model=MODEL] [--resume=SESSION_ID]
 ```
 
-```json
-{
-  "permissions": {
-    "blockReadsOutsideWorkingDirectories": true,
-    "blockWritesOutsideWorkingDirectories": true
-  },
-  "sandbox": {
-    "enabled": true,
-    "failIfUnavailable": true,
-    "autoAllowBashIfSandboxed": true,
-    "allowUnsandboxedCommands": false
-  }
-}
-```
+- **File tools** run outside the sandbox. `blockReadsOutsideWorkingDirectories` and `blockWritesOutsideWorkingDirectories` hold them, and `Edit(...)` deny rules protect `.git`, `.codex`, `.claude`, the run folder and attachments. Those rules are patterns, so never put a user's path in them.
+- **Commands** run in the sandbox: `allowUnsandboxedCommands: false`, `failIfUnavailable: true`, `strictAllowlist: true`. **Network on** changes only `allowedDomains` from `[]` to `["*"]`.
+- **Tools:** Bash, Read, Glob, Grep, WebSearch, and for chats also Edit, Write and NotebookEdit. Not WebFetch: it runs outside the sandbox, so it would ignore the network switch.
+- **Temporary files:** a private `/private/tmp/samut-XXXXXX` for each run, removed afterwards. Claude silently ignores a longer path and uses a folder it shares with the user's other sessions.
+- Reject a workspace with `*`, `?`, `[` or `]` in its path: the read block does not cover commands there.
+- The user's normal sign-in is used, so there is no separate `CLAUDE_CONFIG_DIR`. `claude auth status` must report `claude.ai`; an API account would be charged for each message.
+- Never use `--bare` (it ignores the plan sign-in) or `bypassPermissions`. Never read or copy Claude's credentials.
+- Commands run in process groups of their own, so a forced stop must kill the whole process tree.
+- Put a line break before a prompt that starts with `/`, or Claude may run it as one of its own commands.
 
-#2 must also compare `--safe-mode` with a separate `CLAUDE_CONFIG_DIR` for keeping personal settings out.
+| Claude line | Samut |
+|---|---|
+| `system`, `init` | Session ID is `session_id` |
+| `assistant` → `text` | `text`, unless the model is `<synthetic>` (the CLI's own error text) |
+| `assistant` → `tool_use` `Bash`, `user` → `tool_result` | `command` |
+| `rate_limit_event` | Quota; a `notice` if usage credits are being spent |
+| `result` | `usage` and completion, or failure if `is_error` |
+| `result` with `resume_target_not_found` | `session_missing` |
 
-Never use `--bare` (it ignores the plan sign-in) or `bypassPermissions`. Never read or copy Claude's credentials.
+Quota is known only after the first answer since Samut started.
 
 ### Reviews
 
@@ -316,7 +318,7 @@ Run this at every start, before every message is accepted (it takes about 0.2 se
 4. cannot reach a test server that Samut opens on `127.0.0.1`;
 5. can read, but not change, an attachment.
 
-For Codex, run `codex sandbox -c ... -- COMMAND` with the same `CODEX_HOME` and profile as a real run. It needs no sign-in and uses no quota. **[tested]** #2 decides how to do this for Claude. If the check fails, disable that agent and return `sandbox_failed`. Never fall back to running without a sandbox.
+For Codex, run `codex sandbox -c ... -- COMMAND` with the same `CODEX_HOME` and profile as a real run. It needs no sign-in and uses no quota. **[tested]** For Claude, start the real CLI with the same settings, an empty `CLAUDE_CONFIG_DIR` and a stand-in API on `127.0.0.1` that orders exact tool calls (`src/claude-check.ts`); check the file tools too. It takes about 0.8 seconds. **[tested]** If the check fails, disable that agent and return `sandbox_failed`. Never fall back to running without a sandbox.
 
 ## 8. Web security
 

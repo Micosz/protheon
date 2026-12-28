@@ -30,12 +30,23 @@ export function signalGroup(pid: number, signal: NodeJS.Signals | 0): boolean {
   }
 }
 
+/** Also stops the agent's commands, which Claude starts in groups of their own. False when nothing was left. */
+export function killTree(pid: number): boolean {
+  const processes = ps('-Ao', 'pid=,ppid=,pgid=').trim().split('\n').map((line) => line.trim().split(/\s+/).map(Number) as [number, number, number]);
+  const found = new Set([pid]);
+  const groups = new Set([pid]);
+  for (const id of found) { // It also visits what is added on the way.
+    for (const [child, parent, group] of processes) if (parent === id) { found.add(child); groups.add(group); }
+  }
+  return [...groups].map((group) => signalGroup(group, 'SIGKILL')).some(Boolean);
+}
+
 /** Stops an agent left behind by a killed Samut. Throws if it survives. */
 export async function stopLeftover(pid: number, started: string, savedAt: number) {
   if (savedAt < Date.now() - uptime() * 1000) return; // The Mac restarted since, so this ID belongs to something else.
   const now = startTime(pid);
   if (now && now !== started) return; // The ID was reused.
-  if (!signalGroup(pid, 'SIGKILL')) return;
+  if (!killTree(pid)) return;
   for (let i = 0; i < 50; i++) {
     if (!signalGroup(pid, 0)) return;
     await sleep(100);

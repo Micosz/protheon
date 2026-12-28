@@ -7,7 +7,7 @@ import type { Attachments } from './attachments.ts';
 import type { Db } from './db.ts';
 import { AppError } from './errors.ts';
 import { buildPrompt } from './history.ts';
-import { childEnv, signalGroup, startTime, stopLeftover } from './process-group.ts';
+import { childEnv, killTree, signalGroup, startTime, stopLeftover } from './process-group.ts';
 import type { Snapshots } from './snapshot.ts';
 import { overlaps, recheckWorkspace, type WorkspaceRules } from './workspace.ts';
 
@@ -270,7 +270,7 @@ export function createRunner(options: {
       'SELECT session_id FROM agent_state WHERE chat_id = ? AND agent = ?', chatId, agentName)?.session_id ?? null;
     const { prompt_seq } = db.get<{ prompt_seq: number | null }>('SELECT prompt_seq FROM runs WHERE id = ?', runId)!;
     const attachments = prompt_seq === null ? [] : options.attachments.paths(chatId, prompt_seq);
-    const { file, args, env } = agent.command({ sessionId: resumed, runDir, network: Boolean(readChat(chatId)!.network), attachments, model: job.model, readOnly: job.kind === 'review' });
+    const { file, args, env, cleanUp } = agent.command({ sessionId: resumed, workspace: job.workspace, runDir, network: Boolean(readChat(chatId)!.network), attachments, model: job.model, readOnly: job.kind === 'review' });
     const text = db.get<{ text: string }>('SELECT text FROM messages WHERE chat_id = ? AND seq = ?', chatId, prompt_seq)?.text ?? REVIEW;
     const { prompt, omitted } = buildPrompt(db, {
       chatId, agentName, runDir, promptSeq: prompt_seq,
@@ -306,7 +306,7 @@ export function createRunner(options: {
       if (ended || !pid) return;
       signalGroup(pid, 'SIGINT');
       timers.push(setTimeout(signalGroup, options.stopDelayMs, pid, 'SIGTERM'));
-      timers.push(setTimeout(signalGroup, options.stopDelayMs * 2, pid, 'SIGKILL'));
+      timers.push(setTimeout(killTree, options.stopDelayMs * 2, pid));
     };
     timers.push(setTimeout(stop, options.timeoutMs, job, 'timeout'));
 
@@ -344,6 +344,7 @@ export function createRunner(options: {
       if (ended) return;
       ended = true;
       timers.forEach(clearTimeout);
+      cleanUp?.();
       readLine(rest);
       if (job.stopReason === 'stopped') void complete(job, { status: 'stopped' });
       else if (job.stopReason === 'timeout') void complete(job, { status: 'failed', code: 'timeout', message: 'งานใช้เวลานานเกินกำหนด จึงถูกหยุด' });
@@ -362,7 +363,8 @@ export function createRunner(options: {
       timers.push(setTimeout(() => { child.stdout.destroy(); child.stderr.destroy(); }, 1000));
     });
     child.on('close', end);
-    child.stdin.end(prompt);
+    // Claude runs text that starts with a slash as one of its own commands.
+    child.stdin.end(prompt.startsWith('/') ? `\n${prompt}` : prompt);
   }
 
   async function recover() {
