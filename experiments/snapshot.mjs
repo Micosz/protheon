@@ -1,0 +1,21 @@
+import {execFileSync as x} from 'node:child_process'; import fs from 'node:fs'; import path from 'node:path'; import assert from 'node:assert'; import os from 'node:os';
+const T=fs.mkdtempSync(path.join(os.tmpdir(),'snap-')), W=T+'/work', G=T+'/snap.git', OUT=T+'/outside'; fs.mkdirSync(W+'/sub',{recursive:true}); fs.mkdirSync(OUT);
+const env={PATH:process.env.PATH,HOME:T,GIT_CONFIG_GLOBAL:'/dev/null',GIT_CONFIG_NOSYSTEM:'1',GIT_DIR:G,GIT_AUTHOR_NAME:'samut',GIT_AUTHOR_EMAIL:'samut@localhost',GIT_COMMITTER_NAME:'samut',GIT_COMMITTER_EMAIL:'samut@localhost'};
+const git=(a,input)=>x('git',a,{env,cwd:T,input,maxBuffer:1<<28});
+git(['init','-q','--bare',G]);
+const SKIP=new Set(['.git','node_modules']);
+const walk=(d='')=>fs.readdirSync(path.join(W,d),{withFileTypes:true}).flatMap(e=>SKIP.has(e.name)?[]:e.isDirectory()?walk(path.join(d,e.name)):[path.join(d,e.name)]);
+const snap=()=>{const idx=walk().map(f=>{const p=path.join(W,f),s=fs.lstatSync(p);const link=s.isSymbolicLink();const h=git(['hash-object','-w','--no-filters','--stdin'],link?fs.readlinkSync(p):fs.readFileSync(p)).toString().trim();return `${link?120000:s.mode&0o111?100755:100644} ${h}\t${f}\0`}).join('');
+ git(['read-tree','--empty']);git(['update-index','-z','--index-info'],idx);const t=git(['write-tree']).toString().trim();return git(['commit-tree',t,'-m','snap']).toString().trim()};
+const restore=c=>{const want=new Map(git(['ls-tree','-r','-z',c]).toString().split('\0').filter(Boolean).map(l=>{const [m,f]=l.split('\t');const [mode,,h]=m.split(' ');return [f,{mode,h}]}));
+ for(const f of walk()) if(!want.has(f)) fs.unlinkSync(path.join(W,f));
+ for(const [f,{mode,h}] of want){let d=W;for(const s of path.dirname(f).split('/').filter(s=>s!=='.')){d=path.join(d,s);let st=fs.lstatSync(d,{throwIfNoEntry:false});if(st&&!st.isDirectory()){fs.unlinkSync(d);st=undefined}if(!st)fs.mkdirSync(d)}
+  const p=path.join(W,f);fs.rmSync(p,{force:true,recursive:true});const b=git(['cat-file','blob',h]);mode==='120000'?fs.symlinkSync(b.toString(),p):fs.writeFileSync(p,b,{mode:mode==='100755'?0o755:0o644})}};
+const w=(f,c)=>fs.writeFileSync(path.join(W,f),c), r=f=>fs.readFileSync(path.join(W,f),'utf8');
+w('.gitignore','.env\n');w('.env','A=1');w('.gitattributes','* text eol=lf\n');w('crlf.txt','a\r\nb');w('ชีต เรียน.txt','ไทย');w('sub/a.txt','safe');fs.writeFileSync(OUT+'/a.txt','PRIVATE');
+x('git',['init','-q',W+'/sub'],{env:{PATH:process.env.PATH,HOME:T}});
+const c=snap();
+w('.env','broken');w('crlf.txt','z');fs.unlinkSync(W+'/ชีต เรียน.txt');w('new.txt','n');fs.rmSync(W+'/sub',{recursive:true});fs.symlinkSync(OUT,W+'/sub');
+restore(c);
+assert.equal(r('.env'),'A=1');assert.equal(r('crlf.txt'),'a\r\nb');assert.equal(r('ชีต เรียน.txt'),'ไทย');assert(!fs.existsSync(W+'/new.txt'));assert.equal(r('sub/a.txt'),'safe');assert.equal(fs.readFileSync(OUT+'/a.txt','utf8'),'PRIVATE');
+console.log('snapshot ok');fs.rmSync(T,{recursive:true});
