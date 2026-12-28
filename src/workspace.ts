@@ -30,7 +30,13 @@ function resolve(path: string): string | undefined {
 
 const isInside = (child: string, parent: string) => chain(child).includes(identity(parent));
 
-export const overlaps = (a: string, b: string) => isInside(a, b) || isInside(b, a);
+export function overlaps(a: string, b: string): boolean {
+  try {
+    return isInside(a, b) || isInside(b, a);
+  } catch {
+    return `${a}/`.startsWith(`${b}/`) || `${b}/`.startsWith(`${a}/`); // One of them is gone, so only the saved paths are left.
+  }
+}
 
 export function checkWorkspace(input: string, rules: WorkspaceRules): string {
   const reject = (message: string) => new AppError(400, 'invalid_workspace', message);
