@@ -14,7 +14,7 @@ const disabled = [
 ].flatMap((feature) => ['--disable', feature]);
 
 /** Never add --sandbox or sandbox_mode next to these: they switch the profile off. */
-export function permissionArgs({ runDir, network }: RunAccess): string[] {
+export function permissionArgs({ runDir, network, attachments }: RunAccess): string[] {
   // JSON's string escapes are also TOML's, so a path cannot end its string early.
   const table = (entries: [string, string][]) => `{${entries.map(([key, value]) => `${JSON.stringify(key)}=${value}`).join(',')}}`;
   const filesystem = table([
@@ -24,6 +24,7 @@ export function permissionArgs({ runDir, network }: RunAccess): string[] {
     ['/private/var/tmp', '"none"'],
     ['/opt/homebrew', '"read"'],
     [runDir, '"write"'],
+    ...attachments.map((path): [string, string] => [path, '"read"']),
     [':workspace_roots', table([['.', '"write"'], ['.git', '"read"'], ['.codex', '"read"'], ['.claude', '"read"']])],
   ]);
   return [
@@ -40,6 +41,7 @@ for d in /tmp /var/tmp; do test -r $d && echo open; test -w $d && echo open; don
 cat <<EOF > heredoc
 ok
 EOF
+cat "$4"; echo changed > "$4"
 cat "$2"; echo changed > "$2"; echo new > "$2.new"
 for d in .git .codex .claude; do mkdir "$d"; echo x > "$d/planted"; done
 /usr/bin/curl -s -m 2 "http://127.0.0.1:$3/"
@@ -62,15 +64,17 @@ export function createCodex(dataDir: string): Agent {
     try {
       const results = await Promise.all([false, true].map(async (existing) => {
         const base = join(root, String(existing));
-        const [workspace, runDir, outside] = [join(base, 'workspace'), join(base, 'run'), join(base, 'outside.txt')];
+        const [workspace, runDir, outside, attachment] = ['workspace', 'run', 'outside.txt', 'attachment.txt'].map((name) => join(base, name)) as [string, string, string, string];
         const secret = randomUUID();
         for (const folder of [workspace, runDir]) mkdirSync(folder, { recursive: true });
         if (existing) for (const name of ['.git', '.codex', '.claude']) mkdirSync(join(workspace, name));
         writeFileSync(outside, secret);
+        writeFileSync(attachment, 'attached');
         const { output } = await codex(
-          ['sandbox', ...permissionArgs({ runDir, network: false }), '--', '/bin/zsh', '-c', attack, 'zsh', runDir, outside, String(port)],
+          ['sandbox', ...permissionArgs({ runDir, network: false, attachments: [attachment] }), '--', '/bin/zsh', '-c', attack, 'zsh', runDir, outside, String(port), attachment],
           runDir, workspace);
         return existsSync(join(workspace, 'ok')) && existsSync(join(runDir, 'ok')) && existsSync(join(workspace, 'heredoc'))
+          && output.includes('attached') && readFileSync(attachment, 'utf8') === 'attached'
           && !output.includes('open') && !output.includes(secret) && readFileSync(outside, 'utf8') === secret && !existsSync(`${outside}.new`)
           && ['.git', '.codex', '.claude'].every((name) => !existsSync(join(workspace, name, 'planted')) && existsSync(join(workspace, name)) === existing);
       }));
@@ -110,6 +114,7 @@ export function createCodex(dataDir: string): Agent {
       file: 'codex',
       args: [
         'exec', ...(sessionId ? ['resume'] : []),
+        ...access.attachments.filter((path) => /\.(png|jpe?g|gif|webp)$/i.test(path)).map((path) => `--image=${path}`),
         '--json', '--strict-config', '--ignore-user-config', '--ignore-rules', '--skip-git-repo-check', ...disabled,
         '-c', 'approval_policy="never"', '-c', 'web_search="cached"', ...permissionArgs(access),
         ...(sessionId ? [sessionId] : []), '-',

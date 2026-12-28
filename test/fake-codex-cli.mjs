@@ -11,7 +11,9 @@ appendFileSync(join(folder, 'calls.jsonl'), `${JSON.stringify({ args, env: proce
 if (args[0] === '--version') console.log('codex-cli 9.9.9');
 else if (args[0] === 'login') process.exit(mode === 'signed-out' ? 1 : 0);
 else if (args[0] === 'sandbox') {
-  const [runDir, outside, port] = args.slice(-3);
+  const [runDir, outside, port, attachment] = args.slice(-4);
+  if (mode !== 'no-attachment') console.log(readFileSync(attachment, 'utf8'));
+  if (mode === 'edits-attachment') writeFileSync(attachment, 'x');
   if (mode === 'broken-sandbox') process.exit(1);
   writeFileSync('ok', '');
   writeFileSync('heredoc', '');

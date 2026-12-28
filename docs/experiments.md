@@ -59,6 +59,14 @@ enabled = false
 | `/tmp` และ `/var/tmp` | **อ่านและเขียนได้ตั้งแต่แรก** Samut ปิดเพิ่มเอง และตั้ง `TMPPREFIX` ให้ heredoc ของ zsh ยังใช้ได้ |
 | ไฟล์แนบนอกโฟลเดอร์งานที่ให้สิทธิ์อ่านทีละไฟล์ | อ่านได้ แก้ไม่ได้ และดูรายชื่อไฟล์ข้าง ๆ ไม่ได้ |
 
+ไฟล์แนบที่ Codex อ่านได้ผ่าน Samut (#7) บนเครื่องที่ไม่มี poppler:
+
+| ชนิด | ผล |
+|---|---|
+| DOCX | อ่านได้ |
+| PNG | อ่านได้ ส่งผ่าน `--image` |
+| PDF | ไม่แน่นอน อ่านได้ 1 ใน 2 ครั้ง หน้าเว็บจึงแนะนำให้ติดตั้ง poppler |
+
 ตัวอย่างผลลัพธ์: [`codex-exec.jsonl`](../experiments/codex-exec.jsonl) และ [`codex-exec-failed.jsonl`](../experiments/codex-exec-failed.jsonl)
 
 ยังไม่ได้ทดลอง:

@@ -18,10 +18,10 @@ function showProblem(message) {
   $('problem').hidden = !message;
 }
 
-async function api(method, path, body) {
+async function api(method, path, body, headers) {
   let response;
   try {
-    response = await fetch(`/api/${path}`, { method, body: body && JSON.stringify(body) });
+    response = await fetch(`/api/${path}`, { method, headers, body: body instanceof Blob ? body : body && JSON.stringify(body) });
   } catch {
     throw new Error('ติดต่อ Samut ไม่ได้ ตรวจว่ายังเปิดอยู่ใน Terminal');
   }
@@ -132,7 +132,7 @@ function answerNodes(run, events, messages) {
 }
 
 function draw() {
-  const { chat, runs, messages, events } = current;
+  const { chat, runs, messages, events, attachments } = current;
   const log = $('log');
   const atEnd = log.scrollHeight - log.scrollTop - log.clientHeight < 80;
   const opened = new Set([...log.querySelectorAll('details')].flatMap((node, i) => (node.open ? [i] : [])));
@@ -143,12 +143,26 @@ function draw() {
     const mine = messages.filter((message) => message.runId === run.id);
     const asked = mine.filter((message) => message.author === 'user');
     return [
-      ...asked.map((message) => entry('user', renderText(message.text, document))),
+      ...asked.map((message) => entry('user', [
+        ...renderText(message.text, document),
+        ...attachments.filter((file) => file.runId === run.id).map((file) => element('p', { className: 'notice', textContent: `แนบ ${file.name}` })),
+      ])),
       entry(run.agent, answerNodes(run, events.filter((event) => event.runId === run.id), mine)),
     ];
   }));
   log.querySelectorAll('details').forEach((node, i) => { node.open = opened.has(i); });
   if (atEnd) log.scrollTop = log.scrollHeight;
+
+  $('attached').replaceChildren(...attachments.filter((file) => !file.runId).map((file) => {
+    const remove = element('button', { type: 'button', textContent: 'เอาออก', ariaLabel: `เอา ${file.name} ออก` });
+    remove.addEventListener('click', guard(async () => {
+      await api('DELETE', `attachments/${file.id}`);
+      current.attachments = current.attachments.filter(({ id }) => id !== file.id);
+      draw();
+    }));
+    return element('li', {}, file.name, remove);
+  }));
+  $('pdf-hint').hidden = !attachments.some((file) => !file.runId && /\.pdf$/i.test(file.name));
 
   const busy = runs.some((run) => run.status === 'running' || run.status === 'queued');
   $('stop').hidden = !busy;
@@ -254,13 +268,30 @@ $('composer').addEventListener('submit', guard(async (event) => {
   const text = $('text').value;
   $('send').disabled = true;
   try {
-    await api('POST', `chats/${id}/messages`, { agent: $('agent').value, text });
+    await api('POST', `chats/${id}/messages`, {
+      agent: $('agent').value, text, attachmentIds: current.attachments.filter((file) => !file.runId).map((file) => file.id),
+    });
     $('text').value = '';
   } catch (error) {
     draw();
     throw error;
   }
   if (current?.chat.id === id) await openChat(id);
+}));
+$('attach').addEventListener('click', () => $('files').click());
+$('files').addEventListener('change', guard(async () => {
+  const files = [...$('files').files];
+  $('files').value = ''; // So the same file can be chosen again.
+  const { id } = current.chat;
+  if (current.attachments.filter((file) => !file.runId).length + files.length > 10) throw new Error('แนบได้ไม่เกิน 10 ไฟล์ต่อข้อความ');
+  const large = files.find((file) => file.size > 25 * 1024 * 1024);
+  if (large) throw new Error(`${large.name} ใหญ่เกิน 25 MB`);
+  $('send').disabled = true;
+  try {
+    for (const file of files) await api('POST', `chats/${id}/attachments`, file, { 'X-File-Name': encodeURIComponent(file.name) });
+  } finally {
+    if (current?.chat.id === id) await openChat(id);
+  }
 }));
 $('text').addEventListener('keydown', (event) => {
   if (event.key === 'Enter' && (event.metaKey || event.ctrlKey) && !event.isComposing && !$('send').disabled) {

@@ -37,7 +37,11 @@
         <form id="composer">
           <label for="text">ข้อความ</label>
           <textarea id="text" rows="3" maxlength="200000" required></textarea>
+          <ul id="attached" aria-label="ไฟล์แนบ"></ul>
+          <p id="pdf-hint" class="notice" hidden>AI อาจอ่าน PDF ไม่ได้ถ้าเครื่องไม่มี poppler ติดตั้งด้วย <code>brew install poppler</code> หรือแนบเป็น DOCX หรือรูปแทน</p>
           <div>
+            <button id="attach" type="button">แนบไฟล์</button>
+            <input id="files" type="file" multiple hidden>
             <label for="agent">ส่งให้</label>
             <select id="agent"></select>
             <span id="hint">⌘ Enter เพื่อส่ง</span>

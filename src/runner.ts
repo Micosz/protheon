@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { mkdirSync, realpathSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Agent, AgentName, Agents } from './agent.ts';
+import type { Attachments } from './attachments.ts';
 import type { Db } from './db.ts';
 import { AppError } from './errors.ts';
 import { childEnv, signalGroup, startTime, stopLeftover } from './process-group.ts';
@@ -40,6 +41,7 @@ export function createRunner(options: {
   db: Db;
   dataDir: string;
   snapshots: Snapshots;
+  attachments: Attachments;
   agents: Agents;
   rules: WorkspaceRules;
   stopDelayMs: number;
@@ -96,7 +98,7 @@ export function createRunner(options: {
     events.forEach(options.onEvent);
   }
 
-  async function send(chatId: string, agentName: AgentName, text: string): Promise<string> {
+  async function send(chatId: string, agentName: AgentName, text: string, attachmentIds: unknown): Promise<string> {
     const agent = agents[agentName];
     if (!agent) throw new AppError(503, 'agent_missing', 'ยังใช้ AI ตัวนี้ไม่ได้');
     const { problem } = await agent.check();
@@ -115,6 +117,7 @@ export function createRunner(options: {
       const now = Date.now();
       db.run(`INSERT INTO runs (id, chat_id, agent, kind, status, created_at) VALUES (?, ?, ?, 'chat', 'queued', ?)`, runId, chatId, agentName, now);
       db.run('UPDATE runs SET prompt_seq = ? WHERE id = ?', addMessage(chatId, runId, 'user', text, false), runId);
+      options.attachments.claim(chatId, attachmentIds, runId);
       db.run('UPDATE chats SET updated_at = ? WHERE id = ?', now, chatId);
     });
     jobs.set(runId, {
@@ -205,7 +208,9 @@ export function createRunner(options: {
     const runDir = realpathSync.native(join(runsDir, runId));
     const resumed = db.get<{ session_id: string | null }>(
       'SELECT session_id FROM agent_state WHERE chat_id = ? AND agent = ?', chatId, agentName)?.session_id ?? null;
-    const { file, args, env } = agent.command({ sessionId: resumed, runDir, network: Boolean(readChat(chatId)!.network) });
+    const { prompt_seq } = db.get<{ prompt_seq: number }>('SELECT prompt_seq FROM runs WHERE id = ?', runId)!;
+    const attachments = options.attachments.paths(chatId, prompt_seq);
+    const { file, args, env } = agent.command({ sessionId: resumed, runDir, network: Boolean(readChat(chatId)!.network), attachments });
 
     db.run("UPDATE runs SET status = 'running', started_at = ? WHERE id = ?", Date.now(), runId);
     options.onEvent(saveEvent(chatId, runId, 'status', { status: 'running' }));
@@ -281,7 +286,9 @@ export function createRunner(options: {
       timers.push(setTimeout(() => { child.stdout.destroy(); child.stderr.destroy(); }, 1000));
     });
     child.on('close', end);
-    child.stdin.end(job.text);
+    child.stdin.end(attachments.length
+      ? `${job.text}\n\nFiles attached to this message (read-only):\n${attachments.map((path) => `- ${path}`).join('\n')}`
+      : job.text);
   }
 
   async function recover() {
