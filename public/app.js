@@ -5,6 +5,7 @@ const names = { user: 'คุณ', claude: 'Claude', codex: 'Codex' };
 let current = null; // The open chat, as sent by GET /api/chats/:id.
 let stream = null;
 let loading = 0;
+const changes = new Map(); // File lists already loaded, by run ID.
 
 function element(tag, props = {}, ...children) {
   const node = Object.assign(document.createElement(tag), props);
@@ -68,6 +69,41 @@ function commandNode({ command, exitCode, output }) {
   return element('details', {}, summary, element('pre', { textContent: output || 'ไม่มีผลลัพธ์' }));
 }
 
+function fileNodes(run, events) {
+  const counts = events.findLast((event) => event.type === 'files')?.payload;
+  if (!counts || !(counts.added + counts.changed + counts.deleted)) return [];
+  const list = element('ul');
+  const fill = ({ added, changed, deleted }) => list.replaceChildren(
+    ...[['เพิ่ม', added], ['แก้', changed], ['ลบ', deleted]].flatMap(([label, paths]) => paths.map((path) => element('li', { textContent: `${label} ${path}` }))));
+  if (changes.has(run.id)) fill(changes.get(run.id));
+  const details = element('details', {},
+    element('summary', { textContent: `ไฟล์ที่เปลี่ยน: เพิ่ม ${counts.added} แก้ ${counts.changed} ลบ ${counts.deleted}` }), list);
+  details.addEventListener('toggle', guard(async () => {
+    if (!details.open || changes.has(run.id)) return;
+    changes.set(run.id, await api('GET', `runs/${run.id}/changes`));
+    fill(changes.get(run.id));
+  }));
+  const button = (label, undo, question) => {
+    const node = element('button', { type: 'button', textContent: label });
+    node.addEventListener('click', guard(async () => {
+      if (!confirm(question)) return;
+      node.disabled = true;
+      try {
+        await api('POST', `runs/${run.id}/restore`, { undo });
+        $('live').textContent = 'ย้อนไฟล์แล้ว';
+      } finally {
+        await openChat(current.chat.id);
+      }
+    }));
+    return node;
+  };
+  const last = events.findLast((event) => event.type === 'restore')?.payload;
+  return [element('div', { className: 'files' }, details,
+    last && !last.undo
+      ? button('เลิกย้อน', true, 'นำไฟล์กลับไปเป็นแบบก่อนกดย้อน? สิ่งที่แก้หลังจากนั้นจะถูกแทนที่')
+      : button('ย้อนไฟล์', false, 'นำไฟล์ทั้งโฟลเดอร์กลับไปเป็นแบบก่อนงานนี้? สิ่งที่แก้หลังจากนั้นจะถูกย้อนด้วย กดเลิกย้อนได้'))];
+}
+
 function answerNodes(run, events, messages) {
   const nodes = [];
   const commands = new Map();
@@ -86,9 +122,10 @@ function answerNodes(run, events, messages) {
   }
   if (run.status === 'stopped') nodes.push(element('p', { className: 'notice', textContent: 'คุณหยุดงานนี้' }));
   if (run.status === 'failed') nodes.push(element('p', { className: 'notice', textContent: run.errorMessage }));
+  nodes.push(...fileNodes(run, events));
   if (run.status === 'queued') {
     const { queuePosition } = events.findLast((event) => event.type === 'status')?.payload ?? {};
-    nodes.push(element('p', { className: 'notice', textContent: `รอคิว มีอีก ${queuePosition ?? 1} งานใช้โฟลเดอร์นี้ก่อน` }));
+    nodes.push(element('p', { className: 'notice', textContent: queuePosition ? `รอคิว มีอีก ${queuePosition} งานใช้โฟลเดอร์นี้ก่อน` : 'กำลังเก็บจุดย้อนกลับ' }));
   }
   if (run.status === 'running') nodes.push(element('p', { className: 'notice', textContent: 'กำลังทำงาน' }));
   return nodes;

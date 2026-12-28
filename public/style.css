@@ -44,7 +44,6 @@ nav header { display: flex; justify-content: space-between; align-items: center;
 #setup pre { margin: .4rem 0; background: var(--paper); white-space: pre-wrap; overflow-wrap: anywhere; }
 #network-label { white-space: nowrap; }
 #network { width: auto; }
-#warning { padding: .5rem 1.25rem; border-top: 1px solid var(--rule); color: var(--faint); font-size: .9rem; }
 
 #empty { padding: 3rem 2rem; color: var(--faint); }
 #chat { display: flex; flex-direction: column; height: 100dvh; }
@@ -66,6 +65,10 @@ pre { margin-bottom: 0; padding: .7rem .9rem; overflow-x: auto; border: 1px soli
 summary { cursor: pointer; }
 summary code { overflow-wrap: anywhere; }
 summary span { margin-left: .6rem; color: var(--faint); font-size: .85rem; }
+
+.files { display: flex; flex-wrap: wrap; gap: .5rem; align-items: start; }
+.files details { flex: 1 1 14rem; }
+.files ul { margin: .4rem 0 0; padding-left: 1.2rem; font-size: .9rem; overflow-wrap: anywhere; }
 
 #composer { padding: .8rem 1.25rem 1rem; border-top: 1px solid var(--rule); background: var(--paper); }
 #composer > label { position: absolute; clip-path: inset(50%); }

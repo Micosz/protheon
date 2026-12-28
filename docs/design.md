@@ -127,8 +127,8 @@ JSON in and out, with camelCase field names. Errors are `{"error":{"code":"...",
 | `POST /api/chats/:id/attachments` | Raw body, with URL-encoded `X-File-Name` |
 | `POST /api/runs/:id/retry` | `{agent, model?}` → 202 `{runId}`. New run for the same user message. Only for the chat's latest run, after `failed`, `stopped` or `quota_exhausted` |
 | `POST /api/runs/:id/stop` | Stops a queued or running run. Repeating it is harmless |
-| `GET /api/runs/:id/changes` | Files added, changed and deleted, plus files the snapshot skipped |
-| `POST /api/runs/:id/restore` | Restores the files from before this run |
+| `GET /api/runs/:id/changes` | `{added, changed, deleted, skipped}`. Files added, changed and deleted, plus files the snapshot skipped |
+| `POST /api/runs/:id/restore` | `{undo?}`. Restores the files from before this run, or with `undo` from before its last restore |
 | `GET /api/events?after=<id>` | Server-sent events for all chats, from `run_events` |
 | `GET`, `PUT /api/settings` | Backup folder, daily backup |
 | `POST /api/backups` | Back up now |
@@ -144,7 +144,7 @@ JSON in and out, with camelCase field names. Errors are `{"error":{"code":"...",
 | 404 | `not_found` |
 | 409 | `run_active`, `workspace_busy`, `workspace_missing`, `device_locked`, `backup_conflict` |
 | 413 | `too_large` |
-| 500 | `internal` |
+| 500 | `internal`, `restore_failed` |
 | 503 | `starting`, `agent_missing`, `agent_signed_out`, `sandbox_failed` |
 
 Limits: message 200,000 characters, attachment 25 MB, 10 attachments per message, title 200 characters. `model` must match `^[A-Za-z0-9._\[\]-]{1,64}$`; when absent, the CLI chooses. #3 and #11 always leave it out; #4 adds a text field for it.
@@ -212,6 +212,8 @@ Each adapter does four things: `check()` (installed, signed in, version), `quota
 | `command` | `{id, command, exitCode?, output?}`. Sent when it starts and again, with the same `id`, when it ends. Output is cut at 20,000 characters |
 | `notice` | `{code, message}`, such as omitted history or skipped snapshot files |
 | `usage` | `{inputTokens, cachedInputTokens, outputTokens}` |
+| `files` | `{added, changed, deleted}`, as counts. The full list comes from `GET /api/runs/:id/changes` |
+| `restore` | `{undo, snapshot}`: the files were restored, and `snapshot` holds how they were just before |
 | `error` | `{code, message}` |
 
 The child gets only `PATH`, `HOME`, `USER`, `LANG`, `TERM`, `TMPDIR` and `TMPPREFIX` (the run folder; zsh needs the second for here-documents) and `GIT_CONFIG_GLOBAL=/dev/null`. Codex also gets `CODEX_HOME`. In particular, do not pass `ANTHROPIC_API_KEY`, `ANTHROPIC_BASE_URL` or `OPENAI_API_KEY`: they could switch billing from the plan to an API account.
@@ -334,7 +336,7 @@ macOS temporary folders are inside `/private`, so tests pass their own list to `
 
 Use one bare Git repository per workspace under `snapshots/`. `experiments/snapshot.mjs` proves the method; it is not production code (it starts one process per file).
 
-- Store raw bytes with `hash-object --no-filters`, and set the index directly. Do not use `git add`: it applies `.gitignore`, line-ending rules and nested repositories.
+- Samut reads each file itself, refusing any symlink in the path (`O_NOFOLLOW_ANY`), and sends the bytes to one `git fast-import` process. 5,000 files take about 0.35 seconds. Do not use `git add`: it applies `.gitignore`, line-ending rules and nested repositories.
 - Store symlinks as links. Before restoring, replace any symlink in a parent path with a real folder. **[tested]**
 - Skip `.git`, `node_modules`, `.venv`, `__pycache__`, files over 50 MB, and special files. Show skipped large files before the run starts.
 - Restore only when no run is active on that workspace (409 `workspace_busy`). Snapshot the present state first, so a restore can be undone.

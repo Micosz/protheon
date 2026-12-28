@@ -17,7 +17,7 @@ test('a chat is saved, and a second message continues the same session', async (
   assert.equal(first.runs[0].status, 'succeeded');
   assert.deepEqual(first.messages.map((m: any) => [m.author, m.partial]), [['user', false], ['codex', false]]);
   assert.equal(first.messages[1].text, 'รับข้อความแล้ว: สวัสดี\u2028บรรทัดใหม่\n\nเสร็จแล้ว\n\n```js\nconsole.log("สวัสดี");\n```');
-  assert.deepEqual(first.events.map((e: any) => e.type), ['status', 'text', 'command', 'command', 'notice', 'text', 'usage', 'status']);
+  assert.deepEqual(first.events.map((e: any) => e.type), ['status', 'text', 'command', 'command', 'notice', 'text', 'usage', 'files', 'status']);
 
   await app.send(chat.id, '[inspect]');
   const second = await app.finished(chat.id);
