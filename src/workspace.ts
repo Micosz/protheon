@@ -37,6 +37,8 @@ export function checkWorkspace(input: string, rules: WorkspaceRules): string {
   if (!isAbsolute(input) || /[\x00-\x1f\x7f]/.test(input)) throw reject('กรุณาใส่ path เต็มของโฟลเดอร์ เช่น /Users/me/Documents/work');
   const path = resolve(input);
   if (!path || !statSync(path).isDirectory()) throw reject('ไม่พบโฟลเดอร์นี้');
+  // Codex 0.165.0 copies this character unescaped into the macOS sandbox rules.
+  if (path.includes('"')) throw reject('ใช้โฟลเดอร์ที่มีเครื่องหมาย " ในชื่อหรือในโฟลเดอร์แม่ไม่ได้ กรุณาเปลี่ยนชื่อก่อน');
 
   const unsafe = reject('ใช้โฟลเดอร์นี้ไม่ได้ เพราะมีไฟล์ระบบหรือข้อมูลส่วนตัว กรุณาเลือกโฟลเดอร์ย่อยของงาน');
   if (dirname(path) === path) throw unsafe;

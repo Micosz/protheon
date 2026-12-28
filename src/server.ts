@@ -3,9 +3,10 @@ import { mkdirSync, readFileSync, realpathSync } from 'node:fs';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { join } from 'node:path';
+import type { AgentName, Agents, AgentStatus } from './agent.ts';
 import { openDb } from './db.ts';
 import { AppError } from './errors.ts';
-import { createRunner, type AgentName, type Agents, type RunEvent } from './runner.ts';
+import { createRunner, type RunEvent } from './runner.ts';
 import { checkWorkspace, defaultForbidden, type WorkspaceRules } from './workspace.ts';
 
 export type ServerOptions = {
@@ -69,6 +70,18 @@ export async function startServer(options: ServerOptions) {
   const streams = new Set<ServerResponse>();
   let ready = false;
 
+  const statuses: Partial<Record<AgentName, AgentStatus>> = {};
+  const checkAgents = () => Promise.all(Object.entries(options.agents).map(async ([name, agent]) => {
+    statuses[name as AgentName] = await agent.check();
+  }));
+  const readStatus = () => ({
+    agents: (['claude', 'codex'] as AgentName[]).map((name) => {
+      const { version, problem } = statuses[name]
+        ?? { version: null, problem: { code: 'agent_missing', message: 'Samut เวอร์ชันนี้ยังไม่รองรับ' } };
+      return { name, available: !problem, version, problem: problem ?? null, quota: null };
+    }),
+  });
+
   const writeEvent = (res: ServerResponse, event: RunEvent) => {
     res.write(`id: ${event.id}\ndata: ${JSON.stringify(event)}\n\n`);
     if (res.writableLength > 10 * 1024 * 1024) res.destroy(); // A stuck page reconnects and catches up.
@@ -118,11 +131,10 @@ export async function startServer(options: ServerOptions) {
 
     switch (route) {
       case 'GET status':
-        return reply(200, {
-          agents: (['claude', 'codex'] as AgentName[]).map((name) => ({
-            name, available: Boolean(options.agents[name]), version: options.agents[name]?.version ?? null, quota: null,
-          })),
-        });
+        return reply(200, readStatus());
+      case 'POST status':
+        await checkAgents();
+        return reply(200, readStatus());
       case 'GET chats':
         return reply(200, {
           chats: db.all<ChatRow & { active: number }>(
@@ -179,7 +191,7 @@ export async function startServer(options: ServerOptions) {
         if (body.agent !== 'claude' && body.agent !== 'codex') throw bad('กรุณาเลือก AI');
         if (typeof body.text !== 'string' || !body.text.trim()) throw bad('กรุณาพิมพ์ข้อความ');
         if (body.text.length > 200_000) throw new AppError(413, 'too_large', 'ข้อความยาวเกิน 200,000 ตัวอักษร');
-        return reply(202, { runId: runner.send(chat, body.agent, body.text) });
+        return reply(202, { runId: await runner.send(chat.id, body.agent, body.text) });
       }
       case 'POST runs/:id/stop':
         if (!db.get('SELECT 1 FROM runs WHERE id = ?', id!)) throw new AppError(404, 'not_found', 'ไม่พบงานนี้');
@@ -253,6 +265,7 @@ export async function startServer(options: ServerOptions) {
     });
     port = (server.address() as AddressInfo).port;
     await runner.recover();
+    await checkAgents();
     ready = true;
   } catch (error) {
     server.close();

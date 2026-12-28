@@ -116,6 +116,7 @@ JSON in and out, with camelCase field names. Errors are `{"error":{"code":"...",
 | Request | Does |
 |---|---|
 | `GET /api/status` | Agents (installed, signed in, sandbox check, quota), lease and backup state |
+| `POST /api/status` | Checks the agents again, then returns the same as `GET` |
 | `GET /api/chats` | List, newest activity first |
 | `POST /api/chats` | `{title?, workspace?}` |
 | `GET /api/chats/:id` | Chat, messages, runs, saved run events, and `latestEventId`, all read in one transaction |
@@ -213,7 +214,7 @@ Each adapter does four things: `check()` (installed, signed in, version), `quota
 | `usage` | `{inputTokens, cachedInputTokens, outputTokens}` |
 | `error` | `{code, message}` |
 
-The child gets only `PATH`, `HOME`, `USER`, `LANG`, `TERM`, `TMPDIR` (the run folder) and `GIT_CONFIG_GLOBAL=/dev/null`. Codex also gets `CODEX_HOME`. In particular, do not pass `ANTHROPIC_API_KEY`, `ANTHROPIC_BASE_URL` or `OPENAI_API_KEY`: they could switch billing from the plan to an API account.
+The child gets only `PATH`, `HOME`, `USER`, `LANG`, `TERM`, `TMPDIR` and `TMPPREFIX` (the run folder; zsh needs the second for here-documents) and `GIT_CONFIG_GLOBAL=/dev/null`. Codex also gets `CODEX_HOME`. In particular, do not pass `ANTHROPIC_API_KEY`, `ANTHROPIC_BASE_URL` or `OPENAI_API_KEY`: they could switch billing from the plan to an API account.
 
 ### Codex [tested]
 
@@ -230,9 +231,9 @@ Run it with the workspace as the current folder.
 
 **Own Codex home.** Set `CODEX_HOME` to `codex-home/` in the data folder. `--ignore-user-config` alone still loads the user's personal `AGENTS.md` and skills; a separate home does not. **[tested]** The user signs in once more, with the command the page shows. The CLI keeps that sign-in there. Samut never opens, copies or backs up that folder. Skills in `~/.agents/skills` are still listed to the model; they cannot change the sandbox.
 
-**Disable:** `apps`, `plugins`, `remote_plugin`, `hooks`, `memories`, `browser_use`, `browser_use_external`, `computer_use`, `in_app_browser`, `in_app_local_automation`, `multi_agent`, `skill_search`, `skill_mcp_dependency_install`. The CLI accepts all of these **[tested]**, but still lists sub-agent tools, so #11 must prove that sub-agents stay inside the sandbox.
+**Disable:** `apps`, `plugins`, `remote_plugin`, `hooks`, `memories`, `browser_use`, `browser_use_external`, `computer_use`, `in_app_browser`, `in_app_local_automation`, `multi_agent`, `skill_search`, `skill_mcp_dependency_install`. The CLI accepts all of these **[tested]**, but still lists sub-agent tools, but sub-agents stay inside the same sandbox **[tested]**.
 
-**Quoting.** Build `-c` values from data. Write every path as a TOML basic string, escaping `"`, `\` and control characters. Never join raw paths into the value. Reject paths with control characters. A malformed profile makes Codex exit with an error. **[tested]**
+**Quoting.** Build `-c` values from data. Write every path as a TOML basic string, escaping `"`, `\` and control characters. Never join raw paths into the value. Reject paths with control characters, and paths with `"`: Codex 0.165.0 copies that character unescaped into the macOS sandbox rules **[tested]**. A malformed profile makes Codex exit with an error. **[tested]**
 
 **Network on:** change only `network.enabled` to `true`. `web_search` stays `cached`.
 
@@ -241,6 +242,7 @@ Filesystem entries:
 | Entry | Chat | Review |
 |---|---|---|
 | `:minimal`, `/opt/homebrew` | read | read |
+| `/private/tmp`, `/private/var/tmp` | none | none |
 | `:workspace_roots` → `.` | write | read |
 | `:workspace_roots` → `.git`, `.codex`, `.claude` | read | read |
 | Run folder | write | write |
@@ -301,10 +303,10 @@ A review is a new session with read-only access. It gets the current records and
 
 ### Sandbox check
 
-Run this at every start, when the CLI version changes, and when the user presses "check again" after installing or signing in. With test files, prove that a command:
+Run this at every start, before every message is accepted (it takes about 0.2 seconds), and when the user presses "check again" after installing or signing in. With test files, prove that a command:
 
 1. can write in the workspace and the run folder;
-2. cannot read or write a file outside;
+2. cannot read or write a file outside, or the shared `/tmp` and `/var/tmp` folders, which Codex leaves open by default **[tested]**;
 3. cannot write `.git`, `.codex` or `.claude`, including when they do not exist yet;
 4. cannot reach a test server that Samut opens on `127.0.0.1`.
 

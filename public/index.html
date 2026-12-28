@@ -19,16 +19,22 @@
     <nav aria-label="แชต">
       <header><strong>Samut</strong><button id="new-chat" type="button">แชตใหม่</button></header>
       <ul id="chats"></ul>
+      <section id="setup" aria-label="AI ที่ยังใช้ไม่ได้" hidden>
+        <div id="agent-problems"></div>
+        <button id="check-again" type="button">ตรวจอีกครั้ง</button>
+      </section>
     </nav>
     <main>
       <p id="empty">ยังไม่ได้เปิดแชต กด “แชตใหม่” เพื่อเริ่ม</p>
       <section id="chat" hidden aria-labelledby="title">
         <header>
           <div><h1 id="title"></h1><p id="workspace"></p></div>
+          <label id="network-label"><input id="network" type="checkbox"> ให้คำสั่งต่อเน็ตได้</label>
           <button id="rename" type="button">เปลี่ยนชื่อ</button>
           <button id="delete" type="button">ลบแชต</button>
         </header>
         <div id="log" tabindex="0" aria-label="บทสนทนา"></div>
+        <p id="warning">ยังย้อนการแก้ไฟล์ไม่ได้ในเวอร์ชันนี้ สำรองไฟล์สำคัญก่อนให้ AI ทำงาน</p>
         <form id="composer">
           <label for="text">ข้อความ</label>
           <textarea id="text" rows="3" maxlength="200000" required></textarea>

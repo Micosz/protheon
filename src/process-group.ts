@@ -10,6 +10,13 @@ const ps = (...args: string[]) => {
   }
 };
 
+/** The only variables an agent gets. zsh needs TMPPREFIX because its default, /tmp, is blocked. An API key, for example, could switch billing away from the plan. */
+export function childEnv(tmp: string): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = { TMPDIR: tmp, TMPPREFIX: `${tmp}/zsh`, GIT_CONFIG_GLOBAL: '/dev/null' };
+  for (const key of ['PATH', 'HOME', 'USER', 'LANG', 'TERM']) if (process.env[key]) env[key] = process.env[key];
+  return env;
+}
+
 export const startTime = (pid: number) => ps('-o', 'lstart=', '-p', String(pid)).trim();
 
 export function signalGroup(pid: number, signal: NodeJS.Signals | 0): boolean {

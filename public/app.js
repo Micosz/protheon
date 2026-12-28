@@ -97,6 +97,7 @@ function draw() {
   const opened = new Set([...log.querySelectorAll('details')].flatMap((node, i) => (node.open ? [i] : [])));
   $('title').textContent = chat.title;
   $('workspace').textContent = chat.workspace;
+  $('network').checked = chat.network;
   log.replaceChildren(...runs.flatMap((run) => {
     const mine = messages.filter((message) => message.runId === run.id);
     const asked = mine.filter((message) => message.author === 'user');
@@ -186,6 +187,15 @@ $('chat-dialog').addEventListener('submit', async (event) => {
   }
 });
 
+$('network').addEventListener('change', guard(async () => {
+  const { id } = current.chat;
+  try {
+    await api('PATCH', `chats/${id}`, { network: $('network').checked });
+  } finally {
+    await openChat(id); // Always show what is really saved.
+  }
+}));
+
 $('delete').addEventListener('click', guard(async () => {
   if (!confirm(`ลบแชต “${current.chat.title}” และประวัติทั้งหมด? ไฟล์ในโฟลเดอร์งานจะยังอยู่`)) return;
   await api('DELETE', `chats/${current.chat.id}`);
@@ -228,13 +238,36 @@ document.addEventListener('visibilitychange', guard(async () => {
   else if (current) await openChat(current.chat.id);
 }));
 
-await guard(async () => {
-  const { agents } = await api('GET', 'status');
+function showAgents({ agents }) {
+  const chosen = $('agent').value;
   const available = agents.filter((agent) => agent.available);
   $('agent').replaceChildren(...available.map(({ name }) => element('option', { value: name, textContent: names[name] })));
+  if (available.some(({ name }) => name === chosen)) $('agent').value = chosen;
+  const blocked = agents.filter((agent) => agent.problem);
+  $('setup').hidden = !blocked.length;
+  $('agent-problems').replaceChildren(...blocked.map(({ name, problem }) => element('div', {},
+    element('strong', { textContent: names[name] }),
+    element('p', { textContent: problem.message }),
+    ...(problem.command ? [element('pre', { textContent: problem.command, tabIndex: 0 })] : []))));
+  return available;
+}
+
+$('check-again').addEventListener('click', guard(async () => {
+  $('check-again').disabled = true;
+  try {
+    showAgents(await api('POST', 'status'));
+    $('live').textContent = 'ตรวจแล้ว';
+    if (current) draw();
+  } finally {
+    $('check-again').disabled = false;
+  }
+}));
+
+await guard(async () => {
+  const available = showAgents(await api('GET', 'status'));
   $('app').hidden = false;
   const chats = await loadChats();
   const wanted = chats.find((chat) => `#${chat.id}` === location.hash) ?? chats[0];
   if (wanted) await openChat(wanted.id);
-  if (!available.length) showProblem('ยังไม่มี AI ให้ใช้ในเวอร์ชันนี้ สร้างแชตได้ แต่ยังส่งข้อความไม่ได้');
+  if (!available.length) showProblem('ยังไม่มี AI ที่พร้อมใช้ ดูวิธีแก้ที่มุมซ้ายล่าง');
 })();

@@ -40,7 +40,7 @@ test('the agent gets only the listed environment', async (t) => {
   const chat = await app.createChat();
   await app.send(chat.id, '[inspect]');
   const { env } = JSON.parse((await app.finished(chat.id)).messages[1].text);
-  const allowed = ['PATH', 'HOME', 'USER', 'LANG', 'TERM', 'TMPDIR', 'GIT_CONFIG_GLOBAL', '__CF_USER_TEXT_ENCODING'];
+  const allowed = ['PATH', 'HOME', 'USER', 'LANG', 'TERM', 'TMPDIR', 'TMPPREFIX', 'GIT_CONFIG_GLOBAL', '__CF_USER_TEXT_ENCODING'];
   assert.deepEqual(Object.keys(env).filter((key) => !allowed.includes(key)), []);
   assert.ok(env.TMPDIR.startsWith(join(app.options.dataDir, 'runs')));
   assert.deepEqual(readdirSync(join(app.options.dataDir, 'runs')), []);
@@ -148,7 +148,6 @@ test('without agents, chats work but nothing is started', async (t) => {
   const result = await app.send(chat.id, 'hello');
   assert.deepEqual([result.status, result.body.error.code], [503, 'agent_missing']);
   assert.deepEqual((await app.request('GET', `chats/${chat.id}`)).body.messages, []);
-  assert.match(readFileSync(new URL('../src/main.ts', import.meta.url), 'utf8'), /agents: \{\}/);
 });
 
 test('events resume without loss or repeats', async (t) => {

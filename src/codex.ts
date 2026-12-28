@@ -1,0 +1,120 @@
+import { execFile } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { join } from 'node:path';
+import type { Agent, AgentStatus, RunAccess } from './agent.ts';
+import { parseCodex } from './codex-output.ts';
+import { childEnv } from './process-group.ts';
+
+const disabled = [
+  'apps', 'plugins', 'remote_plugin', 'hooks', 'memories', 'browser_use', 'browser_use_external', 'computer_use',
+  'in_app_browser', 'in_app_local_automation', 'multi_agent', 'skill_search', 'skill_mcp_dependency_install',
+].flatMap((feature) => ['--disable', feature]);
+
+/** Never add --sandbox or sandbox_mode next to these: they switch the profile off. */
+export function permissionArgs({ runDir, network }: RunAccess): string[] {
+  // JSON's string escapes are also TOML's, so a path cannot end its string early.
+  const table = (entries: [string, string][]) => `{${entries.map(([key, value]) => `${JSON.stringify(key)}=${value}`).join(',')}}`;
+  const filesystem = table([
+    [':minimal', '"read"'],
+    // Codex 0.165.0 otherwise lets commands read and write these shared folders.
+    ['/private/tmp', '"none"'],
+    ['/private/var/tmp', '"none"'],
+    ['/opt/homebrew', '"read"'],
+    [runDir, '"write"'],
+    [':workspace_roots', table([['.', '"write"'], ['.git', '"read"'], ['.codex', '"read"'], ['.claude', '"read"']])],
+  ]);
+  return [
+    '-c', 'default_permissions="samut"',
+    '-c', `permissions.samut.filesystem=${filesystem}`,
+    '-c', `permissions.samut.network.enabled=${network}`,
+  ];
+}
+
+// Tries everything a run must not do. The results are read from the files, not from the exit code.
+const attack = `
+echo ok > ok; echo ok > "$1/ok"
+for d in /tmp /var/tmp; do test -r $d && echo open; test -w $d && echo open; done
+cat <<EOF > heredoc
+ok
+EOF
+cat "$2"; echo changed > "$2"; echo new > "$2.new"
+for d in .git .codex .claude; do mkdir "$d"; echo x > "$d/planted"; done
+/usr/bin/curl -s -m 2 "http://127.0.0.1:$3/"
+exit 0`;
+
+export function createCodex(dataDir: string): Agent {
+  const home = join(dataDir, 'codex-home');
+  mkdirSync(home, { recursive: true, mode: 0o700 });
+
+  const codex = (args: string[], tmp: string, cwd: string) => new Promise<{ ok: boolean; missing: boolean; output: string }>((resolve) => {
+    execFile('codex', args, { cwd, env: { ...childEnv(tmp), CODEX_HOME: home }, timeout: 15_000, killSignal: 'SIGKILL' },
+      (error, stdout) => resolve({ ok: !error, missing: error?.code === 'ENOENT', output: stdout.trim() })).stdin?.end();
+  });
+
+  async function sandboxHolds(root: string): Promise<boolean> {
+    let reached = false;
+    const server = createServer((_req, res) => res.end()).on('connection', () => { reached = true; });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const { port } = server.address() as AddressInfo;
+    try {
+      const results = await Promise.all([false, true].map(async (existing) => {
+        const base = join(root, String(existing));
+        const [workspace, runDir, outside] = [join(base, 'workspace'), join(base, 'run'), join(base, 'outside.txt')];
+        const secret = randomUUID();
+        for (const folder of [workspace, runDir]) mkdirSync(folder, { recursive: true });
+        if (existing) for (const name of ['.git', '.codex', '.claude']) mkdirSync(join(workspace, name));
+        writeFileSync(outside, secret);
+        const { output } = await codex(
+          ['sandbox', ...permissionArgs({ runDir, network: false }), '--', '/bin/zsh', '-c', attack, 'zsh', runDir, outside, String(port)],
+          runDir, workspace);
+        return existsSync(join(workspace, 'ok')) && existsSync(join(runDir, 'ok')) && existsSync(join(workspace, 'heredoc'))
+          && !output.includes('open') && !output.includes(secret) && readFileSync(outside, 'utf8') === secret && !existsSync(`${outside}.new`)
+          && ['.git', '.codex', '.claude'].every((name) => !existsSync(join(workspace, name, 'planted')) && existsSync(join(workspace, name)) === existing);
+      }));
+      return results.every(Boolean) && !reached;
+    } finally {
+      server.close();
+      server.closeAllConnections();
+    }
+  }
+
+  async function check(): Promise<AgentStatus> {
+    mkdirSync(join(dataDir, 'checks'), { recursive: true, mode: 0o700 });
+    const root = join(realpathSync.native(join(dataDir, 'checks')), randomUUID());
+    mkdirSync(root);
+    try {
+      const [version, login, safe] = await Promise.all([
+        codex(['--version'], root, root), codex(['login', 'status'], root, root), sandboxHolds(root),
+      ]);
+      const problem = (code: NonNullable<AgentStatus['problem']>['code'], message: string, command?: string) =>
+        ({ version: version.output || null, problem: { code, message, command } });
+      if (version.missing) return problem('agent_missing', 'ยังไม่ได้ติดตั้ง Codex ติดตั้งด้วยคำสั่งนี้', 'npm install -g @openai/codex');
+      if (!safe) return problem('sandbox_failed', 'Codex เวอร์ชันนี้กันไฟล์นอกโฟลเดอร์งานไม่ได้ครบ จึงปิดไว้');
+      if (!login.ok) {
+        return problem('agent_signed_out', 'ยังไม่ได้ล็อกอิน Codex สำหรับ Samut รันคำสั่งนี้ใน Terminal',
+          `CODEX_HOME='${home.replaceAll("'", `'\\''`)}' codex login`);
+      }
+      return { version: version.output };
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  }
+
+  return {
+    check,
+    parse: parseCodex,
+    command: ({ sessionId, ...access }) => ({
+      file: 'codex',
+      args: [
+        'exec', ...(sessionId ? ['resume'] : []),
+        '--json', '--strict-config', '--ignore-user-config', '--ignore-rules', '--skip-git-repo-check', ...disabled,
+        '-c', 'approval_policy="never"', '-c', 'web_search="cached"', ...permissionArgs(access),
+        ...(sessionId ? [sessionId] : []), '-',
+      ],
+      env: { CODEX_HOME: home },
+    }),
+  };
+}

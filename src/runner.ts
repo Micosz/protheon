@@ -1,22 +1,15 @@
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { mkdirSync, rmSync } from 'node:fs';
+import { mkdirSync, realpathSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
-import type { AgentOutput } from './codex-output.ts';
+import type { Agent, AgentName, Agents } from './agent.ts';
 import type { Db } from './db.ts';
 import { AppError } from './errors.ts';
-import { signalGroup, startTime, stopLeftover } from './process-group.ts';
+import { childEnv, signalGroup, startTime, stopLeftover } from './process-group.ts';
 import { overlaps, recheckWorkspace, type WorkspaceRules } from './workspace.ts';
 
-export type AgentName = 'claude' | 'codex';
-export type Agent = {
-  version: string;
-  command(run: { sessionId: string | null }): { file: string; args: string[] };
-  parse(line: unknown): AgentOutput[];
-};
-export type Agents = Partial<Record<AgentName, Agent>>;
 export type RunEvent = { id: number; chatId: string; runId: string; type: string; payload: unknown; createdAt: number };
-type Chat = { id: string; workspace: string };
+type Chat = { id: string; workspace: string; network: boolean };
 type Active = { workspace: string; stop(reason: 'stopped' | 'timeout'): void; done: Promise<void> };
 
 const DAY = 24 * 60 * 60 * 1000;
@@ -33,6 +26,7 @@ export function createRunner(options: {
   const { db, agents, rules } = options;
   const runsDir = join(options.dataDir, 'runs');
   const active = new Map<string, Active>();
+  let closing = false;
 
   const saveEvent = (chatId: string, runId: string, type: string, payload: unknown): RunEvent => {
     const createdAt = Date.now();
@@ -80,9 +74,16 @@ export function createRunner(options: {
     events.forEach(options.onEvent);
   }
 
-  function send(chat: Chat, agentName: AgentName, text: string): string {
+  async function send(chatId: string, agentName: AgentName, text: string): Promise<string> {
     const agent = agents[agentName];
     if (!agent) throw new AppError(503, 'agent_missing', 'ยังใช้ AI ตัวนี้ไม่ได้');
+    const { problem } = await agent.check();
+    if (problem) throw new AppError(503, problem.code, problem.message);
+    if (closing) throw new AppError(503, 'starting', 'Samut กำลังปิด');
+    // Read after the check: the chat may have been changed or deleted meanwhile.
+    const row = db.get<{ id: string; workspace: string; network: number }>('SELECT id, workspace, network FROM chats WHERE id = ?', chatId);
+    if (!row) throw new AppError(404, 'not_found', 'ไม่พบแชตนี้');
+    const chat: Chat = { ...row, network: Boolean(row.network) };
     recheckWorkspace(chat.workspace, rules);
     if (db.get("SELECT 1 FROM runs WHERE chat_id = ? AND status IN ('queued', 'running')", chat.id)) {
       throw new AppError(409, 'run_active', 'แชตนี้กำลังทำงานอยู่');
@@ -92,8 +93,8 @@ export function createRunner(options: {
     }
 
     const runId = randomUUID();
-    const runDir = join(runsDir, runId);
-    mkdirSync(runDir, { recursive: true, mode: 0o700 });
+    mkdirSync(join(runsDir, runId), { recursive: true, mode: 0o700 });
+    const runDir = realpathSync.native(join(runsDir, runId));
     const event = db.transaction(() => {
       const now = Date.now();
       db.run(
@@ -111,11 +112,10 @@ export function createRunner(options: {
   function start(chat: Chat, runId: string, runDir: string, agentName: AgentName, agent: Agent, text: string) {
     const previous = db.get<{ session_id: string | null }>(
       'SELECT session_id FROM agent_state WHERE chat_id = ? AND agent = ?', chat.id, agentName);
-    const { file, args } = agent.command({ sessionId: previous?.session_id ?? null });
-    const env: NodeJS.ProcessEnv = { TMPDIR: runDir, GIT_CONFIG_GLOBAL: '/dev/null' };
-    for (const key of ['PATH', 'HOME', 'USER', 'LANG', 'TERM']) if (process.env[key]) env[key] = process.env[key];
+    const resumed = previous?.session_id ?? null;
+    const { file, args, env } = agent.command({ sessionId: resumed, runDir, network: chat.network });
 
-    const child = spawn(file, args, { cwd: chat.workspace, env, detached: true, stdio: ['pipe', 'pipe', 'pipe'] });
+    const child = spawn(file, args, { cwd: chat.workspace, env: { ...childEnv(runDir), ...env }, detached: true, stdio: ['pipe', 'pipe', 'pipe'] });
     const { pid } = child;
     // The prompt is sent only after the ID is saved, so an agent that Samut cannot find later never got work.
     if (pid) db.run('UPDATE runs SET pid = ?, pid_started = ? WHERE id = ?', pid, startTime(pid), runId);
@@ -123,6 +123,7 @@ export function createRunner(options: {
     let sessionId: string | null = null;
     let completed = false;
     let failure: string | undefined;
+    let stderr = '';
     let reason: 'stopped' | 'timeout' | undefined;
     let ended = false;
     const timers: NodeJS.Timeout[] = [];
@@ -161,7 +162,10 @@ export function createRunner(options: {
       rest = lines.pop()!;
       lines.forEach(readLine);
     });
-    child.stderr.setEncoding('utf8').on('data', (chunk: string) => console.error(`[${agentName}]`, JSON.stringify(chunk.slice(0, 500))));
+    child.stderr.setEncoding('utf8').on('data', (chunk: string) => {
+      stderr = (stderr + chunk).slice(-2000);
+      console.error(`[${agentName}]`, JSON.stringify(chunk.slice(0, 500)));
+    });
     child.stdin.on('error', () => {}); // The agent may exit before reading everything.
 
     const end = (exitCode: number | null) => {
@@ -171,7 +175,8 @@ export function createRunner(options: {
       readLine(rest);
       if (reason === 'stopped') finish(chat.id, runId, agentName, { status: 'stopped' });
       else if (reason === 'timeout') finish(chat.id, runId, agentName, { status: 'failed', code: 'timeout', message: 'งานใช้เวลานานเกินกำหนด จึงถูกหยุด' });
-      else if (failure !== undefined || exitCode !== 0) finish(chat.id, runId, agentName, { status: 'failed', code: 'agent_failed', message: failure || 'AI หยุดทำงานก่อนเสร็จ' });
+      else if (resumed && !sessionId && exitCode !== 0) finish(chat.id, runId, agentName, { status: 'failed', code: 'session_missing', message: 'AI เปิดบทสนทนาเดิมไม่ได้ ส่งข้อความอีกครั้งเพื่อเริ่มบทสนทนาใหม่' });
+      else if (failure !== undefined || exitCode !== 0) finish(chat.id, runId, agentName, { status: 'failed', code: 'agent_failed', message: failure || stderr.trim().split('\n').at(-1) || 'AI หยุดทำงานก่อนเสร็จ' });
       else if (!completed) finish(chat.id, runId, agentName, { status: 'failed', code: 'bad_output', message: 'อ่านคำตอบจาก AI ไม่ได้' });
       else finish(chat.id, runId, agentName, { status: 'succeeded', sessionId });
       active.delete(runId);
@@ -206,6 +211,7 @@ export function createRunner(options: {
     recover,
     stop: (runId: string) => active.get(runId)?.stop('stopped'),
     async stopAll() {
+      closing = true;
       const runs = [...active.values()];
       runs.forEach((run) => run.stop('stopped'));
       await Promise.all(runs.map((run) => run.done));

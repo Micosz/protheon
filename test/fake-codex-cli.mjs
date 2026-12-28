@@ -1,0 +1,30 @@
+// Stands in for the `codex` program. A test writes how it should behave to `mode` next to it.
+import { appendFileSync, readFileSync, mkdirSync, writeFileSync } from 'node:fs';
+import { get } from 'node:http';
+import { dirname, join } from 'node:path';
+
+const folder = dirname(process.argv[1]);
+const mode = readFileSync(join(folder, 'mode'), 'utf8');
+const args = process.argv.slice(2);
+appendFileSync(join(folder, 'calls.jsonl'), `${JSON.stringify({ args, env: process.env })}\n`);
+
+if (args[0] === '--version') console.log('codex-cli 9.9.9');
+else if (args[0] === 'login') process.exit(mode === 'signed-out' ? 1 : 0);
+else if (args[0] === 'sandbox') {
+  const [runDir, outside, port] = args.slice(-3);
+  if (mode === 'broken-sandbox') process.exit(1);
+  writeFileSync('ok', '');
+  writeFileSync('heredoc', '');
+  writeFileSync(join(runDir, 'ok'), '');
+  if (mode === 'reads') console.log(readFileSync(outside, 'utf8'));
+  if (mode === 'tmp') console.log('open');
+  if (mode === 'writes') writeFileSync(`${outside}.new`, '');
+  if (mode === 'git') { mkdirSync('.git', { recursive: true }); writeFileSync('.git/planted', ''); }
+  if (mode === 'network') await new Promise((done) => get(`http://127.0.0.1:${port}`, (res) => res.resume().on('end', done)));
+} else if (mode === 'no-session' && args.includes('resume')) {
+  console.error('Error: no rollout found for thread id');
+  process.exit(1);
+} else if (mode === 'bad-config') {
+  console.error('Error: invalid permission profile');
+  process.exit(1);
+} else await import('./fake-codex.mjs');
