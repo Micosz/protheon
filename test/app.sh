@@ -9,7 +9,7 @@ app="$work/Samut.app"
 finish() {
   code=$?
   pkill -f "^$app/Contents/MacOS/" || true
-  [ $code = 0 ] || { echo 'FAILED'; cat "$HOME/Library/Logs/Samut.log"; } >&2
+  [ $code = 0 ] || { echo 'FAILED'; cat "$HOME/Library/Logs/Samut.log" "$work/err"; } >&2
   rm -rf "${work:?}" "${folder:?}"
 }
 trap finish EXIT
@@ -18,7 +18,7 @@ answers() { curl -sf http://127.0.0.1:4788/; }
 gone() { ! pgrep -f "^$app/Contents/MacOS/" && ! answers; }
 
 sh "$repo/app/install.sh" "$work"
-open -a "$app" --env SAMUT_DATA_DIR="$work/data" --env SAMUT_WORKSPACES_DIR="$work/workspaces" --env SAMUT_PORT=4788 "$folder"
+open -a "$app" --stderr "$work/err" --env SAMUT_DATA_DIR="$work/data" --env SAMUT_WORKSPACES_DIR="$work/workspaces" --env SAMUT_PORT=4788 "$folder"
 wait_for answers
 sleep 5 # The page asks for the chat's name once it has loaded.
 [ -z "${SCREENSHOT:-}" ] || screencapture -x "$SCREENSHOT-1.png"

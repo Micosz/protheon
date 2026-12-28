@@ -158,12 +158,14 @@ final class App: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDele
     showWindow()
     guard ready else { waitingFolder = folder; return }
     web.callAsyncJavaScript("window.dispatchEvent(new CustomEvent('samut-folder', { detail: path }))",
-                            arguments: ["path": folder], in: nil, in: .page)
+                            arguments: ["path": folder], in: nil, in: .page) { NSLog("DEBUG event \($0)") }
   }
 
   /// A folder dropped on the Dock icon, or opened with Samut from Finder.
   func application(_ app: NSApplication, open urls: [URL]) {
-    if let folder = urls.first(where: { $0.isFileURL && $0.hasDirectoryPath }) { waitingFolder = folder.path }
+    NSLog("DEBUG open \(urls) \(urls.map { $0.hasDirectoryPath }) ready=\(ready)")
+    let isFolder = { (url: URL) in (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true }
+    if let folder = urls.first(where: isFolder) { waitingFolder = folder.path }
     // This can arrive before the window exists.
     DispatchQueue.main.async { if let folder = self.waitingFolder, self.ready { self.waitingFolder = nil; self.open(folder: folder) } }
   }
