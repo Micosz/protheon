@@ -9,8 +9,29 @@ import { childEnv, signalGroup, startTime, stopLeftover } from './process-group.
 import { overlaps, recheckWorkspace, type WorkspaceRules } from './workspace.ts';
 
 export type RunEvent = { id: number; chatId: string; runId: string; type: string; payload: unknown; createdAt: number };
-type Chat = { id: string; workspace: string; network: boolean };
-type Active = { workspace: string; stop(reason: 'stopped' | 'timeout'): void; done: Promise<void> };
+type StopReason = 'stopped' | 'timeout';
+type Result = {
+  status: 'succeeded' | 'failed' | 'stopped';
+  code?: string;
+  message?: string;
+  sessionId?: string | null;
+};
+/** One run that is waiting or working. */
+type Job = {
+  runId: string;
+  chatId: string;
+  agentName: AgentName;
+  agent: Agent;
+  workspace: string;
+  text: string;
+  started: boolean;
+  launched: boolean;
+  position?: number;
+  stopReason?: StopReason;
+  /** Set while a process is running. */
+  interrupt?: () => void;
+  done: PromiseWithResolvers<void>;
+};
 
 const DAY = 24 * 60 * 60 * 1000;
 
@@ -25,8 +46,11 @@ export function createRunner(options: {
 }) {
   const { db, agents, rules } = options;
   const runsDir = join(options.dataDir, 'runs');
-  const active = new Map<string, Active>();
+  const jobs = new Map<string, Job>(); // In the order they were asked for.
   let closing = false;
+
+  const readChat = (id: string) =>
+    db.get<{ workspace: string; network: number }>('SELECT workspace, network FROM chats WHERE id = ?', id);
 
   const saveEvent = (chatId: string, runId: string, type: string, payload: unknown): RunEvent => {
     const createdAt = Date.now();
@@ -45,19 +69,14 @@ export function createRunner(options: {
     return seq;
   };
 
-  function finish(chatId: string, runId: string, agent: string, result: {
-    status: 'succeeded' | 'failed' | 'stopped';
-    code?: string;
-    message?: string;
-    sessionId?: string | null;
-  }) {
+  function finish(chatId: string, runId: string, agent: string, result: Result, launched = true) {
     const events = db.transaction(() => {
       const ok = result.status === 'succeeded';
       const text = db.all<{ payload: string }>("SELECT payload FROM run_events WHERE run_id = ? AND type = 'text' ORDER BY id", runId)
         .map((row) => JSON.parse(row.payload).text).join('\n\n');
       const { prompt_seq } = db.get<{ prompt_seq: number }>('SELECT prompt_seq FROM runs WHERE id = ?', runId)!;
       const seen = text ? addMessage(chatId, runId, agent, text, !ok) : prompt_seq;
-      db.run(
+      if (launched) db.run(
         `INSERT INTO agent_state (chat_id, agent, session_id, seen_seq) VALUES (?, ?, ?, ?)
          ON CONFLICT DO UPDATE SET session_id = excluded.session_id, seen_seq = excluded.seen_seq`,
         chatId, agent, ok ? result.sessionId ?? null : null, ok ? seen : 0);
@@ -81,41 +100,87 @@ export function createRunner(options: {
     if (problem) throw new AppError(503, problem.code, problem.message);
     if (closing) throw new AppError(503, 'starting', 'Samut กำลังปิด');
     // Read after the check: the chat may have been changed or deleted meanwhile.
-    const row = db.get<{ id: string; workspace: string; network: number }>('SELECT id, workspace, network FROM chats WHERE id = ?', chatId);
+    const row = readChat(chatId);
     if (!row) throw new AppError(404, 'not_found', 'ไม่พบแชตนี้');
-    const chat: Chat = { ...row, network: Boolean(row.network) };
-    recheckWorkspace(chat.workspace, rules);
-    if (db.get("SELECT 1 FROM runs WHERE chat_id = ? AND status IN ('queued', 'running')", chat.id)) {
+    recheckWorkspace(row.workspace, rules);
+    if (db.get("SELECT 1 FROM runs WHERE chat_id = ? AND status IN ('queued', 'running')", chatId)) {
       throw new AppError(409, 'run_active', 'แชตนี้กำลังทำงานอยู่');
-    }
-    if ([...active.values()].some((run) => overlaps(run.workspace, chat.workspace))) {
-      throw new AppError(409, 'workspace_busy', 'อีกแชตกำลังใช้โฟลเดอร์นี้อยู่ กรุณารอให้เสร็จก่อน');
     }
 
     const runId = randomUUID();
-    mkdirSync(join(runsDir, runId), { recursive: true, mode: 0o700 });
-    const runDir = realpathSync.native(join(runsDir, runId));
-    const event = db.transaction(() => {
+    db.transaction(() => {
       const now = Date.now();
-      db.run(
-        `INSERT INTO runs (id, chat_id, agent, kind, status, created_at, started_at) VALUES (?, ?, ?, 'chat', 'running', ?, ?)`,
-        runId, chat.id, agentName, now, now);
-      db.run('UPDATE runs SET prompt_seq = ? WHERE id = ?', addMessage(chat.id, runId, 'user', text, false), runId);
-      db.run('UPDATE chats SET updated_at = ? WHERE id = ?', now, chat.id);
-      return saveEvent(chat.id, runId, 'status', { status: 'running' });
+      db.run(`INSERT INTO runs (id, chat_id, agent, kind, status, created_at) VALUES (?, ?, ?, 'chat', 'queued', ?)`, runId, chatId, agentName, now);
+      db.run('UPDATE runs SET prompt_seq = ? WHERE id = ?', addMessage(chatId, runId, 'user', text, false), runId);
+      db.run('UPDATE chats SET updated_at = ? WHERE id = ?', now, chatId);
     });
-    options.onEvent(event);
-    start(chat, runId, runDir, agentName, agent, text);
+    jobs.set(runId, {
+      runId, chatId, agentName, agent, text, workspace: row.workspace, started: false, launched: false, done: Promise.withResolvers(),
+    });
+    schedule();
     return runId;
   }
 
-  function start(chat: Chat, runId: string, runDir: string, agentName: AgentName, agent: Agent, text: string) {
-    const previous = db.get<{ session_id: string | null }>(
-      'SELECT session_id FROM agent_state WHERE chat_id = ? AND agent = ?', chat.id, agentName);
-    const resumed = previous?.session_id ?? null;
-    const { file, args, env } = agent.command({ sessionId: resumed, runDir, network: chat.network });
+  /** Starts every run whose folder is free. Runs that share a folder go in the order they were asked for. */
+  function schedule() {
+    if (closing) return;
+    const ahead: Job[] = [];
+    for (const job of [...jobs.values()]) {
+      if (!job.started) {
+        const position = ahead.filter((other) => overlaps(other.workspace, job.workspace)).length;
+        if (!position) void begin(job);
+        else if (position !== job.position) {
+          job.position = position;
+          options.onEvent(saveEvent(job.chatId, job.runId, 'status', { status: 'queued', queuePosition: position }));
+        }
+      }
+      ahead.push(job);
+    }
+  }
 
-    const child = spawn(file, args, { cwd: chat.workspace, env: { ...childEnv(runDir), ...env }, detached: true, stdio: ['pipe', 'pipe', 'pipe'] });
+  function settle(job: Job, result: Result) {
+    finish(job.chatId, job.runId, job.agentName, result, job.launched);
+    jobs.delete(job.runId);
+    job.done.resolve();
+    schedule();
+  }
+
+  async function begin(job: Job) {
+    job.started = true;
+    try {
+      if (job.position) { // Things may have changed while it waited.
+        const { problem } = await job.agent.check();
+        if (problem) throw new AppError(503, problem.code, problem.message);
+      }
+      recheckWorkspace(job.workspace, rules);
+      if (job.stopReason) return settle(job, { status: 'stopped' });
+      launch(job);
+    } catch (error) {
+      if (!(error instanceof AppError)) console.error(error);
+      const known = error instanceof AppError ? error : { code: 'agent_failed', message: 'เริ่มงานไม่ได้ ดูรายละเอียดใน Terminal' };
+      settle(job, { status: 'failed', code: known.code, message: known.message });
+    }
+  }
+
+  function stop(job: Job, reason: StopReason) {
+    if (job.stopReason) return;
+    job.stopReason = reason;
+    if (job.interrupt) job.interrupt();
+    else if (!job.started) settle(job, { status: 'stopped' });
+  }
+
+  function launch(job: Job) {
+    const { runId, chatId, agentName, agent } = job;
+    mkdirSync(join(runsDir, runId), { recursive: true, mode: 0o700 });
+    const runDir = realpathSync.native(join(runsDir, runId));
+    const resumed = db.get<{ session_id: string | null }>(
+      'SELECT session_id FROM agent_state WHERE chat_id = ? AND agent = ?', chatId, agentName)?.session_id ?? null;
+    const { file, args, env } = agent.command({ sessionId: resumed, runDir, network: Boolean(readChat(chatId)!.network) });
+
+    db.run("UPDATE runs SET status = 'running', started_at = ? WHERE id = ?", Date.now(), runId);
+    options.onEvent(saveEvent(chatId, runId, 'status', { status: 'running' }));
+    job.launched = true;
+    const child = spawn(file, args, { cwd: job.workspace, env: { ...childEnv(runDir), ...env }, detached: true, stdio: ['pipe', 'pipe', 'pipe'] });
     const { pid } = child;
     // The prompt is sent only after the ID is saved, so an agent that Samut cannot find later never got work.
     if (pid) db.run('UPDATE runs SET pid = ?, pid_started = ? WHERE id = ?', pid, startTime(pid), runId);
@@ -124,20 +189,16 @@ export function createRunner(options: {
     let completed = false;
     let failure: string | undefined;
     let stderr = '';
-    let reason: 'stopped' | 'timeout' | undefined;
     let ended = false;
     const timers: NodeJS.Timeout[] = [];
-    const { promise: done, resolve } = Promise.withResolvers<void>();
 
-    const stop = (why: 'stopped' | 'timeout') => {
-      if (reason || ended || !pid) return;
-      reason = why;
+    job.interrupt = () => {
+      if (ended || !pid) return;
       signalGroup(pid, 'SIGINT');
       timers.push(setTimeout(signalGroup, options.stopDelayMs, pid, 'SIGTERM'));
       timers.push(setTimeout(signalGroup, options.stopDelayMs * 2, pid, 'SIGKILL'));
     };
-    timers.push(setTimeout(stop, options.timeoutMs, 'timeout'));
-    active.set(runId, { workspace: chat.workspace, stop, done });
+    timers.push(setTimeout(stop, options.timeoutMs, job, 'timeout'));
 
     const readLine = (line: string) => {
       if (!line.trim()) return;
@@ -152,7 +213,7 @@ export function createRunner(options: {
         if (output.type === 'session') sessionId = output.sessionId;
         else if (output.type === 'completed') completed = true;
         else if (output.type === 'failed') failure = output.message;
-        else options.onEvent(saveEvent(chat.id, runId, output.type, output.payload));
+        else options.onEvent(saveEvent(chatId, runId, output.type, output.payload));
       }
     };
     // Not node:readline, which also splits on U+2028 inside a JSON string.
@@ -173,14 +234,12 @@ export function createRunner(options: {
       ended = true;
       timers.forEach(clearTimeout);
       readLine(rest);
-      if (reason === 'stopped') finish(chat.id, runId, agentName, { status: 'stopped' });
-      else if (reason === 'timeout') finish(chat.id, runId, agentName, { status: 'failed', code: 'timeout', message: 'งานใช้เวลานานเกินกำหนด จึงถูกหยุด' });
-      else if (resumed && !sessionId && exitCode !== 0) finish(chat.id, runId, agentName, { status: 'failed', code: 'session_missing', message: 'AI เปิดบทสนทนาเดิมไม่ได้ ส่งข้อความอีกครั้งเพื่อเริ่มบทสนทนาใหม่' });
-      else if (failure !== undefined || exitCode !== 0) finish(chat.id, runId, agentName, { status: 'failed', code: 'agent_failed', message: failure || stderr.trim().split('\n').at(-1) || 'AI หยุดทำงานก่อนเสร็จ' });
-      else if (!completed) finish(chat.id, runId, agentName, { status: 'failed', code: 'bad_output', message: 'อ่านคำตอบจาก AI ไม่ได้' });
-      else finish(chat.id, runId, agentName, { status: 'succeeded', sessionId });
-      active.delete(runId);
-      resolve();
+      if (job.stopReason === 'stopped') settle(job, { status: 'stopped' });
+      else if (job.stopReason === 'timeout') settle(job, { status: 'failed', code: 'timeout', message: 'งานใช้เวลานานเกินกำหนด จึงถูกหยุด' });
+      else if (resumed && !sessionId && exitCode !== 0) settle(job, { status: 'failed', code: 'session_missing', message: 'AI เปิดบทสนทนาเดิมไม่ได้ ส่งข้อความอีกครั้งเพื่อเริ่มบทสนทนาใหม่' });
+      else if (failure !== undefined || exitCode !== 0) settle(job, { status: 'failed', code: 'agent_failed', message: failure || stderr.trim().split('\n').at(-1) || 'AI หยุดทำงานก่อนเสร็จ' });
+      else if (!completed) settle(job, { status: 'failed', code: 'bad_output', message: 'อ่านคำตอบจาก AI ไม่ได้' });
+      else settle(job, { status: 'succeeded', sessionId });
     };
     child.on('error', (error) => {
       console.error(`[${agentName}]`, error.message);
@@ -192,7 +251,7 @@ export function createRunner(options: {
       timers.push(setTimeout(() => { child.stdout.destroy(); child.stderr.destroy(); }, 1000));
     });
     child.on('close', end);
-    child.stdin.end(text);
+    child.stdin.end(job.text);
   }
 
   async function recover() {
@@ -209,12 +268,15 @@ export function createRunner(options: {
   return {
     send,
     recover,
-    stop: (runId: string) => active.get(runId)?.stop('stopped'),
+    stop(runId: string) {
+      const job = jobs.get(runId);
+      if (job) stop(job, 'stopped');
+    },
     async stopAll() {
       closing = true;
-      const runs = [...active.values()];
-      runs.forEach((run) => run.stop('stopped'));
-      await Promise.all(runs.map((run) => run.done));
+      const all = [...jobs.values()];
+      all.forEach((job) => stop(job, 'stopped'));
+      await Promise.all(all.map((job) => job.done.promise));
     },
   };
 }

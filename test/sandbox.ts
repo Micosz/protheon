@@ -36,7 +36,7 @@ try {
       const sent = await app.send(chat.id, text);
       assert.equal(sent.status, 202, JSON.stringify(sent.body));
       let data = await app.request('GET', `chats/${chat.id}`);
-      while (data.body.runs.at(-1).status === 'running') {
+      while (['queued', 'running'].includes(data.body.runs.at(-1).status)) {
         await new Promise((resolve) => setTimeout(resolve, 500));
         data = await app.request('GET', `chats/${chat.id}`);
       }

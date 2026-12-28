@@ -86,6 +86,10 @@ function answerNodes(run, events, messages) {
   }
   if (run.status === 'stopped') nodes.push(element('p', { className: 'notice', textContent: 'คุณหยุดงานนี้' }));
   if (run.status === 'failed') nodes.push(element('p', { className: 'notice', textContent: run.errorMessage }));
+  if (run.status === 'queued') {
+    const { queuePosition } = events.findLast((event) => event.type === 'status')?.payload ?? {};
+    nodes.push(element('p', { className: 'notice', textContent: `รอคิว มีอีก ${queuePosition ?? 1} งานใช้โฟลเดอร์นี้ก่อน` }));
+  }
   if (run.status === 'running') nodes.push(element('p', { className: 'notice', textContent: 'กำลังทำงาน' }));
   return nodes;
 }
@@ -143,7 +147,7 @@ function listen(after) {
       return;
     }
     if (event.type === 'status') {
-      $('live').textContent = event.payload.status === 'running' ? 'AI เริ่มทำงาน' : 'AI หยุดทำงานแล้ว';
+      $('live').textContent = { queued: 'งานรอคิว', running: 'AI เริ่มทำงาน' }[event.payload.status] ?? 'AI หยุดทำงานแล้ว';
       return openChat(event.chatId);
     }
     if (current.events.some((known) => known.id === event.id)) return;

@@ -169,6 +169,9 @@ export async function startServer(options: ServerOptions) {
         if (body.workspace !== undefined) {
           if (typeof body.workspace !== 'string') throw bad('โฟลเดอร์งานไม่ถูกต้อง');
           const used = db.get('SELECT 1 FROM runs WHERE chat_id = ?', chat.id);
+          if (db.get("SELECT 1 FROM runs WHERE chat_id = ? AND status IN ('queued', 'running')", chat.id)) {
+            throw new AppError(409, 'run_active', 'หยุดงานในแชตนี้ก่อนเปลี่ยนโฟลเดอร์');
+          }
           let missing = false;
           try { realpathSync.native(workspace); } catch { missing = true; }
           if (used && !missing) throw bad('เปลี่ยนโฟลเดอร์งานหลังเริ่มคุยแล้วไม่ได้');

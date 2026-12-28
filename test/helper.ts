@@ -48,7 +48,7 @@ export async function client(port: number, loginUrl: string) {
     }
     throw new Error('Timed out waiting for the chat');
   };
-  const finished = (chatId: string) => until(chatId, (data) => data.runs.length > 0 && data.runs.at(-1).status !== 'running');
+  const finished = (chatId: string) => until(chatId, (data) => data.runs.length > 0 && !['queued', 'running'].includes(data.runs.at(-1).status));
   return { origin, cookie, request, createChat, send, until, finished };
 }
 

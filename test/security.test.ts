@@ -125,18 +125,3 @@ test('a workspace replaced by a link stops the run, and a missing one can be cha
   assert.equal((await app.send(chat.id, 'again')).body.error.code, 'invalid_workspace');
   assert.equal((await app.request('GET', `chats/${chat.id}`)).body.runs.length, 1);
 });
-
-test('chats that share a folder cannot run together', async (t) => {
-  const app = await start(t);
-  const folder = join(app.root, 'work');
-  mkdirSync(join(folder, 'inner'), { recursive: true });
-  const [outer, inner, apart] = [await app.createChat({ workspace: folder }), await app.createChat({ workspace: join(folder, 'inner') }), await app.createChat()];
-  const { body: { runId } } = await app.send(outer.id, '[slow]');
-  const busy = await app.send(inner.id, 'hello');
-  assert.deepEqual([busy.status, busy.body.error.code], [409, 'workspace_busy']);
-  assert.deepEqual((await app.request('GET', `chats/${inner.id}`)).body.messages, []);
-  assert.equal((await app.send(apart.id, 'hello')).status, 202);
-  await app.request('POST', `runs/${runId}/stop`);
-  await app.finished(outer.id);
-  assert.equal((await app.send(inner.id, 'hello')).status, 202);
-});
