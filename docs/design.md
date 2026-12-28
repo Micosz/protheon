@@ -382,7 +382,7 @@ The live database never sits in a synced folder. A backup is made with `VACUUM I
 
 Backups hold chats, runs and messages. Remove `run_events` from the copy before saving it. Backups do not hold attachments, workspaces, snapshots or sign-ins. They are not encrypted, and the settings page must say so.
 
-**Lease:** `samut-lease.json` in the backup folder holds `{deviceId, deviceName, heartbeatAt, released}`. Refresh it every 60 seconds and release it on a clean exit after a final backup. With no backup folder, there is no lease.
+**Lease:** `samut-lease.json` in the backup folder holds `{deviceId, deviceName, heartbeatAt, released, term}`. Each takeover raises `term`, so a device ignores a lower one: it is an old heartbeat that arrived late. Refresh it every 60 seconds and release it on a clean exit after a final backup. With no backup folder, there is no lease.
 
 | At startup | Do |
 |---|---|

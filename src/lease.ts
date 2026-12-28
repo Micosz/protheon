@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import type { Backups } from './backup.ts';
 import { AppError } from './errors.ts';
 
-type LeaseFile = { deviceId: string; deviceName: string; heartbeatAt: number; released: boolean };
+type LeaseFile = { deviceId: string; deviceName: string; heartbeatAt: number; released: boolean; term: number };
 export type Choice = { type: 'restore' | 'conflict' | 'unreadable'; backupId: string; deviceName: string | null; createdAt: number };
 export type LeaseState =
   | { state: 'none' } // No backup folder, so nothing to share.
@@ -17,6 +17,8 @@ export type LeaseState =
 export function createLease(backups: Backups, everyMs = 60_000) {
   let current: LeaseState = { state: 'none' };
   let folder: string | null = null;
+  // The highest one seen. Each takeover raises it, so a lower one in the file is an old lease that was written late.
+  let term = 0;
   let work: Promise<void> = Promise.resolve();
   // One at a time: a heartbeat must not cross a takeover.
   const inTurn = (task: () => Promise<void>) => {
@@ -40,7 +42,7 @@ export function createLease(backups: Backups, everyMs = 60_000) {
     try {
       const lease = JSON.parse(text);
       if (typeof lease.deviceId === 'string') {
-        return { deviceId: lease.deviceId, deviceName: String(lease.deviceName).slice(0, 100), heartbeatAt: Number(lease.heartbeatAt) || 0, released: lease.released === true };
+        return { deviceId: lease.deviceId, deviceName: String(lease.deviceName).slice(0, 100), heartbeatAt: Number(lease.heartbeatAt) || 0, released: lease.released === true, term: Number(lease.term) || 0 };
       }
     } catch {}
     return null; // Not a lease; ours will replace it.
@@ -49,7 +51,7 @@ export function createLease(backups: Backups, everyMs = 60_000) {
   async function write(path: string, released: boolean) {
     const temporary = join(path, `.samut-lease-${randomUUID()}.partial`);
     try {
-      const lease: LeaseFile = { deviceId: backups.device.id, deviceName: backups.device.name, heartbeatAt: Date.now(), released };
+      const lease: LeaseFile = { deviceId: backups.device.id, deviceName: backups.device.name, heartbeatAt: Date.now(), released, term };
       await writeFile(temporary, JSON.stringify(lease), { mode: 0o600, flag: 'wx' });
       await rename(temporary, fileIn(path));
     } finally {
@@ -58,8 +60,10 @@ export function createLease(backups: Backups, everyMs = 60_000) {
   }
 
   const isOurs = (lease: LeaseFile | null) => !lease || lease.deviceId === backups.device.id;
+  const isOld = (lease: LeaseFile | null) => (lease?.term ?? term) < term;
 
   async function acquire(path: string) {
+    term = Math.max(term, (await read(path))?.term ?? 0) + 1;
     await write(path, false);
     const { choice, changed } = await backups.compare();
     current = choice ? { state: 'choose', choice } : { state: 'held' };
@@ -75,7 +79,10 @@ export function createLease(backups: Backups, everyMs = 60_000) {
     try {
       const lease = await read(folder);
       const holding = current.state === 'held' || current.state === 'choose';
-      if (holding && isOurs(lease)) await write(folder, false);
+      const old = isOld(lease);
+      term = Math.max(term, lease?.term ?? 0);
+      if (holding && (old || isOurs(lease))) await write(folder, false);
+      else if (old) return; // The newer one is on its way.
       else if (isOurs(lease) || (lease!.released && !holding && current.state !== 'locked')) await acquire(folder);
       else current = { state: 'locked', deviceName: lease!.deviceName, lastSeen: lease!.heartbeatAt, released: lease!.released };
     } catch (error) {
@@ -88,7 +95,8 @@ export function createLease(backups: Backups, everyMs = 60_000) {
     const path = folder;
     if (!path || (current.state !== 'held' && current.state !== 'choose')) return;
     try {
-      if (!isOurs(await read(path))) return;
+      const lease = await read(path);
+      if (!isOurs(lease) && !isOld(lease)) return;
       // Released means that this device's work is in the folder.
       if (current.state === 'held' && backups.hasChanged()) await backups.backUp();
       await write(path, true);
@@ -134,6 +142,7 @@ export function createLease(backups: Backups, everyMs = 60_000) {
         await write(before, true).catch(() => {});
       }
       current = { state: 'none' };
+      term = 0;
       await check();
     }),
   };
