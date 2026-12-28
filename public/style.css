@@ -20,6 +20,7 @@
   --lime: #a5e24a;
   --claude: #bf4415;
   --codex: #2450a4;
+  --gemini: #7a3a9e;
   --bad: #b3261e;
   --shade: rgb(8 60 48 / .2);
   --body: -apple-system, BlinkMacSystemFont, "Segoe UI", "Sukhumvit Set", Thonburi, system-ui, sans-serif;
@@ -45,6 +46,7 @@
   --pale: #0c1512;
   --claude: #ff9a6b;
   --codex: #93b7ff;
+  --gemini: #d9a8f5;
   --bad: #ff9d92;
   --shade: rgb(0 0 0 / .5);
 }
@@ -107,6 +109,7 @@ meter::-webkit-meter-bar { height: 6px; border: 0; border-radius: 3px; backgroun
 meter::-webkit-meter-optimum-value { background: var(--ink); }
 .claude meter::-webkit-meter-optimum-value { background: var(--claude); }
 .codex meter::-webkit-meter-optimum-value { background: var(--codex); }
+.gemini meter::-webkit-meter-optimum-value { background: var(--gemini); }
 
 #desk { container-type: inline-size; position: relative; display: flex; flex-direction: column; flex: 1; min-width: 0; margin-left: var(--nav); }
 #bar { position: relative; z-index: 3; display: flex; align-items: center; gap: 12px; min-height: 56px; padding: max(var(--titlebar), 8px) 16px 8px; }
@@ -207,10 +210,11 @@ body.entering #nav { translate: -100% 0; }
 .user.long { font-size: 1.15rem; line-height: 1.55; letter-spacing: 0; }
 .user p:not(.notice) { white-space: pre-wrap; }
 .user .notice { margin-top: 10px; font-family: var(--body); letter-spacing: 0; line-height: 1.5; }
-article.claude, article.codex { display: flow-root; line-height: 1.75; font-size: 1.03rem; }
+article.claude, article.codex, article.gemini { display: flow-root; line-height: 1.75; font-size: 1.03rem; }
 article:not(.user) > h2 { display: flex; align-items: baseline; gap: 10px; margin-bottom: 10px; font: italic 500 1.3rem/1.2 var(--serif); }
 article.claude > h2 { color: var(--claude); }
 article.codex > h2 { color: var(--codex); }
+article.gemini > h2 { color: var(--gemini); }
 article h2 small { color: var(--faint); font: 400 .8rem/1 var(--body); }
 :is(article:not(.user), .live, .paper) > :is(p, ul, ol, blockquote, .code, .table, hr) { margin-block: 0 .9em; }
 :is(article, .live, .paper) :is(h3, h4, h5, h6) { margin: 1.4em 0 .4em; font-family: var(--serif); font-weight: 500; line-height: 1.25; letter-spacing: -.01em; text-wrap: balance; }

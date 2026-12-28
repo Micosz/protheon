@@ -1,6 +1,7 @@
 import type { AgentOutput } from './codex-output.ts';
 
-export type AgentName = 'claude' | 'codex';
+export const agentNames = ['claude', 'codex', 'gemini'] as const;
+export type AgentName = typeof agentNames[number];
 export type AgentProblem = {
   code: 'agent_missing' | 'agent_signed_out' | 'sandbox_failed';
   message: string;
@@ -20,7 +21,7 @@ export type Agent = {
   quota(): Promise<Quota | null>;
   /** The models this account can choose, newest first in each family. Null when they cannot be read. */
   models(): Promise<AgentModel[] | null>;
-  command(run: RunAccess & { sessionId: string | null; model: string | null; effort: string | null }): { file: string; args: string[]; env?: Record<string, string>; cleanUp?: () => void };
+  command(run: RunAccess & { sessionId: string | null; model: string | null; effort: string | null }): { file: string; args: string[]; env?: Record<string, string>; cleanUp?: () => void; /** What goes to stdin. The prompt itself when absent. */ input?: (prompt: string) => string };
   parse(line: unknown): AgentOutput[];
 };
 export type Agents = Partial<Record<AgentName, Agent>>;

@@ -4,7 +4,7 @@ import { createServer, type IncomingMessage, type ServerResponse } from 'node:ht
 import type { AddressInfo } from 'node:net';
 import { join } from 'node:path';
 import { isUtf8 } from 'node:buffer';
-import type { AgentModel, AgentName, Agents, AgentStatus } from './agent.ts';
+import { agentNames, type AgentModel, type AgentName, type Agents, type AgentStatus } from './agent.ts';
 import { createAttachments } from './attachments.ts';
 import { createBackups } from './backup.ts';
 import { openDb } from './db.ts';
@@ -78,8 +78,9 @@ function readTitle(value: unknown): string {
 }
 
 function readAgent(value: unknown): AgentName {
-  if (value !== 'claude' && value !== 'codex') throw bad('Choose an agent');
-  return value;
+  const name = agentNames.find((known) => known === value);
+  if (!name) throw bad('Choose an agent');
+  return name;
 }
 
 function readModel(value: unknown): string | null {
@@ -118,7 +119,7 @@ export async function startServer(options: ServerOptions) {
   const readStatus = () => ({
     ...readLooks(),
     lease: lease.state(),
-    agents: (['claude', 'codex'] as AgentName[]).map((name) => {
+    agents: agentNames.map((name) => {
       const { version, problem } = statuses[name]
         ?? { version: null, problem: { code: 'agent_missing', message: 'This version of Samut does not support it' } };
       return { name, available: !problem, version, problem: problem ?? null };

@@ -1,10 +1,10 @@
 # Samut (สมุด)
 
-Hub ส่วนตัวบนเครื่อง ใช้ Claude Code กับ Codex สลับกันได้ในแชตเดียว โดยมี "สมุดกลาง" ให้ทั้งสองตัวอ่านบทสนทนาเดียวกัน
+Hub ส่วนตัวบนเครื่อง ใช้ Claude Code, Codex และ Gemini สลับกันได้ในแชตเดียว โดยมี "สมุดกลาง" ให้ทุกตัวอ่านบทสนทนาเดียวกัน
 
-<sub>A local, single-user hub for switching between Claude Code and Codex in one chat, with shared history.</sub>
+<sub>A local, single-user hub for switching between Claude Code, Codex and Gemini in one chat, with shared history.</sub>
 
-> **สถานะ: กำลังสร้าง** ใช้กับ Claude และ Codex จริงได้แล้ว ดูแผนได้ที่ [Issues](https://github.com/Micosz/samut/issues) และผลทดลองที่ [docs/experiments.md](docs/experiments.md)
+> **สถานะ: กำลังสร้าง** ใช้กับ Claude และ Codex จริงได้แล้ว Gemini ยังไม่เคยลองกับบัญชีจริง ดูแผนได้ที่ [Issues](https://github.com/Micosz/samut/issues) และผลทดลองที่ [docs/experiments.md](docs/experiments.md)
 
 ## ลองดูด้วย AI จำลอง
 
@@ -25,6 +25,7 @@ npm run dev:fake
 
 - [Claude Code](https://code.claude.com/docs) ล็อกอินด้วย `claude auth login` เลือกบัญชีที่มีแพ็กเกจ
 - [Codex CLI](https://github.com/openai/codex) หน้าเว็บจะบอกคำสั่งล็อกอินสำหรับ Samut ให้รันหนึ่งครั้ง
+- Gemini ผ่าน [Antigravity CLI](https://antigravity.google/docs/cli/reference/) (`agy`) ของ Google เพราะ Gemini CLI เลิกรับบัญชี Google ส่วนตัวแล้ว หน้าเว็บจะบอกคำสั่งติดตั้งและล็อกอิน
 
 ล็อกอินแล้วกด “Check again” ในหน้าเว็บ
 
@@ -44,9 +45,9 @@ npm run dev:fake
 ## จะทำอะไรได้
 
 **เวอร์ชัน 1: แชต**
-- เลือก Claude หรือ Codex และสลับกลางแชตได้ โดยบทสนทนาตามไปด้วย
+- เลือก Claude, Codex หรือ Gemini และสลับกลางแชตได้ โดยบทสนทนาตามไปด้วย
 - กดให้อีกตัวตรวจงาน
-- เห็นคำตอบทีละคำขณะที่ Claude เขียน และเห็นว่ากำลังอ่านหรือแก้ไฟล์ไหน
+- เห็นคำตอบทีละคำขณะที่ Claude หรือ Gemini เขียน และเห็นว่ากำลังอ่านหรือแก้ไฟล์ไหน
 - เลือกรุ่นและระดับการคิด ค้นหาและติดดาวแชต เลือกหน้าตากลางวันหรือกลางคืน ข้อความในหน้าเป็นภาษาอังกฤษ
 - เปิดหลายแชตพร้อมกันในเครื่องเดียว
 - แนบไฟล์ ย้อนไฟล์กลับ และแจ้งเมื่อโควตาหมด
@@ -58,12 +59,12 @@ npm run dev:fake
 ## ทำงานอย่างไร
 
 ```text
-Samut.app หรือเบราว์เซอร์ → Samut (127.0.0.1) → claude หรือ codex ใน sandbox → โฟลเดอร์งาน
+Samut.app หรือเบราว์เซอร์ → Samut (127.0.0.1) → claude, codex หรือ agy ใน sandbox → โฟลเดอร์งาน
                                           ↓
                                    สมุดกลาง (SQLite)
 ```
 
-Samut เรียกโปรแกรม `claude` และ `codex` ที่ผู้ใช้ติดตั้งและล็อกอินเอง ไม่อ่าน ไม่เก็บ และไม่ส่งต่อรหัสผ่านหรือ token ผู้ใช้ต้องทำตามเงื่อนไขของแต่ละบริการเอง
+Samut เรียกโปรแกรม `claude`, `codex` และ `agy` ที่ผู้ใช้ติดตั้งและล็อกอินเอง ไม่อ่าน ไม่เก็บ และไม่ส่งต่อรหัสผ่านหรือ token ผู้ใช้ต้องทำตามเงื่อนไขของแต่ละบริการเอง
 
 ## โครงโฟลเดอร์
 
@@ -90,4 +91,4 @@ Samut เรียกโปรแกรม `claude` และ `codex` ที่�
 
 [MIT](LICENSE)
 
-โปรเจกต์ส่วนตัว ไม่เกี่ยวข้องกับ Anthropic หรือ OpenAI
+โปรเจกต์ส่วนตัว ไม่เกี่ยวข้องกับ Anthropic, OpenAI หรือ Google

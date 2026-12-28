@@ -2,9 +2,9 @@ import { renderText } from './render.js';
 import { createWater } from './water.js';
 
 const $ = (id) => document.getElementById(id);
-const names = { user: 'You', claude: 'Claude', codex: 'Codex' };
+const names = { user: 'You', claude: 'Claude', codex: 'Codex', gemini: 'Gemini' };
 let models = {}; // What each agent offers. Empty until its CLI has answered.
-const chosen = { claude: { model: '', effort: '' }, codex: { model: '', effort: '' } };
+const chosen = { claude: { model: '', effort: '' }, codex: { model: '', effort: '' }, gemini: { model: '', effort: '' } };
 const efforts = { low: 'Low', medium: 'Medium', high: 'High', xhigh: 'Extra', max: 'Max' };
 const tools = {
   Read: ['Reading', 'Read'], Glob: ['Finding files', 'Found files'], Grep: ['Searching in files', 'Searched files for'], WebSearch: ['Searching the web', 'Searched the web for'],
@@ -276,7 +276,8 @@ function answerNodes(run, events, messages) {
 }
 
 function reviewButton(run) {
-  const reviewer = agents.find(({ name }) => name !== run.agent);
+  const others = agents.filter(({ name }) => name !== run.agent);
+  const reviewer = others.find(({ available }) => available) ?? others[0];
   const button = element('button', { type: 'button', className: 'quiet', textContent: `Ask ${names[reviewer.name]} to review`, disabled: readOnly || !reviewer.available });
   if (!reviewer.available) button.title = `${names[reviewer.name]} can't review: ${reviewer.problem.message}`;
   button.addEventListener('click', guard(async () => {
@@ -480,7 +481,7 @@ function openWater() {
   $('sheets').setAttribute('aria-label', chats.length ? 'Latest chats' : 'Ideas to start with');
   for (const { id, title, updatedAt } of chats.slice(0, 6)) sheet(new Date(updatedAt).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' }), title, () => openChat(id));
   if (!chats.length) for (const idea of ideas) sheet('Try this', idea.trim(), () => { $('text').value = idea; $('text').focus(); fit(); drawComposer(); });
-  $('count').textContent = chats.length ? `${chats.length} ${chats.length === 1 ? 'chat' : 'chats'}, kept on this computer` : 'Claude and Codex in one notebook';
+  $('count').textContent = chats.length ? `${chats.length} ${chats.length === 1 ? 'chat' : 'chats'}, kept on this computer` : 'Claude, Codex and Gemini in one notebook';
   water ??= createWater($('water'));
   if (!water) return;
   $('home').classList.add('drawn');
@@ -1134,7 +1135,7 @@ await guard(async () => {
   }
   let available;
   try {
-    opening?.step(0.1, 'Checking Claude and Codex');
+    opening?.step(0.1, 'Checking Claude, Codex and Gemini');
     const status = await whenReady();
     setTheme(status.theme);
     document.body.classList.toggle('nav-closed', status.sidebar === 'closed');
