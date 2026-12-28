@@ -182,10 +182,12 @@ function draw() {
   }));
   $('pdf-hint').hidden = !attachments.some((file) => !file.runId && /\.pdf$/i.test(file.name));
 
+  $('missing').hidden = !chat.workspaceMissing;
+
   const busy = runs.some((run) => run.status === 'running' || run.status === 'queued');
   $('stop').hidden = !busy;
   $('stop').disabled = false;
-  $('send').disabled = busy || !$('agent').options.length;
+  $('send').disabled = busy || chat.workspaceMissing || !$('agent').options.length;
   $('delete').disabled = busy;
 
   const answer = messages.findLast((message) => message.author !== 'user' && message.kind === 'chat');
@@ -236,12 +238,12 @@ function listen(after) {
   stream.onerror = guard(async () => { if (stream.readyState === EventSource.CLOSED) await loadChats(); });
 }
 
-function askChat(heading, save, chat) {
+function askChat(heading, save, chat, folderOnly = false) {
   $('dialog-title').textContent = heading;
   $('dialog-save').textContent = save;
   $('chat-title').value = chat?.title ?? 'แชตใหม่';
   $('chat-workspace').value = '';
-  $('workspace-field').hidden = Boolean(chat);
+  $('workspace-field').hidden = Boolean(chat) && !folderOnly;
   $('dialog-problem').textContent = '';
   $('chat-dialog').showModal();
   $('chat-title').select();
@@ -249,6 +251,7 @@ function askChat(heading, save, chat) {
 
 let editing = null;
 $('new-chat').addEventListener('click', () => { editing = null; askChat('แชตใหม่', 'สร้างแชต'); });
+$('choose-folder').addEventListener('click', () => { editing = current.chat; askChat('เลือกโฟลเดอร์งาน', 'บันทึก', editing, true); });
 $('rename').addEventListener('click', () => { editing = current.chat; askChat('เปลี่ยนชื่อแชต', 'บันทึก', editing); });
 $('dialog-cancel').addEventListener('click', () => $('chat-dialog').close());
 $('chat-dialog').addEventListener('submit', async (event) => {
@@ -258,7 +261,9 @@ $('chat-dialog').addEventListener('submit', async (event) => {
     const title = $('chat-title').value;
     // Finder and Terminal often add quotes around a copied path.
     const workspace = $('chat-workspace').value.trim().replace(/^(['"])(.*)\1$/, '$2');
-    const { chat } = editing ? await api('PATCH', `chats/${editing.id}`, { title }) : await api('POST', 'chats', { title, workspace });
+    const { chat } = editing
+      ? await api('PATCH', `chats/${editing.id}`, $('workspace-field').hidden ? { title } : { title, workspace })
+      : await api('POST', 'chats', { title, workspace });
     $('chat-dialog').close();
     await openChat(chat.id);
     if (!editing) $('text').focus();
@@ -357,6 +362,50 @@ async function showQuota() {
       : `${names[name]} ไม่ทราบโควตา`,
   })));
 }
+
+function showSettings(settings) {
+  $('backup-folder').value = settings.backupFolder ?? '';
+  $('daily').checked = settings.dailyBackup;
+  $('backup-now').disabled = !settings.backupFolder;
+  $('settings-problem').textContent = settings.problem ?? '';
+  $('backups').replaceChildren(...settings.backups.map(({ id, createdAt }) => {
+    const button = element('button', { type: 'button', textContent: 'กู้คืน' });
+    const time = new Date(createdAt).toLocaleString('th-TH', { dateStyle: 'medium', timeStyle: 'short' });
+    button.addEventListener('click', inSettings(async () => {
+      if (!confirm(`แทนที่แชตทั้งหมดในเครื่องนี้ด้วยไฟล์สำรองเมื่อ ${time}? Samut จะเก็บข้อมูลปัจจุบันเป็นไฟล์ไว้ก่อน`)) return;
+      await api('POST', 'backups/restore', { backupId: id });
+      location.reload();
+    }));
+    return element('li', {}, time, button);
+  }));
+  if (!settings.backups.length) $('backups').append(element('li', { textContent: 'ยังไม่มีไฟล์สำรอง' }));
+}
+
+/** Errors belong inside the dialog, which covers the page. */
+const inSettings = (action) => async (event) => {
+  event?.preventDefault();
+  $('settings-problem').textContent = '';
+  try {
+    await action();
+  } catch (error) {
+    $('settings-problem').textContent = error.message;
+  }
+};
+$('open-settings').addEventListener('click', () => {
+  $('settings').showModal();
+  void inSettings(async () => showSettings(await api('GET', 'settings')))();
+});
+$('settings-close').addEventListener('click', () => $('settings').close());
+$('settings').addEventListener('submit', inSettings(async () => {
+  const backupFolder = $('backup-folder').value.trim().replace(/^(['"])(.*)\1$/, '$2');
+  showSettings(await api('PUT', 'settings', { backupFolder, dailyBackup: $('daily').checked }));
+  $('live').textContent = 'บันทึกแล้ว';
+}));
+$('backup-now').addEventListener('click', inSettings(async () => {
+  await api('POST', 'backups');
+  showSettings(await api('GET', 'settings'));
+  $('live').textContent = 'สำรองแล้ว';
+}));
 
 function showAgents(status) {
   agents = status.agents;

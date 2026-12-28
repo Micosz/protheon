@@ -1,10 +1,11 @@
 import { randomBytes, randomUUID } from 'node:crypto';
-import { mkdirSync, readFileSync, realpathSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, realpathSync } from 'node:fs';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { join } from 'node:path';
 import type { AgentName, Agents, AgentStatus } from './agent.ts';
 import { createAttachments } from './attachments.ts';
+import { createBackups } from './backup.ts';
 import { openDb } from './db.ts';
 import { AppError } from './errors.ts';
 import { createRunner, type RunEvent } from './runner.ts';
@@ -21,6 +22,7 @@ export type ServerOptions = {
   stopDelayMs?: number;
   timeoutMs?: number;
   maxSnapshotFile?: number;
+  deviceName?: string;
 };
 
 const MAX_BODY = 2 * 1024 * 1024;
@@ -73,11 +75,13 @@ function readModel(value: unknown): string | null {
 
 export async function startServer(options: ServerOptions) {
   const db = openDb(options.dataDir);
+  const backups = createBackups({ db, dataDir: options.dataDir, deviceName: options.deviceName });
   const rules: WorkspaceRules = {
     home: options.home,
     dataDir: options.dataDir,
     workspacesDir: options.workspacesDir,
     forbidden: options.forbidden ?? defaultForbidden(options.home),
+    backupFolder: backups.folder,
   };
   const session = randomBytes(32).toString('base64url');
   const tokens = new Map<string, number>();
@@ -116,7 +120,12 @@ export async function startServer(options: ServerOptions) {
   const findChat = (id: string) => {
     const chat = db.get<ChatRow>(`SELECT ${chatColumns} FROM chats WHERE id = ?`, id);
     if (!chat) throw new AppError(404, 'not_found', 'ไม่พบแชตนี้');
-    return { ...chat, network: Boolean(chat.network) };
+    return { ...chat, network: Boolean(chat.network), workspaceMissing: !existsSync(chat.workspace) };
+  };
+  const defaultWorkspace = (chatId: string) => {
+    const folder = join(options.workspacesDir, chatId);
+    mkdirSync(folder, { recursive: true });
+    return realpathSync.native(folder);
   };
   const eventsAfter = (id: number, chatId?: string) =>
     db.all<Omit<RunEvent, 'payload'> & { payload: string }>(
@@ -167,11 +176,8 @@ export async function startServer(options: ServerOptions) {
         const chatId = randomUUID();
         const title = body.title === undefined ? 'แชตใหม่' : readTitle(body.title);
         let workspace: string;
-        if (body.workspace === undefined || body.workspace === '') {
-          const folder = join(options.workspacesDir, chatId);
-          mkdirSync(folder, { recursive: true });
-          workspace = realpathSync.native(folder);
-        } else if (typeof body.workspace === 'string') workspace = checkWorkspace(body.workspace, rules);
+        if (body.workspace === undefined || body.workspace === '') workspace = defaultWorkspace(chatId);
+        else if (typeof body.workspace === 'string') workspace = checkWorkspace(body.workspace, rules);
         else throw bad('โฟลเดอร์งานไม่ถูกต้อง');
         const now = Date.now();
         db.run('INSERT INTO chats (id, title, workspace, created_at, updated_at) VALUES (?, ?, ?, ?, ?)', chatId, title, workspace, now, now);
@@ -192,10 +198,8 @@ export async function startServer(options: ServerOptions) {
           if (db.get("SELECT 1 FROM runs WHERE chat_id = ? AND status IN ('queued', 'running')", chat.id)) {
             throw new AppError(409, 'run_active', 'หยุดงานในแชตนี้ก่อนเปลี่ยนโฟลเดอร์');
           }
-          let missing = false;
-          try { realpathSync.native(workspace); } catch { missing = true; }
-          if (used && !missing) throw bad('เปลี่ยนโฟลเดอร์งานหลังเริ่มคุยแล้วไม่ได้');
-          workspace = checkWorkspace(body.workspace, rules);
+          if (used && !chat.workspaceMissing) throw bad('เปลี่ยนโฟลเดอร์งานหลังเริ่มคุยแล้วไม่ได้');
+          workspace = body.workspace ? checkWorkspace(body.workspace, rules) : defaultWorkspace(chat.id);
         }
         db.run('UPDATE chats SET title = ?, network = ?, workspace = ? WHERE id = ?', title, network ? 1 : 0, workspace, chat.id);
         return reply(200, { chat: findChat(chat.id) });
@@ -252,6 +256,23 @@ export async function startServer(options: ServerOptions) {
         const { undo = false } = await readJson(req);
         if (typeof undo !== 'boolean') throw bad('คำสั่งย้อนไฟล์ไม่ถูกต้อง');
         await runner.restore(id!, undo);
+        return reply(200, {});
+      }
+      case 'GET settings':
+        return reply(200, await backups.status());
+      case 'PUT settings': {
+        const body = await readJson(req);
+        if (typeof body.dailyBackup !== 'boolean') throw bad('ค่าตั้งไม่ถูกต้อง');
+        backups.setFolder(body.backupFolder, db.all<{ workspace: string }>('SELECT DISTINCT workspace FROM chats').map((chat) => chat.workspace));
+        backups.setDaily(body.dailyBackup);
+        return reply(200, await backups.status());
+      }
+      case 'POST backups':
+        return reply(201, { backupId: await backups.backUp() });
+      case 'POST backups/:id': {
+        if (id !== 'restore') throw new AppError(404, 'not_found', 'ไม่พบคำสั่งนี้');
+        const { backupId } = await readJson(req);
+        await backups.restore(String(backupId), runner.isIdle);
         return reply(200, {});
       }
       case 'GET events': {
@@ -332,7 +353,11 @@ export async function startServer(options: ServerOptions) {
     throw error;
   }
 
-  const hourly = setInterval(() => attachments.cleanUp(), 60 * 60 * 1000);
+  const hourly = setInterval(() => {
+    attachments.cleanUp();
+    void backups.daily();
+  }, 60 * 60 * 1000);
+  void backups.daily();
   let stopping: Promise<void> | undefined;
   return {
     port,
@@ -347,6 +372,7 @@ export async function startServer(options: ServerOptions) {
       ready = false;
       clearInterval(hourly);
       await runner.stopAll();
+      await backups.idle();
       server.close();
       server.closeAllConnections();
       db.close();

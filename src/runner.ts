@@ -416,6 +416,7 @@ export function createRunner(options: {
     recover,
     restore,
     isBusy,
+    isIdle: () => !jobs.size && !restores.size,
     stop(runId: string) {
       const job = jobs.get(runId);
       if (job) stop(job, 'stopped');

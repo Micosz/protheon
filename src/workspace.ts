@@ -2,7 +2,7 @@ import { realpathSync, statSync } from 'node:fs';
 import { dirname, isAbsolute, join, relative } from 'node:path';
 import { AppError } from './errors.ts';
 
-export type WorkspaceRules = { home: string; dataDir: string; workspacesDir: string; forbidden: string[] };
+export type WorkspaceRules = { home: string; dataDir: string; workspacesDir: string; forbidden: string[]; backupFolder?: () => string | null };
 
 export const defaultForbidden = (home: string) => [
   join(home, 'Library'), '/System', '/Library', '/usr', '/bin', '/sbin', '/etc', '/private', '/Applications',
@@ -54,6 +54,9 @@ export function checkWorkspace(input: string, rules: WorkspaceRules): string {
   }
   const dataDir = resolve(rules.dataDir);
   if (dataDir && isInside(path, dataDir)) throw unsafe;
+
+  const backups = rules.backupFolder?.();
+  if (backups && overlaps(path, backups)) throw reject('ใช้โฟลเดอร์นี้ไม่ได้ เพราะ AI จะอ่านไฟล์สำรองของทุกแชตได้');
 
   const home = resolve(rules.home);
   const fromHome = home && isInside(path, home) ? relative(home, path) : '';
