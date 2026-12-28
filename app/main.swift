@@ -120,21 +120,19 @@ final class App: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDele
     decisionHandler(url?.absoluteString == "about:blank" || isSamut(url?.scheme, url?.host, url?.port) ? .allow : .cancel)
   }
 
-  func webView(_ web: WKWebView, didFinish navigation: WKNavigation!) {
-    guard isSamut(web.url?.scheme, web.url?.host, web.url?.port) else { return }
-    ready = true
-    if let folder = waitingFolder { waitingFolder = nil; open(folder: folder) }
-  }
-
   func webViewWebContentProcessDidTerminate(_ web: WKWebView) { web.reload() }
 
-  /// The page may ask for two things only: a folder the user picks, and showing a path in Finder.
+  /// The page says when it is ready, and may ask for two things only: a folder the user picks, and showing a path in Finder.
   func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage,
                              replyHandler: @escaping (Any?, String?) -> Void) {
     let from = message.frameInfo.securityOrigin
     guard message.frameInfo.isMainFrame, isSamut(from.protocol, from.host, from.port),
           let body = message.body as? [String: String] else { return replyHandler(nil, "refused") }
-    if body["do"] == "pickFolder" {
+    if body["do"] == "ready" {
+      ready = true
+      replyHandler("", nil)
+      openWaitingFolder()
+    } else if body["do"] == "pickFolder" {
       pickFolder { replyHandler($0 ?? "", nil) }
     } else if body["do"] == "reveal", let path = body["path"] {
       NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)]) // Shows it, never runs it.
@@ -156,18 +154,21 @@ final class App: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDele
 
   func open(folder: String) {
     showWindow()
-    guard ready else { waitingFolder = folder; return }
+    waitingFolder = folder
+    openWaitingFolder()
+  }
+
+  func openWaitingFolder() {
+    guard ready, let folder = waitingFolder else { return }
+    waitingFolder = nil
     web.callAsyncJavaScript("window.dispatchEvent(new CustomEvent('samut-folder', { detail: path }))",
-                            arguments: ["path": folder], in: nil, in: .page) { NSLog("DEBUG event \($0)") }
+                            arguments: ["path": folder], in: nil, in: .page)
   }
 
   /// A folder dropped on the Dock icon, or opened with Samut from Finder.
   func application(_ app: NSApplication, open urls: [URL]) {
-    NSLog("DEBUG open \(urls) \(urls.map { $0.hasDirectoryPath }) ready=\(ready)")
-    let isFolder = { (url: URL) in (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true }
-    if let folder = urls.first(where: isFolder) { waitingFolder = folder.path }
-    // This can arrive before the window exists.
-    DispatchQueue.main.async { if let folder = self.waitingFolder, self.ready { self.waitingFolder = nil; self.open(folder: folder) } }
+    guard let folder = urls.first(where: { $0.isFileURL && $0.hasDirectoryPath }) else { return }
+    if window == nil { waitingFolder = folder.path } else { open(folder: folder.path) }
   }
 
   func webView(_ web: WKWebView, runOpenPanelWith parameters: WKOpenPanelParameters, initiatedByFrame frame: WKFrameInfo,

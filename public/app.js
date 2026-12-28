@@ -550,4 +550,5 @@ await guard(async () => {
   const wanted = chats.find((chat) => `#${chat.id}` === location.hash) ?? chats[0];
   if (wanted) await openChat(wanted.id);
   if (!available.length) showProblem('ยังไม่มี AI ที่พร้อมใช้ ดูวิธีแก้ที่มุมซ้ายล่าง');
+  await native?.postMessage({ do: 'ready' });
 })();
