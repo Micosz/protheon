@@ -103,7 +103,7 @@ test('private folders are refused and cloud folders are allowed', async (t) => {
   symlinkSync(make('.ssh/keys'), join(home, 'innocent'));
   const refused = [home, root, make('.ssh'), make('.ssh/keys'), join(home, 'innocent'), join(home, '.SSH'), make('Library/Caches'),
     make('Library/CloudStorage'), make('Library/CloudStorage/GoogleDrive'), make('Samut'), join(home, 'Samut data'),
-    make('Samut data/runs'), join(home, 'missing'), 'relative/path', `${home}/a\nb`];
+    make('Samut data/runs'), make('a"b/c'), join(home, 'missing'), 'relative/path', `${home}/a\nb`];
   for (const path of refused) assert.equal(await code(path), 'invalid_workspace', path);
   for (const path of [make('งาน เรียน'), make('Library/CloudStorage/GoogleDrive/My Drive/Project')]) assert.equal(await code(path), 'ok', path);
 });

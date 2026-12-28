@@ -39,6 +39,13 @@ nav header { display: flex; justify-content: space-between; align-items: center;
 #chats button[aria-current] { background: var(--paper); border-color: var(--rule); font-weight: 600; }
 #chats small { display: block; color: var(--faint); font-weight: 400; }
 
+#setup { padding: .9rem; border-top: 1px solid var(--rule); font-size: .9rem; overflow-y: auto; }
+#setup div > div { margin-bottom: .8rem; }
+#setup pre { margin: .4rem 0; background: var(--paper); white-space: pre-wrap; overflow-wrap: anywhere; }
+#network-label { white-space: nowrap; }
+#network { width: auto; }
+#warning { padding: .5rem 1.25rem; border-top: 1px solid var(--rule); color: var(--faint); font-size: .9rem; }
+
 #empty { padding: 3rem 2rem; color: var(--faint); }
 #chat { display: flex; flex-direction: column; height: 100dvh; }
 #chat > header { display: flex; gap: .5rem; align-items: center; padding: .7rem 1.25rem; border-bottom: 1px solid var(--rule); }

@@ -4,7 +4,7 @@ Hub ส่วนตัวบนเครื่อง ใช้ Claude Code ก�
 
 <sub>A local, single-user hub for switching between Claude Code and Codex in one chat, with shared history.</sub>
 
-> **สถานะ: กำลังสร้าง** หน้าเว็บใช้ได้กับ AI จำลองเท่านั้น ยังไม่ต่อกับ Claude หรือ Codex จริง ดูแผนได้ที่ [Issues](https://github.com/Micosz/samut/issues) และผลทดลองที่ [docs/experiments.md](docs/experiments.md)
+> **สถานะ: กำลังสร้าง** ใช้กับ Codex จริงได้แล้ว ยังไม่ต่อกับ Claude ดูแผนได้ที่ [Issues](https://github.com/Micosz/samut/issues) และผลทดลองที่ [docs/experiments.md](docs/experiments.md)
 
 ## ลองดูด้วย AI จำลอง
 
@@ -18,6 +18,10 @@ npm run dev:fake
 เบราว์เซอร์จะเปิดเอง ถ้าปิดหน้าเว็บไปแล้ว ให้กด Enter ใน Terminal เพื่อเปิดใหม่ โหมดนี้ไม่ใช้บัญชีและไม่เสียโควตา
 
 พิมพ์คำเหล่านี้ในข้อความเพื่อจำลองเหตุการณ์: `[slow]` ทำงานนาน, `[fail]` ล้มเหลว, `[stubborn]` ไม่ยอมหยุดง่าย ๆ
+
+## ใช้กับ Codex จริง
+
+ติดตั้ง [Codex CLI](https://github.com/openai/codex) แล้วรัน `npm start` หน้าเว็บจะบอกคำสั่งล็อกอินสำหรับ Samut ให้รันหนึ่งครั้ง แล้วกด “ตรวจอีกครั้ง”
 
 ## จะทำอะไรได้
 
