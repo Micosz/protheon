@@ -1,0 +1,240 @@
+import { renderText } from './render.js';
+
+const $ = (id) => document.getElementById(id);
+const names = { user: 'คุณ', claude: 'Claude', codex: 'Codex' };
+let current = null; // The open chat, as sent by GET /api/chats/:id.
+let stream = null;
+let loading = 0;
+
+function element(tag, props = {}, ...children) {
+  const node = Object.assign(document.createElement(tag), props);
+  node.append(...children);
+  return node;
+}
+
+function showProblem(message) {
+  $('problem').textContent = message;
+  $('problem').hidden = !message;
+}
+
+async function api(method, path, body) {
+  let response;
+  try {
+    response = await fetch(`/api/${path}`, { method, body: body && JSON.stringify(body) });
+  } catch {
+    throw new Error('ติดต่อ Samut ไม่ได้ ตรวจว่ายังเปิดอยู่ใน Terminal');
+  }
+  const data = await response.json();
+  if (response.status === 401) {
+    stream?.close();
+    $('app').hidden = true;
+    $('signed-out').hidden = false;
+  }
+  if (!response.ok) throw new Error(data.error.message);
+  return data;
+}
+
+/** Runs an action and shows its error, instead of losing it. */
+const guard = (action) => async (...args) => {
+  showProblem('');
+  try {
+    await action(...args);
+  } catch (error) {
+    showProblem(error.message);
+  }
+};
+
+async function loadChats() {
+  const { chats } = await api('GET', 'chats');
+  $('chats').replaceChildren(...chats.map((chat) => {
+    const button = element('button', { type: 'button', textContent: chat.title });
+    if (chat.id === current?.chat.id) button.setAttribute('aria-current', 'true');
+    if (chat.active) button.append(element('small', { textContent: 'กำลังทำงาน' }));
+    button.addEventListener('click', guard(() => openChat(chat.id)));
+    return element('li', {}, button);
+  }));
+  return chats;
+}
+
+function entry(author, nodes) {
+  const article = element('article', { className: author }, element('h2', { textContent: names[author] }));
+  article.append(...nodes);
+  return article;
+}
+
+function commandNode({ command, exitCode, output }) {
+  const state = exitCode === undefined ? 'กำลังรัน' : exitCode === 0 ? 'สำเร็จ' : `ไม่สำเร็จ (${exitCode})`;
+  const summary = element('summary', {}, element('code', { textContent: command }), element('span', { textContent: state }));
+  return element('details', {}, summary, element('pre', { textContent: output || 'ไม่มีผลลัพธ์' }));
+}
+
+function answerNodes(run, events, messages) {
+  const nodes = [];
+  const commands = new Map();
+  for (const { type, payload } of events) {
+    if (type === 'text') nodes.push(...renderText(payload.text, document));
+    if (type === 'notice') nodes.push(element('p', { className: 'notice', textContent: payload.message }));
+    if (type === 'command') {
+      const node = commandNode(payload);
+      if (commands.has(payload.id)) nodes[commands.get(payload.id)] = node;
+      else commands.set(payload.id, nodes.push(node) - 1);
+    }
+  }
+  // Old command events are cleaned up and restored backups have no events, so the notebook is the fallback.
+  if (!events.some((event) => event.type === 'text')) {
+    for (const message of messages) if (message.author !== 'user') nodes.push(...renderText(message.text, document));
+  }
+  if (run.status === 'stopped') nodes.push(element('p', { className: 'notice', textContent: 'คุณหยุดงานนี้' }));
+  if (run.status === 'failed') nodes.push(element('p', { className: 'notice', textContent: run.errorMessage }));
+  if (run.status === 'running') nodes.push(element('p', { className: 'notice', textContent: 'กำลังทำงาน' }));
+  return nodes;
+}
+
+function draw() {
+  const { chat, runs, messages, events } = current;
+  const log = $('log');
+  const atEnd = log.scrollHeight - log.scrollTop - log.clientHeight < 80;
+  const opened = new Set([...log.querySelectorAll('details')].flatMap((node, i) => (node.open ? [i] : [])));
+  $('title').textContent = chat.title;
+  $('workspace').textContent = chat.workspace;
+  log.replaceChildren(...runs.flatMap((run) => {
+    const mine = messages.filter((message) => message.runId === run.id);
+    const asked = mine.filter((message) => message.author === 'user');
+    return [
+      ...asked.map((message) => entry('user', renderText(message.text, document))),
+      entry(run.agent, answerNodes(run, events.filter((event) => event.runId === run.id), mine)),
+    ];
+  }));
+  log.querySelectorAll('details').forEach((node, i) => { node.open = opened.has(i); });
+  if (atEnd) log.scrollTop = log.scrollHeight;
+
+  const busy = runs.some((run) => run.status === 'running' || run.status === 'queued');
+  $('stop').hidden = !busy;
+  $('stop').disabled = false;
+  $('send').disabled = busy || !$('agent').options.length;
+  $('delete').disabled = busy;
+}
+
+async function openChat(id) {
+  const request = ++loading;
+  const data = await api('GET', `chats/${id}`);
+  if (request !== loading) return; // Another chat was opened meanwhile.
+  const changed = current?.chat.id !== id;
+  current = data;
+  if (location.hash !== `#${id}`) history.replaceState(null, '', `#${id}`);
+  $('empty').hidden = true;
+  $('chat').hidden = false;
+  if (changed) $('log').replaceChildren();
+  draw();
+  if (changed) $('log').scrollTop = $('log').scrollHeight;
+  listen(data.latestEventId);
+  await loadChats();
+}
+
+function listen(after) {
+  stream?.close();
+  if (document.hidden) return;
+  stream = new EventSource(`/api/events?after=${after}`);
+  stream.onmessage = guard(async ({ data }) => {
+    const event = JSON.parse(data);
+    if (event.chatId !== current?.chat.id) {
+      if (event.type === 'status') await loadChats();
+      return;
+    }
+    if (event.type === 'status') {
+      $('live').textContent = event.payload.status === 'running' ? 'AI เริ่มทำงาน' : 'AI หยุดทำงานแล้ว';
+      return openChat(event.chatId);
+    }
+    if (current.events.some((known) => known.id === event.id)) return;
+    current.events.push(event);
+    draw();
+  });
+  // The browser reconnects by itself, except when the server refuses the session.
+  stream.onerror = guard(async () => { if (stream.readyState === EventSource.CLOSED) await loadChats(); });
+}
+
+function askChat(heading, save, chat) {
+  $('dialog-title').textContent = heading;
+  $('dialog-save').textContent = save;
+  $('chat-title').value = chat?.title ?? 'แชตใหม่';
+  $('chat-workspace').value = '';
+  $('workspace-field').hidden = Boolean(chat);
+  $('dialog-problem').textContent = '';
+  $('chat-dialog').showModal();
+  $('chat-title').select();
+}
+
+let editing = null;
+$('new-chat').addEventListener('click', () => { editing = null; askChat('แชตใหม่', 'สร้างแชต'); });
+$('rename').addEventListener('click', () => { editing = current.chat; askChat('เปลี่ยนชื่อแชต', 'บันทึก', editing); });
+$('dialog-cancel').addEventListener('click', () => $('chat-dialog').close());
+$('chat-dialog').addEventListener('submit', async (event) => {
+  event.preventDefault();
+  $('dialog-save').disabled = true;
+  try {
+    const title = $('chat-title').value;
+    // Finder and Terminal often add quotes around a copied path.
+    const workspace = $('chat-workspace').value.trim().replace(/^(['"])(.*)\1$/, '$2');
+    const { chat } = editing ? await api('PATCH', `chats/${editing.id}`, { title }) : await api('POST', 'chats', { title, workspace });
+    $('chat-dialog').close();
+    await openChat(chat.id);
+    if (!editing) $('text').focus();
+  } catch (error) {
+    $('dialog-problem').textContent = error.message;
+  } finally {
+    $('dialog-save').disabled = false;
+  }
+});
+
+$('delete').addEventListener('click', guard(async () => {
+  if (!confirm(`ลบแชต “${current.chat.title}” และประวัติทั้งหมด? ไฟล์ในโฟลเดอร์งานจะยังอยู่`)) return;
+  await api('DELETE', `chats/${current.chat.id}`);
+  stream?.close();
+  current = null;
+  history.replaceState(null, '', '/');
+  $('chat').hidden = true;
+  $('empty').hidden = false;
+  await loadChats();
+}));
+
+$('composer').addEventListener('submit', guard(async (event) => {
+  event.preventDefault();
+  const { id } = current.chat;
+  const text = $('text').value;
+  $('send').disabled = true;
+  try {
+    await api('POST', `chats/${id}/messages`, { agent: $('agent').value, text });
+    $('text').value = '';
+  } catch (error) {
+    draw();
+    throw error;
+  }
+  if (current?.chat.id === id) await openChat(id);
+}));
+$('text').addEventListener('keydown', (event) => {
+  if (event.key === 'Enter' && (event.metaKey || event.ctrlKey) && !event.isComposing && !$('send').disabled) {
+    event.preventDefault();
+    $('composer').requestSubmit();
+  }
+});
+$('stop').addEventListener('click', guard(async () => {
+  const run = current.runs.findLast(({ status }) => status === 'running' || status === 'queued');
+  if (!run) return;
+  $('stop').disabled = true;
+  await api('POST', `runs/${run.id}/stop`);
+}));
+document.addEventListener('visibilitychange', guard(async () => {
+  if (document.hidden) stream?.close();
+  else if (current) await openChat(current.chat.id);
+}));
+
+await guard(async () => {
+  const { agents } = await api('GET', 'status');
+  const available = agents.filter((agent) => agent.available);
+  $('agent').replaceChildren(...available.map(({ name }) => element('option', { value: name, textContent: names[name] })));
+  $('app').hidden = false;
+  const chats = await loadChats();
+  const wanted = chats.find((chat) => `#${chat.id}` === location.hash) ?? chats[0];
+  if (wanted) await openChat(wanted.id);
+  if (!available.length) showProblem('ยังไม่มี AI ให้ใช้ในเวอร์ชันนี้ สร้างแชตได้ แต่ยังส่งข้อความไม่ได้');
+})();

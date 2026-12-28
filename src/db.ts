@@ -1,0 +1,116 @@
+import { chmodSync, mkdirSync } from 'node:fs';
+import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+
+const migrations = [`
+CREATE TABLE chats (
+  id TEXT PRIMARY KEY,
+  title TEXT NOT NULL,
+  workspace TEXT NOT NULL,
+  network INTEGER NOT NULL DEFAULT 0 CHECK (network IN (0, 1)),
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+) STRICT;
+CREATE TABLE runs (
+  id TEXT PRIMARY KEY,
+  chat_id TEXT NOT NULL REFERENCES chats(id) ON DELETE CASCADE,
+  agent TEXT NOT NULL CHECK (agent IN ('claude', 'codex')),
+  model TEXT,
+  kind TEXT NOT NULL CHECK (kind IN ('chat', 'review')),
+  status TEXT NOT NULL CHECK (status IN
+    ('queued', 'running', 'succeeded', 'failed', 'stopped', 'quota_exhausted')),
+  error_code TEXT,
+  error_message TEXT,
+  prompt_seq INTEGER,
+  before_snapshot TEXT,
+  after_snapshot TEXT,
+  pid INTEGER,
+  pid_started TEXT,
+  created_at INTEGER NOT NULL,
+  started_at INTEGER,
+  ended_at INTEGER
+) STRICT;
+CREATE UNIQUE INDEX one_active_run_per_chat
+  ON runs(chat_id) WHERE status IN ('queued', 'running');
+CREATE TABLE messages (
+  chat_id TEXT NOT NULL REFERENCES chats(id) ON DELETE CASCADE,
+  seq INTEGER NOT NULL,
+  run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+  author TEXT NOT NULL CHECK (author IN ('user', 'claude', 'codex')),
+  kind TEXT NOT NULL CHECK (kind IN ('chat', 'review')),
+  text TEXT NOT NULL,
+  partial INTEGER NOT NULL DEFAULT 0 CHECK (partial IN (0, 1)),
+  created_at INTEGER NOT NULL,
+  PRIMARY KEY (chat_id, seq)
+) STRICT;
+CREATE TABLE agent_state (
+  chat_id TEXT NOT NULL REFERENCES chats(id) ON DELETE CASCADE,
+  agent TEXT NOT NULL CHECK (agent IN ('claude', 'codex')),
+  session_id TEXT,
+  seen_seq INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (chat_id, agent)
+) STRICT;
+CREATE TABLE run_events (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+  type TEXT NOT NULL,
+  payload TEXT NOT NULL,
+  created_at INTEGER NOT NULL
+) STRICT;
+CREATE INDEX run_events_by_run ON run_events(run_id, id);
+CREATE TABLE attachments (
+  id TEXT PRIMARY KEY,
+  chat_id TEXT NOT NULL REFERENCES chats(id) ON DELETE CASCADE,
+  run_id TEXT REFERENCES runs(id) ON DELETE CASCADE,
+  name TEXT NOT NULL,
+  size INTEGER NOT NULL,
+  created_at INTEGER NOT NULL
+) STRICT;
+CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL) STRICT;
+`];
+
+export type Db = ReturnType<typeof openDb>;
+
+export function openDb(dataDir: string) {
+  mkdirSync(dataDir, { recursive: true, mode: 0o700 });
+  chmodSync(dataDir, 0o700);
+  const file = join(dataDir, 'samut.sqlite');
+  const sql = new DatabaseSync(file);
+  try {
+    // One Samut per data folder: a second one would stop the first one's agents on startup.
+    sql.exec('PRAGMA locking_mode = EXCLUSIVE; PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; BEGIN IMMEDIATE; COMMIT');
+  } catch (error) {
+    sql.close();
+    if (/locked|busy/i.test(String(error))) throw new Error('Samut เปิดอยู่แล้วในเครื่องนี้');
+    throw error;
+  }
+  chmodSync(file, 0o600);
+
+  const get = <T>(query: string, ...args: (string | number | null)[]) => sql.prepare(query).get(...args) as T | undefined;
+  const all = <T>(query: string, ...args: (string | number | null)[]) => sql.prepare(query).all(...args) as T[];
+  const run = (query: string, ...args: (string | number | null)[]) => sql.prepare(query).run(...args);
+  const transaction = <T>(work: () => T): T => {
+    sql.exec('BEGIN IMMEDIATE');
+    try {
+      const result = work();
+      sql.exec('COMMIT');
+      return result;
+    } catch (error) {
+      sql.exec('ROLLBACK');
+      throw error;
+    }
+  };
+
+  const version = get<{ user_version: number }>('PRAGMA user_version')!.user_version;
+  if (version > migrations.length) {
+    sql.close();
+    throw new Error('ข้อมูลนี้มาจาก Samut เวอร์ชันใหม่กว่า กรุณาอัปเดต Samut');
+  }
+  for (let i = version; i < migrations.length; i++) {
+    transaction(() => {
+      sql.exec(migrations[i]!);
+      sql.exec(`PRAGMA user_version = ${i + 1}`);
+    });
+  }
+  return { get, all, run, transaction, close: () => sql.close() };
+}

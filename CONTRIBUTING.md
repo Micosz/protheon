@@ -9,7 +9,7 @@
 
 ## Setup
 
-You need macOS, Node.js 26 or later, and Git. `npm test` uses fake agents, so most issues need no Claude or ChatGPT account. #2 needs a paid Claude plan. #11 needs a ChatGPT account; a free one works. #4, #7 and #8 need both agents for their final check. Issue #3 adds the `npm` commands.
+You need macOS, Node.js 26 or later, and Git. `npm test` uses fake agents, so most issues need no Claude or ChatGPT account. #2 needs a paid Claude plan. #11 needs a ChatGPT account; a free one works. #4, #7 and #8 need both agents for their final check. Run `npm ci --ignore-scripts` once, then `npm run dev:fake` to use the app with a fake agent.
 
 Real-agent checks need `claude` or `codex` installed and signed in with **your own** account. Never share a sign-in or token.
 

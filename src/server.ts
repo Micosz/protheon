@@ -1,0 +1,282 @@
+import { randomBytes, randomUUID } from 'node:crypto';
+import { mkdirSync, readFileSync, realpathSync } from 'node:fs';
+import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { join } from 'node:path';
+import { openDb } from './db.ts';
+import { AppError } from './errors.ts';
+import { createRunner, type AgentName, type Agents, type RunEvent } from './runner.ts';
+import { checkWorkspace, defaultForbidden, type WorkspaceRules } from './workspace.ts';
+
+export type ServerOptions = {
+  dataDir: string;
+  workspacesDir: string;
+  home: string;
+  port: number;
+  agents: Agents;
+  forbidden?: string[];
+  stopDelayMs?: number;
+  timeoutMs?: number;
+};
+
+const MAX_BODY = 2 * 1024 * 1024;
+const TOKEN_LIFE = 60_000;
+const headers = {
+  'Content-Security-Policy':
+    "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+  'X-Content-Type-Options': 'nosniff',
+  'Referrer-Policy': 'no-referrer',
+};
+const files: Record<string, [string, string]> = {
+  '/': ['index.html', 'text/html; charset=utf-8'],
+  '/app.js': ['app.js', 'text/javascript; charset=utf-8'],
+  '/render.js': ['render.js', 'text/javascript; charset=utf-8'],
+  '/style.css': ['style.css', 'text/css; charset=utf-8'],
+};
+
+const bad = (message: string) => new AppError(400, 'invalid_input', message);
+
+async function readJson(req: IncomingMessage): Promise<Record<string, unknown>> {
+  const chunks: Buffer[] = [];
+  let size = 0;
+  for await (const chunk of req) {
+    size += chunk.length;
+    if (size > MAX_BODY) throw new AppError(413, 'too_large', 'ข้อความยาวเกินไป');
+    chunks.push(chunk);
+  }
+  try {
+    const body = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}');
+    if (body && typeof body === 'object' && !Array.isArray(body)) return body;
+  } catch {}
+  throw bad('ข้อมูลที่ส่งมาไม่ถูกต้อง');
+}
+
+function readTitle(value: unknown): string {
+  if (typeof value !== 'string' || !value.trim() || value.length > 200) throw bad('ชื่อแชตต้องมี 1 ถึง 200 ตัวอักษร');
+  return value.trim();
+}
+
+export async function startServer(options: ServerOptions) {
+  const db = openDb(options.dataDir);
+  const rules: WorkspaceRules = {
+    home: options.home,
+    dataDir: options.dataDir,
+    workspacesDir: options.workspacesDir,
+    forbidden: options.forbidden ?? defaultForbidden(options.home),
+  };
+  const session = randomBytes(32).toString('base64url');
+  const tokens = new Map<string, number>();
+  const streams = new Set<ServerResponse>();
+  let ready = false;
+
+  const writeEvent = (res: ServerResponse, event: RunEvent) => {
+    res.write(`id: ${event.id}\ndata: ${JSON.stringify(event)}\n\n`);
+    if (res.writableLength > 10 * 1024 * 1024) res.destroy(); // A stuck page reconnects and catches up.
+  };
+  const runner = createRunner({
+    db, rules,
+    dataDir: options.dataDir,
+    agents: options.agents,
+    stopDelayMs: options.stopDelayMs ?? 5000,
+    timeoutMs: options.timeoutMs ?? 60 * 60 * 1000,
+    onEvent: (event) => streams.forEach((res) => writeEvent(res, event)),
+  });
+
+  type ChatRow = { id: string; title: string; workspace: string; network: number; createdAt: number; updatedAt: number };
+  const chatColumns = 'id, title, workspace, network, created_at AS createdAt, updated_at AS updatedAt';
+  const findChat = (id: string) => {
+    const chat = db.get<ChatRow>(`SELECT ${chatColumns} FROM chats WHERE id = ?`, id);
+    if (!chat) throw new AppError(404, 'not_found', 'ไม่พบแชตนี้');
+    return { ...chat, network: Boolean(chat.network) };
+  };
+  const eventsAfter = (id: number, chatId?: string) =>
+    db.all<Omit<RunEvent, 'payload'> & { payload: string }>(
+      `SELECT e.id, r.chat_id AS chatId, e.run_id AS runId, e.type, e.payload, e.created_at AS createdAt
+       FROM run_events e JOIN runs r ON r.id = e.run_id
+       WHERE e.id > ? ${chatId ? 'AND r.chat_id = ?' : ''} ORDER BY e.id`, ...(chatId ? [id, chatId] : [id]))
+      .map((row): RunEvent => ({ ...row, payload: JSON.parse(row.payload) }));
+
+  const readChat = (id: string) => ({
+    chat: findChat(id),
+    messages: db.all<{ partial: number }>(
+      `SELECT seq, run_id AS runId, author, kind, text, partial, created_at AS createdAt
+       FROM messages WHERE chat_id = ? ORDER BY seq`, id).map((m) => ({ ...m, partial: Boolean(m.partial) })),
+    runs: db.all(
+      `SELECT id, agent, model, kind, status, error_code AS errorCode, error_message AS errorMessage,
+              created_at AS createdAt, started_at AS startedAt, ended_at AS endedAt
+       FROM runs WHERE chat_id = ? ORDER BY created_at, rowid`, id),
+    events: eventsAfter(0, id),
+    latestEventId: db.get<{ seq: number }>("SELECT seq FROM sqlite_sequence WHERE name = 'run_events'")?.seq ?? 0,
+  });
+
+  async function api(req: IncomingMessage, res: ServerResponse, url: URL): Promise<void> {
+    const reply = (status: number, body: unknown) => {
+      res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' }).end(JSON.stringify(body));
+    };
+    const [, , kind, id, action] = url.pathname.split('/');
+    const route = `${req.method} ${[kind, id && ':id', action].filter(Boolean).join('/')}`;
+
+    switch (route) {
+      case 'GET status':
+        return reply(200, {
+          agents: (['claude', 'codex'] as AgentName[]).map((name) => ({
+            name, available: Boolean(options.agents[name]), version: options.agents[name]?.version ?? null, quota: null,
+          })),
+        });
+      case 'GET chats':
+        return reply(200, {
+          chats: db.all<ChatRow & { active: number }>(
+            `SELECT ${chatColumns}, EXISTS (SELECT 1 FROM runs WHERE chat_id = chats.id AND status IN ('queued', 'running')) AS active
+             FROM chats ORDER BY updated_at DESC, rowid DESC`)
+            .map((chat) => ({ ...chat, network: Boolean(chat.network), active: Boolean(chat.active) })),
+        });
+      case 'POST chats': {
+        const body = await readJson(req);
+        const chatId = randomUUID();
+        const title = body.title === undefined ? 'แชตใหม่' : readTitle(body.title);
+        let workspace: string;
+        if (body.workspace === undefined || body.workspace === '') {
+          const folder = join(options.workspacesDir, chatId);
+          mkdirSync(folder, { recursive: true });
+          workspace = realpathSync.native(folder);
+        } else if (typeof body.workspace === 'string') workspace = checkWorkspace(body.workspace, rules);
+        else throw bad('โฟลเดอร์งานไม่ถูกต้อง');
+        const now = Date.now();
+        db.run('INSERT INTO chats (id, title, workspace, created_at, updated_at) VALUES (?, ?, ?, ?, ?)', chatId, title, workspace, now, now);
+        return reply(201, { chat: findChat(chatId) });
+      }
+      case 'GET chats/:id':
+        return reply(200, readChat(id!));
+      case 'PATCH chats/:id': {
+        const body = await readJson(req);
+        const chat = findChat(id!);
+        const title = body.title === undefined ? chat.title : readTitle(body.title);
+        const network = body.network ?? chat.network;
+        if (typeof network !== 'boolean') throw bad('ค่าเปิดเน็ตไม่ถูกต้อง');
+        let { workspace } = chat;
+        if (body.workspace !== undefined) {
+          if (typeof body.workspace !== 'string') throw bad('โฟลเดอร์งานไม่ถูกต้อง');
+          const used = db.get('SELECT 1 FROM runs WHERE chat_id = ?', chat.id);
+          let missing = false;
+          try { realpathSync.native(workspace); } catch { missing = true; }
+          if (used && !missing) throw bad('เปลี่ยนโฟลเดอร์งานหลังเริ่มคุยแล้วไม่ได้');
+          workspace = checkWorkspace(body.workspace, rules);
+        }
+        db.run('UPDATE chats SET title = ?, network = ?, workspace = ? WHERE id = ?', title, network ? 1 : 0, workspace, chat.id);
+        return reply(200, { chat: findChat(chat.id) });
+      }
+      case 'DELETE chats/:id': {
+        const chat = findChat(id!);
+        if (db.get("SELECT 1 FROM runs WHERE chat_id = ? AND status IN ('queued', 'running')", chat.id)) {
+          throw new AppError(409, 'run_active', 'หยุดงานในแชตนี้ก่อนลบ');
+        }
+        db.run('DELETE FROM chats WHERE id = ?', chat.id);
+        return reply(200, {});
+      }
+      case 'POST chats/:id/messages': {
+        const body = await readJson(req);
+        const chat = findChat(id!);
+        if (body.agent !== 'claude' && body.agent !== 'codex') throw bad('กรุณาเลือก AI');
+        if (typeof body.text !== 'string' || !body.text.trim()) throw bad('กรุณาพิมพ์ข้อความ');
+        if (body.text.length > 200_000) throw new AppError(413, 'too_large', 'ข้อความยาวเกิน 200,000 ตัวอักษร');
+        return reply(202, { runId: runner.send(chat, body.agent, body.text) });
+      }
+      case 'POST runs/:id/stop':
+        if (!db.get('SELECT 1 FROM runs WHERE id = ?', id!)) throw new AppError(404, 'not_found', 'ไม่พบงานนี้');
+        runner.stop(id!);
+        return reply(202, {});
+      case 'GET events': {
+        const from = req.headers['last-event-id'] ?? url.searchParams.get('after');
+        if (from !== null && !/^\d{1,15}$/.test(String(from))) throw bad('ตำแหน่งเหตุการณ์ไม่ถูกต้อง');
+        res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8' });
+        res.write('retry: 1000\n\n');
+        if (from !== null) eventsAfter(Number(from)).forEach((event) => writeEvent(res, event));
+        streams.add(res);
+        res.on('close', () => streams.delete(res));
+        return;
+      }
+      default:
+        throw new AppError(404, 'not_found', 'ไม่พบคำสั่งนี้');
+    }
+  }
+
+  async function handle(req: IncomingMessage, res: ServerResponse) {
+    const origin = `http://127.0.0.1:${port}`;
+    if (req.headers.host !== `127.0.0.1:${port}`) throw new AppError(403, 'bad_host', 'ที่อยู่ไม่ถูกต้อง');
+    if (!ready) throw new AppError(503, 'starting', 'Samut กำลังเริ่มทำงาน');
+    const url = new URL(req.url ?? '/', origin);
+    const file = files[url.pathname];
+    if (req.method === 'GET' && file) {
+      const body = readFileSync(new URL(`../public/${file[0]}`, import.meta.url));
+      res.writeHead(200, { 'Content-Type': file[1], 'Cache-Control': 'no-cache' }).end(body);
+      return;
+    }
+    if (url.pathname === '/favicon.ico') return void res.writeHead(204).end();
+
+    res.setHeader('Cache-Control', 'no-store');
+    if (req.method === 'GET' && url.pathname === '/login') {
+      const token = url.searchParams.get('t') ?? '';
+      const expires = tokens.get(token);
+      tokens.delete(token);
+      if (expires && Date.now() < expires) {
+        res.setHeader('Set-Cookie', `samut_${port}=${session}; HttpOnly; SameSite=Strict; Path=/`);
+      }
+      res.writeHead(303, { Location: '/' }).end(); // Without a cookie, the page explains how to open Samut.
+      return;
+    }
+    const cookies = (req.headers.cookie ?? '').split(/;\s*/);
+    if (!cookies.includes(`samut_${port}=${session}`)) throw new AppError(401, 'no_session', 'กรุณาเปิด Samut ใหม่จาก Terminal');
+    if (req.method !== 'GET' && req.headers.origin !== origin) throw new AppError(403, 'bad_origin', 'คำขอมาจากหน้าเว็บอื่น');
+    if (!url.pathname.startsWith('/api/')) throw new AppError(404, 'not_found', 'ไม่พบหน้านี้');
+    await api(req, res, url);
+  }
+
+  const server = createServer((req, res) => {
+    for (const [name, value] of Object.entries(headers)) res.setHeader(name, value);
+    handle(req, res).catch((error) => {
+      if (!(error instanceof AppError)) console.error(error);
+      if (res.headersSent) return void res.destroy();
+      const known = error instanceof AppError ? error : new AppError(500, 'internal', 'Samut ทำงานผิดพลาด ดูรายละเอียดใน Terminal');
+      if (known.status === 413) res.setHeader('Connection', 'close');
+      res.writeHead(known.status, { 'Content-Type': 'application/json; charset=utf-8' })
+        .end(JSON.stringify({ error: { code: known.code, message: known.message } }));
+    });
+  });
+
+  let port = options.port;
+  try {
+    // The port comes before recovery: if it is taken, no process has been stopped.
+    await new Promise<void>((resolve, reject) => {
+      server.once('error', (error: NodeJS.ErrnoException) => reject(
+        error.code === 'EADDRINUSE' ? new Error(`port ${options.port} ถูกใช้อยู่ ปิดโปรแกรมที่ใช้ หรือตั้ง SAMUT_PORT เป็นเลขอื่น`) : error));
+      server.listen(options.port, '127.0.0.1', resolve);
+    });
+    port = (server.address() as AddressInfo).port;
+    await runner.recover();
+    ready = true;
+  } catch (error) {
+    server.close();
+    server.closeAllConnections();
+    db.close();
+    throw error;
+  }
+
+  let stopping: Promise<void> | undefined;
+  return {
+    port,
+    loginUrl() {
+      const now = Date.now();
+      for (const [token, expires] of tokens) if (expires < now) tokens.delete(token);
+      const token = randomBytes(32).toString('base64url');
+      tokens.set(token, now + TOKEN_LIFE);
+      return `http://127.0.0.1:${port}/login?t=${token}`;
+    },
+    stop: () => stopping ??= (async () => {
+      ready = false;
+      await runner.stopAll();
+      server.close();
+      server.closeAllConnections();
+      db.close();
+    })(),
+  };
+}
