@@ -29,6 +29,9 @@ type Job = {
   workspace: string;
   kind: 'chat' | 'review';
   model: string | null;
+  effort: string | null;
+  /** Text that is being written now. It is not saved until its part is whole. */
+  live: string;
   rebuilt: boolean;
   started: boolean;
   launched: boolean;
@@ -52,6 +55,7 @@ export function createRunner(options: {
   stopDelayMs: number;
   timeoutMs: number;
   onEvent(event: RunEvent): void;
+  onEnd?(run: { chatId: string; status: string }): void;
 }) {
   const { db, agents, rules, snapshots } = options;
   const runsDir = join(options.dataDir, 'runs');
@@ -101,9 +105,10 @@ export function createRunner(options: {
     });
     rmSync(join(runsDir, runId), { recursive: true, force: true });
     events.forEach(options.onEvent);
+    options.onEnd?.({ chatId, status: result.status });
   }
 
-  async function send(chatId: string, agentName: AgentName, model: string | null, task: Task): Promise<string> {
+  async function send(chatId: string, agentName: AgentName, { model, effort }: { model: string | null; effort: string | null }, task: Task): Promise<string> {
     const agent = agents[agentName];
     if (!agent) throw new AppError(503, 'agent_missing', 'ยังใช้ AI ตัวนี้ไม่ได้');
     const { problem } = await agent.check();
@@ -135,8 +140,8 @@ export function createRunner(options: {
     const kind = task.type === 'review' ? 'review' : 'chat';
     db.transaction(() => {
       const now = Date.now();
-      db.run(`INSERT INTO runs (id, chat_id, agent, model, kind, status, prompt_seq, created_at) VALUES (?, ?, ?, ?, ?, 'queued', ?, ?)`,
-        runId, chatId, agentName, model, kind, promptSeq, now);
+      db.run(`INSERT INTO runs (id, chat_id, agent, model, effort, kind, status, prompt_seq, created_at) VALUES (?, ?, ?, ?, ?, ?, 'queued', ?, ?)`,
+        runId, chatId, agentName, model, effort, kind, promptSeq, now);
       if (task.type === 'message') {
         db.run('UPDATE runs SET prompt_seq = ? WHERE id = ?', addMessage(chatId, runId, 'user', task.text, false), runId);
         options.attachments.claim(chatId, task.attachmentIds, runId);
@@ -144,7 +149,7 @@ export function createRunner(options: {
       db.run('UPDATE chats SET updated_at = ? WHERE id = ?', now, chatId);
     });
     jobs.set(runId, {
-      runId, chatId, agentName, agent, kind, model, workspace: row.workspace, rebuilt: false, started: false, launched: false, done: Promise.withResolvers(),
+      runId, chatId, agentName, agent, kind, model, effort, live: '', workspace: row.workspace, rebuilt: false, started: false, launched: false, done: Promise.withResolvers(),
     });
     schedule();
     return runId;
@@ -270,7 +275,7 @@ export function createRunner(options: {
       'SELECT session_id FROM agent_state WHERE chat_id = ? AND agent = ?', chatId, agentName)?.session_id ?? null;
     const { prompt_seq } = db.get<{ prompt_seq: number | null }>('SELECT prompt_seq FROM runs WHERE id = ?', runId)!;
     const attachments = prompt_seq === null ? [] : options.attachments.paths(chatId, prompt_seq);
-    const { file, args, env, cleanUp } = agent.command({ sessionId: resumed, workspace: job.workspace, runDir, network: Boolean(readChat(chatId)!.network), attachments, model: job.model, readOnly: job.kind === 'review' });
+    const { file, args, env, cleanUp } = agent.command({ sessionId: resumed, workspace: job.workspace, runDir, network: Boolean(readChat(chatId)!.network), attachments, model: job.model, effort: job.effort, readOnly: job.kind === 'review' });
     const text = db.get<{ text: string }>('SELECT text FROM messages WHERE chat_id = ? AND seq = ?', chatId, prompt_seq)?.text ?? REVIEW;
     const { prompt, omitted } = buildPrompt(db, {
       chatId, agentName, runDir, promptSeq: prompt_seq,
@@ -324,7 +329,13 @@ export function createRunner(options: {
         if (output.type === 'session') sessionId = output.sessionId;
         else if (output.type === 'completed') completed = true;
         else if (output.type === 'failed') failure = output.message;
-        else options.onEvent(saveEvent(chatId, runId, output.type, output.payload));
+        else if (output.type === 'delta') {
+          options.onEvent({ id: 0, chatId, runId, type: 'delta', payload: { at: job.live.length, text: output.text }, createdAt: Date.now() });
+          job.live += output.text;
+        } else {
+          if (output.type === 'text') job.live = '';
+          options.onEvent(saveEvent(chatId, runId, output.type, output.payload));
+        }
       }
     };
     // Not node:readline, which also splits on U+2028 inside a JSON string.
@@ -346,6 +357,9 @@ export function createRunner(options: {
       timers.forEach(clearTimeout);
       cleanUp?.();
       readLine(rest);
+      // An answer that was cut off is still worth reading.
+      if (job.live.trim()) options.onEvent(saveEvent(chatId, runId, 'text', { text: job.live }));
+      job.live = '';
       if (job.stopReason === 'stopped') void complete(job, { status: 'stopped' });
       else if (job.stopReason === 'timeout') void complete(job, { status: 'failed', code: 'timeout', message: 'งานใช้เวลานานเกินกำหนด จึงถูกหยุด' });
       else if (resumed && !heard && exitCode !== 0) void complete(job, { status: 'failed', code: 'session_missing', message: 'AI เปิดบทสนทนาเดิมไม่ได้ ส่งข้อความอีกครั้งเพื่อเริ่มบทสนทนาใหม่' });
@@ -377,7 +391,7 @@ export function createRunner(options: {
       finish(run.chat_id, run.id, run.agent, { status: 'failed', code: 'interrupted', message: 'Samut ปิดไประหว่างทำงาน' });
     }
     rmSync(runsDir, { recursive: true, force: true });
-    db.run("DELETE FROM run_events WHERE type = 'command' AND created_at < ?", Date.now() - 30 * DAY);
+    db.run("DELETE FROM run_events WHERE type IN ('command', 'tool') AND created_at < ?", Date.now() - 30 * DAY);
     await snapshots.cleanUp();
   }
 
@@ -418,6 +432,7 @@ export function createRunner(options: {
     recover,
     restore,
     isBusy,
+    live: (chatId: string) => [...jobs.values()].find((job) => job.chatId === chatId)?.live ?? '',
     isIdle: () => !jobs.size && !restores.size,
     stop(runId: string) {
       const job = jobs.get(runId);

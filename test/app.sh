@@ -1,5 +1,5 @@
 #!/bin/sh
-# Builds Samut.app, opens a folder with it, creates a chat and quits. It needs a Mac with a screen, and Terminal needs
+# Builds Samut.app with the fake agents, opens a folder with it, sends a message and quits. It needs a Mac with a screen, and Terminal needs
 # the Accessibility permission to press keys. Quit Samut first. It uses its own data folder and port.
 set -eu
 repo=$(cd "$(dirname "$0")/.." && pwd -P)
@@ -17,16 +17,17 @@ wait_for() { for _ in $(seq 120); do if "$@" >/dev/null 2>&1; then return; fi; s
 answers() { curl -sf http://127.0.0.1:4788/; }
 gone() { ! pgrep -f "^$app/Contents/MacOS/" && ! answers; }
 
-sh "$repo/app/install.sh" "$work"
+sh "$repo/app/install.sh" "$work" test/dev-fake.ts
 open -a "$app" --env SAMUT_DATA_DIR="$work/data" --env SAMUT_WORKSPACES_DIR="$work/workspaces" --env SAMUT_PORT=4788 "$folder"
 wait_for answers
-sleep 5 # The page asks for the chat's name once it has loaded.
-osascript -e 'tell application "System Events" to key code 36' # Return creates the chat.
-sleep 3
+sleep 5 # The page puts the cursor in the message box once it has loaded.
+osascript -e 'tell application "System Events"' -e 'keystroke "hello [edit]"' -e 'key code 36' -e 'end tell' # Return sends it.
+wait_for test -s "$folder/notes.txt" # The fake agent wrote it.
+sleep 2
 osascript -e 'tell application id "io.github.micosz.samut" to quit'
 wait_for gone
 
-found=$(sqlite3 "$work/data/samut.sqlite" 'SELECT title, workspace FROM chats')
-[ "$found" = "$(basename "$folder")|$folder" ] || { echo "unexpected chats: $found" >&2; exit 1; }
+found=$(sqlite3 "$work/data/samut.sqlite" 'SELECT title, workspace, status FROM chats JOIN runs ON chat_id = chats.id')
+[ "$found" = "hello [edit]|$folder|succeeded" ] || { echo "unexpected chats: $found" >&2; exit 1; }
 if grep -q 'login?t=' "$HOME/Library/Logs/Samut.log"; then echo 'the login token was logged' >&2; exit 1; fi
 echo 'Samut.app works'

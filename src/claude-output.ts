@@ -17,11 +17,17 @@ export function createClaudeParser(file: string) {
     switch (line?.type) {
       case 'system':
         return line.subtype === 'init' ? [{ type: 'session', sessionId: String(line.session_id) }] : [];
+      case 'stream_event':
+        return line.event?.delta?.type === 'text_delta' && !line.parent_tool_use_id ? [{ type: 'delta', text: String(line.event.delta.text) }] : [];
       case 'assistant':
         if (line.message.model === '<synthetic>') return []; // The CLI's own error text. The result line has it too.
         return line.message.content.flatMap((block: any): AgentOutput[] => {
           if (block.type === 'text' && block.text) return [{ type: 'text', payload: { text: block.text } }];
-          if (block.type !== 'tool_use' || block.name !== 'Bash') return [];
+          if (block.type !== 'tool_use') return [];
+          if (block.name !== 'Bash') {
+            const { file_path, notebook_path, path, pattern, query } = block.input ?? {};
+            return [{ type: 'tool', payload: { id: String(block.id), name: String(block.name), target: String(file_path ?? notebook_path ?? query ?? pattern ?? path ?? '').slice(0, 1000) } }];
+          }
           commands.set(block.id, String(block.input.command));
           return [{ type: 'command', payload: { id: block.id, command: String(block.input.command) } }];
         });

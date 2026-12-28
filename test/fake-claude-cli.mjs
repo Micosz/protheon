@@ -68,6 +68,9 @@ else {
   limits('allowed', 0.35, mode === 'extra-usage');
   say({ type: 'tool_use', id: 't1', name: 'Bash', input: { command: 'cat missing' } });
   print({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 't1', is_error: true, content: 'Exit code 3\nno such file' }] } });
+  say({ type: 'tool_use', id: 't2', name: 'Read', input: { file_path: 'notes.txt' } });
+  for (const text of ['ได้', 'รับ']) print({ type: 'stream_event', event: { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text } } });
+  if (mode === 'hangs') await new Promise((done) => setTimeout(done, 60_000));
   say({ type: 'text', text: `ได้รับ: ${prompt}` });
   print({ type: 'result', subtype: 'success', is_error: false, result: 'x', usage: { input_tokens: 2, cache_creation_input_tokens: 10, cache_read_input_tokens: 30, output_tokens: 4 } });
 }

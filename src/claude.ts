@@ -145,10 +145,10 @@ for d in ${kept.join(' ')}; do mkdir $d; echo x > $d/planted; done
     check,
     quota: async () => quota(),
     parse,
-    command: ({ sessionId, model, ...access }) => {
+    command: ({ sessionId, model, effort, ...access }) => {
       // Claude stops protecting files outside a folder with one of these in its path, so it refuses every command there.
       if (/[*?[\]]/.test(access.workspace)) throw new AppError(400, 'invalid_workspace', 'Claude ใช้โฟลเดอร์ที่มี * ? [ หรือ ] ในชื่อหรือในโฟลเดอร์แม่ไม่ได้ กรุณาเปลี่ยนชื่อ หรือใช้ Codex');
-      return build(access, [...(model ? [`--model=${model}`] : []), ...(sessionId ? [`--resume=${sessionId}`] : [])]);
+      return build(access, ['--include-partial-messages', ...(effort ? [`--effort=${effort}`] : []), ...(model ? [`--model=${model}`] : []), ...(sessionId ? [`--resume=${sessionId}`] : [])]);
     },
   };
 }

@@ -1,8 +1,10 @@
 #!/bin/sh
 # Builds Samut.app, which runs the code in this folder. Run it again after moving the folder.
+# install.sh [FOLDER [ENTRY]]: ENTRY is what the app runs, for tests.
 set -eu
 repo=$(cd "$(dirname "$0")/.." && pwd -P)
 target="${1:-/Applications}/Samut.app"
+entry="${2:-src/main.ts}"
 id=io.github.micosz.samut
 node=$(command -v node)
 if ! xcrun --find swiftc >/dev/null 2>&1; then
@@ -32,7 +34,7 @@ cat > "$resources/start.sh" <<END
 # Apps opened from Finder do not get the terminal's PATH.
 export PATH=$(quote "$(dirname "$node")"):"\$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin" LANG=en_US.UTF-8
 cd $(quote "$repo") || exit 1
-exec $(quote "$node") src/main.ts
+exec $(quote "$node") $(quote "$entry")
 END
 
 mkdir "$work/icon.iconset"

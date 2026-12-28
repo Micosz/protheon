@@ -1,14 +1,23 @@
 // Samut.app: a window for the local Samut server. It starts the server, shows its page, and stops it on quit.
 import Cocoa
+import UserNotifications
 import WebKit
 
-final class App: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandlerWithReply {
+/** The page fills the whole window, so this strip at the top is what moves it. */
+final class DragStrip: NSView {
+  override var mouseDownCanMoveWindow: Bool { true }
+  override func mouseUp(with event: NSEvent) { if event.clickCount == 2 { window?.performZoom(nil) } }
+}
+
+final class App: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandlerWithReply,
+  UNUserNotificationCenterDelegate {
   let server = Process()
   let log = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Logs/Samut.log")
   var output = Data()
   var origin: URL?
   var ready = false
   var waitingFolder: String?
+  var waitingChat: String?
   var quitting = false
   var window: NSWindow!
   var web: WKWebView!
@@ -16,6 +25,7 @@ final class App: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDele
   func applicationDidFinishLaunching(_ notification: Notification) {
     NSWindow.allowsAutomaticWindowTabbing = false
     NSApp.mainMenu = makeMenu()
+    UNUserNotificationCenter.current().delegate = self
 
     let settings = WKWebViewConfiguration()
     settings.websiteDataStore = .nonPersistent() // The session cookie must not outlive the server.
@@ -23,14 +33,24 @@ final class App: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDele
     web = WKWebView(frame: .zero, configuration: settings)
     web.navigationDelegate = self
     web.uiDelegate = self
-    web.loadHTMLString("<meta name='color-scheme' content='light dark'><p style='font:16px system-ui;text-align:center;margin-top:40vh'>กำลังเปิด Samut", baseURL: nil)
+    web.loadHTMLString("<body style='background:#0b0a09;color:#d8b25c'><p style='font:16px system-ui;text-align:center;margin-top:45vh'>กำลังเปิด Samut", baseURL: nil)
 
-    window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1160, height: 780),
-                      styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
+    window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1240, height: 820),
+                      styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView], backing: .buffered, defer: false)
     window.title = "Samut"
     window.minSize = NSSize(width: 480, height: 400)
     window.isReleasedWhenClosed = false // Closing the window keeps the runs going.
-    window.contentView = web
+    window.titlebarAppearsTransparent = true
+    window.titleVisibility = .hidden
+    window.backgroundColor = NSColor(red: 0.043, green: 0.039, blue: 0.035, alpha: 1)
+    let content = NSView(frame: NSRect(x: 0, y: 0, width: 1240, height: 820))
+    web.frame = content.bounds
+    web.autoresizingMask = [.width, .height]
+    let strip = DragStrip(frame: NSRect(x: 0, y: content.bounds.height - 28, width: content.bounds.width, height: 28))
+    strip.autoresizingMask = [.width, .minYMargin]
+    content.addSubview(web)
+    content.addSubview(strip)
+    window.contentView = content
     window.center()
     window.setFrameAutosaveName("main")
     showWindow()
@@ -82,7 +102,35 @@ final class App: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDele
       if line.hasPrefix("login "), let url = URL(string: String(line.dropFirst(6))) {
         origin = url
         web.load(URLRequest(url: url))
+      } else if line.hasPrefix("done "), let run = try? JSONDecoder().decode([String: String].self, from: Data(line.utf8.dropFirst(5))) {
+        notify(run)
       }
+    }
+  }
+
+  /// Tells the user that a run ended while they were in another app.
+  func notify(_ run: [String: String]) {
+    guard !NSApp.isActive, !quitting, let status = run["status"], status != "stopped", let chat = run["chatId"] else { return }
+    NSApp.requestUserAttention(.informationalRequest)
+    let content = UNMutableNotificationContent()
+    content.title = run["title"] ?? "Samut"
+    content.body = ["succeeded": "ทำเสร็จแล้ว", "quota_exhausted": "โควตาหมด ยังทำไม่เสร็จ"][status] ?? "ทำไม่สำเร็จ"
+    content.sound = .default
+    content.userInfo = ["chat": chat]
+    let center = UNUserNotificationCenter.current()
+    center.requestAuthorization(options: [.alert, .sound]) { allowed, _ in
+      if allowed { center.add(UNNotificationRequest(identifier: chat, content: content, trigger: nil)) }
+    }
+  }
+
+  func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse,
+                              withCompletionHandler done: @escaping () -> Void) {
+    let chat = response.notification.request.content.userInfo["chat"] as? String
+    DispatchQueue.main.async {
+      self.showWindow()
+      self.waitingChat = chat
+      self.openWaiting()
+      done()
     }
   }
 
@@ -117,7 +165,16 @@ final class App: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDele
 
   func webView(_ web: WKWebView, decidePolicyFor action: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
     let url = action.request.url
-    decisionHandler(url?.absoluteString == "about:blank" || isSamut(url?.scheme, url?.host, url?.port) ? .allow : .cancel)
+    let ours = url?.absoluteString == "about:blank" || isSamut(url?.scheme, url?.host, url?.port)
+    decisionHandler(ours && action.targetFrame != nil ? .allow : .cancel)
+    // A preview is a page made by an agent, so only the main page may ask to open a link.
+    guard !ours, let url, ["http", "https"].contains(url.scheme), action.navigationType == .linkActivated, action.sourceFrame.isMainFrame else { return }
+    let alert = NSAlert()
+    alert.messageText = "เปิดลิงก์นี้ในเบราว์เซอร์ไหม"
+    alert.informativeText = url.absoluteString
+    alert.addButton(withTitle: "เปิด")
+    alert.addButton(withTitle: "ยกเลิก")
+    alert.beginSheetModal(for: window) { if $0 == .alertFirstButtonReturn { NSWorkspace.shared.open(url) } }
   }
 
   func webViewWebContentProcessDidTerminate(_ web: WKWebView) { web.reload() }
@@ -131,7 +188,7 @@ final class App: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDele
     if body["do"] == "ready" {
       ready = true
       replyHandler("", nil)
-      openWaitingFolder()
+      openWaiting()
     } else if body["do"] == "pickFolder" {
       pickFolder { replyHandler($0 ?? "", nil) }
     } else if body["do"] == "reveal", let path = body["path"] {
@@ -155,14 +212,18 @@ final class App: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDele
   func open(folder: String) {
     showWindow()
     waitingFolder = folder
-    openWaitingFolder()
+    openWaiting()
   }
 
-  func openWaitingFolder() {
-    guard ready, let folder = waitingFolder else { return }
+  func openWaiting() {
+    guard ready else { return }
+    for (name, value) in [("samut-folder", waitingFolder), ("samut-chat", waitingChat)] {
+      guard let value else { continue }
+      web.callAsyncJavaScript("window.dispatchEvent(new CustomEvent(name, { detail: value }))",
+                              arguments: ["name": name, "value": value], in: nil, in: .page)
+    }
     waitingFolder = nil
-    web.callAsyncJavaScript("window.dispatchEvent(new CustomEvent('samut-folder', { detail: path }))",
-                            arguments: ["path": folder], in: nil, in: .page)
+    waitingChat = nil
   }
 
   /// A folder dropped on the Dock icon, or opened with Samut from Finder.
@@ -197,6 +258,12 @@ final class App: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDele
   }
   @objc func newChat() { press("new-chat") }
   @objc func openSettings() { press("open-settings") }
+  @objc func search() { press("open-search") }
+  @objc func toggleSidebar() { press("toggle-nav") }
+  @objc func toggleFiles() { press("toggle-files") }
+  @objc func larger() { web.pageZoom = min(2, web.pageZoom + 0.1) }
+  @objc func smaller() { web.pageZoom = max(0.6, web.pageZoom - 0.1) }
+  @objc func normalSize() { web.pageZoom = 1 }
   @objc func reload() { if ready { web.reload() } }
   @objc func openFolder() {
     showWindow()
@@ -233,6 +300,12 @@ final class App: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDele
       item("เลิกทำ", Selector(("undo:")), "z"), item("ทำซ้ำ", Selector(("redo:")), "z", [.command, .shift]), .separator(),
       item("ตัด", #selector(NSText.cut(_:)), "x"), item("คัดลอก", #selector(NSText.copy(_:)), "c"),
       item("วาง", #selector(NSText.paste(_:)), "v"), item("เลือกทั้งหมด", #selector(NSText.selectAll(_:)), "a"),
+    ])
+    add("มุมมอง", [
+      item("ค้นหาแชต", #selector(search), "k"),
+      item("แถบแชต", #selector(toggleSidebar), "\\"),
+      item("ไฟล์งาน", #selector(toggleFiles), "j"), .separator(),
+      item("ขยาย", #selector(larger), "+"), item("ย่อขนาด", #selector(smaller), "-"), item("ขนาดปกติ", #selector(normalSize), "0"),
     ])
     add("หน้าต่าง", [
       item("ย่อ", #selector(NSWindow.performMiniaturize(_:)), "m"),

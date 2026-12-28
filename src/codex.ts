@@ -162,14 +162,14 @@ export function createCodex(dataDir: string): Agent {
     check,
     quota,
     parse: parseCodex,
-    command: ({ sessionId, model, ...access }) => ({
+    command: ({ sessionId, model, effort, ...access }) => ({
       file: 'codex',
       args: [
         'exec', ...(sessionId ? ['resume'] : []),
         ...access.attachments.filter((path) => /\.(png|jpe?g|gif|webp)$/i.test(path)).map((path) => `--image=${path}`),
         '--json', '--strict-config', '--ignore-user-config', '--ignore-rules', '--skip-git-repo-check', ...disabled,
         '-c', 'approval_policy="never"', '-c', 'web_search="cached"', ...permissionArgs(access),
-        ...(model ? [`--model=${model}`] : []), ...(sessionId ? [sessionId] : []), '-',
+        ...(effort ? ['-c', `model_reasoning_effort="${effort}"`] : []), ...(model ? [`--model=${model}`] : []), ...(sessionId ? [sessionId] : []), '-',
       ],
       env: { CODEX_HOME: home },
     }),

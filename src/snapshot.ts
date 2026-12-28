@@ -9,9 +9,9 @@ import type { Readable } from 'node:stream';
 export type Changes = { added: string[]; changed: string[]; deleted: string[]; skipped: string[] };
 export type SnapshotResult = { id: string; skipped: string[] };
 
-const SKIP = new Set(['.git', 'node_modules', '.venv', '__pycache__']);
+export const SKIP = new Set(['.git', 'node_modules', '.venv', '__pycache__']);
 const DAY = 24 * 60 * 60 * 1000;
-const NOFOLLOW_ANY = 0x20000000; // macOS: refuse a symlink anywhere in the path, not only at the end.
+export const NOFOLLOW_ANY = 0x20000000; // macOS: refuse a symlink anywhere in the path, not only at the end.
 const ref = (id: string) => `refs/snapshots/${id}`;
 
 export type Snapshots = ReturnType<typeof createSnapshots>;

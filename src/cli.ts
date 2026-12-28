@@ -11,8 +11,8 @@ export function readPort(): number {
 export async function runCli(readOptions: () => ServerOptions) {
   const app = Number(process.env.SAMUT_APP_PID);
   try {
-    const server = await startServer(readOptions());
-    // Samut.app reads this line and shows the page in its own window.
+    const server = await startServer({ ...readOptions(), onRunEnd: (run) => { if (app) console.log(`done ${JSON.stringify(run)}`); } });
+    // Samut.app reads these lines. It shows the page in its own window.
     const open = () => app ? console.log(`login ${server.loginUrl()}`) : execFile('/usr/bin/open', [server.loginUrl()], (error) => {
       if (error) console.error('เปิดเบราว์เซอร์ไม่ได้ กด Enter เพื่อลองใหม่');
     });

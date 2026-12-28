@@ -3,11 +3,13 @@ import { existsSync, mkdirSync, readFileSync, realpathSync } from 'node:fs';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { join } from 'node:path';
+import { isUtf8 } from 'node:buffer';
 import type { AgentName, Agents, AgentStatus } from './agent.ts';
 import { createAttachments } from './attachments.ts';
 import { createBackups } from './backup.ts';
 import { openDb } from './db.ts';
 import { AppError } from './errors.ts';
+import { listFiles, readFileInside } from './files.ts';
 import { createLease } from './lease.ts';
 import { createRunner, type RunEvent } from './runner.ts';
 import { createSnapshots } from './snapshot.ts';
@@ -25,20 +27,27 @@ export type ServerOptions = {
   maxSnapshotFile?: number;
   deviceName?: string;
   leaseMs?: number;
+  onRunEnd?(run: { chatId: string; title: string; status: string }): void;
 };
 
 const MAX_BODY = 2 * 1024 * 1024;
 const TOKEN_LIFE = 60_000;
 const headers = {
   'Content-Security-Policy':
-    "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+    "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; font-src 'self'; frame-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
   'X-Content-Type-Options': 'nosniff',
   'Referrer-Policy': 'no-referrer',
 };
+/** A page made by an agent. It gets an origin of its own, so it cannot use Samut, and no way to load or send anything. */
+const previewPolicy = "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; base-uri 'none'; form-action 'none'; frame-ancestors 'self'";
+const themes = ['dark', 'light', 'auto'];
 const files: Record<string, [string, string]> = {
   '/': ['index.html', 'text/html; charset=utf-8'],
   '/app.js': ['app.js', 'text/javascript; charset=utf-8'],
   '/render.js': ['render.js', 'text/javascript; charset=utf-8'],
+  '/book.js': ['book.js', 'text/javascript; charset=utf-8'],
+  '/fonts/srisakdi-thai.woff2': ['fonts/srisakdi-thai.woff2', 'font/woff2'],
+  '/fonts/srisakdi-latin.woff2': ['fonts/srisakdi-latin.woff2', 'font/woff2'],
   '/style.css': ['style.css', 'text/css; charset=utf-8'],
 };
 
@@ -75,6 +84,11 @@ function readModel(value: unknown): string | null {
   return value;
 }
 
+function readOptions({ model, effort }: Record<string, unknown>, agent: AgentName) {
+  if (effort !== undefined && effort !== '' && !['low', 'medium', 'high', 'xhigh', ...(agent === 'claude' ? ['max'] : [])].includes(String(effort))) throw bad('ระดับการคิดไม่ถูกต้อง');
+  return { model: readModel(model), effort: effort ? String(effort) : null };
+}
+
 export async function startServer(options: ServerOptions) {
   const db = openDb(options.dataDir);
   const backups = createBackups({ db, dataDir: options.dataDir, deviceName: options.deviceName });
@@ -96,6 +110,7 @@ export async function startServer(options: ServerOptions) {
     statuses[name as AgentName] = await agent.check();
   }));
   const readStatus = () => ({
+    theme: db.get<{ value: string }>("SELECT value FROM settings WHERE key = 'theme'")?.value ?? 'dark',
     lease: lease.state(),
     agents: (['claude', 'codex'] as AgentName[]).map((name) => {
       const { version, problem } = statuses[name]
@@ -105,7 +120,7 @@ export async function startServer(options: ServerOptions) {
   });
 
   const writeEvent = (res: ServerResponse, event: RunEvent) => {
-    res.write(`id: ${event.id}\ndata: ${JSON.stringify(event)}\n\n`);
+    res.write(`${event.id ? `id: ${event.id}\n` : ''}data: ${JSON.stringify(event)}\n\n`);
     if (res.writableLength > 10 * 1024 * 1024) res.destroy(); // A stuck page reconnects and catches up.
   };
   const snapshots = createSnapshots(join(options.dataDir, 'snapshots'), options.maxSnapshotFile);
@@ -117,14 +132,15 @@ export async function startServer(options: ServerOptions) {
     stopDelayMs: options.stopDelayMs ?? 5000,
     timeoutMs: options.timeoutMs ?? 60 * 60 * 1000,
     onEvent: (event) => streams.forEach((res) => writeEvent(res, event)),
+    onEnd: ({ chatId, status }) => options.onRunEnd?.({ chatId, status, title: findChat(chatId).title }),
   });
 
-  type ChatRow = { id: string; title: string; workspace: string; network: number; createdAt: number; updatedAt: number };
-  const chatColumns = 'id, title, workspace, network, created_at AS createdAt, updated_at AS updatedAt';
+  type ChatRow = { id: string; title: string; workspace: string; network: number; starred: number; createdAt: number; updatedAt: number };
+  const chatColumns = 'id, title, workspace, network, starred, created_at AS createdAt, updated_at AS updatedAt';
   const findChat = (id: string) => {
     const chat = db.get<ChatRow>(`SELECT ${chatColumns} FROM chats WHERE id = ?`, id);
     if (!chat) throw new AppError(404, 'not_found', 'ไม่พบแชตนี้');
-    return { ...chat, network: Boolean(chat.network), workspaceMissing: !existsSync(chat.workspace) };
+    return { ...chat, network: Boolean(chat.network), starred: Boolean(chat.starred), workspaceMissing: !existsSync(chat.workspace) };
   };
   const defaultWorkspace = (chatId: string) => {
     const folder = join(options.workspacesDir, chatId);
@@ -144,11 +160,12 @@ export async function startServer(options: ServerOptions) {
       `SELECT seq, run_id AS runId, author, kind, text, partial, created_at AS createdAt
        FROM messages WHERE chat_id = ? ORDER BY seq`, id).map((m) => ({ ...m, partial: Boolean(m.partial) })),
     runs: db.all(
-      `SELECT id, agent, model, kind, status, error_code AS errorCode, error_message AS errorMessage,
+      `SELECT id, agent, model, effort, kind, status, error_code AS errorCode, error_message AS errorMessage,
               created_at AS createdAt, started_at AS startedAt, ended_at AS endedAt
        FROM runs WHERE chat_id = ? ORDER BY created_at, rowid`, id),
     attachments: attachments.list(id),
     events: eventsAfter(0, id),
+    live: runner.live(id),
     latestEventId: db.get<{ seq: number }>("SELECT seq FROM sqlite_sequence WHERE name = 'run_events'")?.seq ?? 0,
   });
 
@@ -159,7 +176,7 @@ export async function startServer(options: ServerOptions) {
     const [, , kind, id, action] = url.pathname.split('/');
     const route = `${req.method} ${[kind, id && ':id', action].filter(Boolean).join('/')}`;
 
-    const always = ['POST status', 'PUT settings', 'POST lease/:id', 'POST runs/:id/stop'];
+    const always = ['POST status', 'PUT settings', 'PATCH settings', 'POST lease/:id', 'POST runs/:id/stop'];
     const choosing = lease.state().state === 'choose' && route === 'POST backups/:id';
     if (req.method !== 'GET' && !always.includes(route) && !choosing) lease.assertWritable();
 
@@ -172,13 +189,16 @@ export async function startServer(options: ServerOptions) {
       case 'GET quota': // Apart from the status, because reading it can take seconds.
         return reply(200, Object.fromEntries(await Promise.all(Object.entries(options.agents)
           .map(async ([name, agent]) => [name, statuses[name as AgentName]?.problem ? null : await agent.quota()]))));
-      case 'GET chats':
+      case 'GET chats': {
+        const query = `%${(url.searchParams.get('q') ?? '').slice(0, 200).replace(/[\\%_]/g, '\\$&')}%`;
         return reply(200, {
           chats: db.all<ChatRow & { active: number }>(
             `SELECT ${chatColumns}, EXISTS (SELECT 1 FROM runs WHERE chat_id = chats.id AND status IN ('queued', 'running')) AS active
-             FROM chats ORDER BY updated_at DESC, rowid DESC`)
-            .map((chat) => ({ ...chat, network: Boolean(chat.network), active: Boolean(chat.active) })),
+             FROM chats WHERE title LIKE ?1 ESCAPE '\\' OR EXISTS (SELECT 1 FROM messages WHERE chat_id = chats.id AND text LIKE ?1 ESCAPE '\\')
+             ORDER BY updated_at DESC, rowid DESC`, query)
+            .map((chat) => ({ ...chat, network: Boolean(chat.network), starred: Boolean(chat.starred), active: Boolean(chat.active) })),
         });
+      }
       case 'POST chats': {
         const body = await readJson(req);
         const chatId = randomUUID();
@@ -199,6 +219,8 @@ export async function startServer(options: ServerOptions) {
         const title = body.title === undefined ? chat.title : readTitle(body.title);
         const network = body.network ?? chat.network;
         if (typeof network !== 'boolean') throw bad('ค่าเปิดเน็ตไม่ถูกต้อง');
+        const starred = body.starred ?? chat.starred;
+        if (typeof starred !== 'boolean') throw bad('ค่าติดดาวไม่ถูกต้อง');
         let { workspace } = chat;
         if (body.workspace !== undefined) {
           if (typeof body.workspace !== 'string') throw bad('โฟลเดอร์งานไม่ถูกต้อง');
@@ -209,7 +231,7 @@ export async function startServer(options: ServerOptions) {
           if (used && !chat.workspaceMissing) throw bad('เปลี่ยนโฟลเดอร์งานหลังเริ่มคุยแล้วไม่ได้');
           workspace = body.workspace ? checkWorkspace(body.workspace, rules) : defaultWorkspace(chat.id);
         }
-        db.run('UPDATE chats SET title = ?, network = ?, workspace = ? WHERE id = ?', title, network ? 1 : 0, workspace, chat.id);
+        db.run('UPDATE chats SET title = ?, network = ?, starred = ?, workspace = ? WHERE id = ?', title, network ? 1 : 0, starred ? 1 : 0, workspace, chat.id);
         return reply(200, { chat: findChat(chat.id) });
       }
       case 'DELETE chats/:id': {
@@ -231,11 +253,24 @@ export async function startServer(options: ServerOptions) {
         if (typeof body.text !== 'string' || !body.text.trim()) throw bad('กรุณาพิมพ์ข้อความ');
         if (body.text.length > 200_000) throw new AppError(413, 'too_large', 'ข้อความยาวเกิน 200,000 ตัวอักษร');
         const task = { type: 'message' as const, text: body.text, attachmentIds: body.attachmentIds ?? [] };
-        return reply(202, { runId: await runner.send(chat.id, readAgent(body.agent), readModel(body.model), task) });
+        const agent = readAgent(body.agent);
+        return reply(202, { runId: await runner.send(chat.id, agent, readOptions(body, agent), task) });
       }
       case 'POST chats/:id/review': {
         const body = await readJson(req);
-        return reply(202, { runId: await runner.send(findChat(id!).id, readAgent(body.agent), readModel(body.model), { type: 'review' }) });
+        const agent = readAgent(body.agent);
+        return reply(202, { runId: await runner.send(findChat(id!).id, agent, readOptions(body, agent), { type: 'review' }) });
+      }
+      case 'GET chats/:id/files':
+        return reply(200, await listFiles(findChat(id!).workspace, url.searchParams.get('path')));
+      case 'GET chats/:id/file': {
+        const { type, data } = await readFileInside(findChat(id!).workspace, url.searchParams.get('path'));
+        if (type) return void res.writeHead(200, { 'Content-Type': type }).end(data);
+        return reply(200, { text: isUtf8(data) && !data.includes(0) ? data.toString('utf8') : null });
+      }
+      case 'GET chats/:id/preview': {
+        const { data } = await readFileInside(findChat(id!).workspace, url.searchParams.get('path'));
+        return void res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Content-Security-Policy': previewPolicy }).end(data);
       }
       case 'POST chats/:id/attachments':
         return reply(201, { attachment: await attachments.add(findChat(id!).id, req) });
@@ -246,7 +281,8 @@ export async function startServer(options: ServerOptions) {
         const body = await readJson(req);
         const run = db.get<{ chat_id: string }>('SELECT chat_id FROM runs WHERE id = ?', id!);
         if (!run) throw new AppError(404, 'not_found', 'ไม่พบงานนี้');
-        return reply(202, { runId: await runner.send(run.chat_id, readAgent(body.agent), readModel(body.model), { type: 'retry', runId: id! }) });
+        const agent = readAgent(body.agent);
+        return reply(202, { runId: await runner.send(run.chat_id, agent, readOptions(body, agent), { type: 'retry', runId: id! }) });
       }
       case 'POST runs/:id/stop':
         if (!db.get('SELECT 1 FROM runs WHERE id = ?', id!)) throw new AppError(404, 'not_found', 'ไม่พบงานนี้');
@@ -274,6 +310,12 @@ export async function startServer(options: ServerOptions) {
         await lease.changeFolder(() => backups.setFolder(body.backupFolder, db.all<{ workspace: string }>('SELECT DISTINCT workspace FROM chats').map((chat) => chat.workspace)));
         backups.setDaily(body.dailyBackup);
         return reply(200, await backups.status());
+      }
+      case 'PATCH settings': {
+        const { theme } = await readJson(req);
+        if (!themes.includes(theme as string)) throw bad('ธีมไม่ถูกต้อง');
+        db.run("INSERT INTO settings (key, value) VALUES ('theme', ?) ON CONFLICT DO UPDATE SET value = excluded.value", theme as string);
+        return reply(200, readStatus());
       }
       case 'POST backups':
         return reply(201, { backupId: await backups.backUp() });

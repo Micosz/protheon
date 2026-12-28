@@ -67,6 +67,9 @@ CREATE TABLE attachments (
   created_at INTEGER NOT NULL
 ) STRICT;
 CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL) STRICT;
+`, `
+ALTER TABLE runs ADD COLUMN effort TEXT;
+ALTER TABLE chats ADD COLUMN starred INTEGER NOT NULL DEFAULT 0 CHECK (starred IN (0, 1));
 `];
 
 function inTransaction<T>(sql: DatabaseSync, work: () => T): T {
