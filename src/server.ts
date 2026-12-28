@@ -8,6 +8,7 @@ import { createAttachments } from './attachments.ts';
 import { createBackups } from './backup.ts';
 import { openDb } from './db.ts';
 import { AppError } from './errors.ts';
+import { createLease } from './lease.ts';
 import { createRunner, type RunEvent } from './runner.ts';
 import { createSnapshots } from './snapshot.ts';
 import { checkWorkspace, defaultForbidden, type WorkspaceRules } from './workspace.ts';
@@ -23,6 +24,7 @@ export type ServerOptions = {
   timeoutMs?: number;
   maxSnapshotFile?: number;
   deviceName?: string;
+  leaseMs?: number;
 };
 
 const MAX_BODY = 2 * 1024 * 1024;
@@ -76,6 +78,7 @@ function readModel(value: unknown): string | null {
 export async function startServer(options: ServerOptions) {
   const db = openDb(options.dataDir);
   const backups = createBackups({ db, dataDir: options.dataDir, deviceName: options.deviceName });
+  const lease = createLease(backups, options.leaseMs);
   const rules: WorkspaceRules = {
     home: options.home,
     dataDir: options.dataDir,
@@ -93,6 +96,7 @@ export async function startServer(options: ServerOptions) {
     statuses[name as AgentName] = await agent.check();
   }));
   const readStatus = () => ({
+    lease: lease.state(),
     agents: (['claude', 'codex'] as AgentName[]).map((name) => {
       const { version, problem } = statuses[name]
         ?? { version: null, problem: { code: 'agent_missing', message: 'Samut เวอร์ชันนี้ยังไม่รองรับ' } };
@@ -154,6 +158,10 @@ export async function startServer(options: ServerOptions) {
     };
     const [, , kind, id, action] = url.pathname.split('/');
     const route = `${req.method} ${[kind, id && ':id', action].filter(Boolean).join('/')}`;
+
+    const always = ['POST status', 'PUT settings', 'POST lease/:id', 'POST runs/:id/stop'];
+    const choosing = lease.state().state === 'choose' && route === 'POST backups/:id';
+    if (req.method !== 'GET' && !always.includes(route) && !choosing) lease.assertWritable();
 
     switch (route) {
       case 'GET status':
@@ -263,7 +271,7 @@ export async function startServer(options: ServerOptions) {
       case 'PUT settings': {
         const body = await readJson(req);
         if (typeof body.dailyBackup !== 'boolean') throw bad('ค่าตั้งไม่ถูกต้อง');
-        backups.setFolder(body.backupFolder, db.all<{ workspace: string }>('SELECT DISTINCT workspace FROM chats').map((chat) => chat.workspace));
+        await lease.changeFolder(() => backups.setFolder(body.backupFolder, db.all<{ workspace: string }>('SELECT DISTINCT workspace FROM chats').map((chat) => chat.workspace)));
         backups.setDaily(body.dailyBackup);
         return reply(200, await backups.status());
       }
@@ -273,7 +281,14 @@ export async function startServer(options: ServerOptions) {
         if (id !== 'restore') throw new AppError(404, 'not_found', 'ไม่พบคำสั่งนี้');
         const { backupId } = await readJson(req);
         await backups.restore(String(backupId), runner.isIdle);
+        await lease.restored();
         return reply(200, {});
+      }
+      case 'POST lease/:id': {
+        if (id === 'takeover') await lease.takeOver();
+        else if (id === 'keep') await lease.keepLocal();
+        else throw new AppError(404, 'not_found', 'ไม่พบคำสั่งนี้');
+        return reply(200, readStatus());
       }
       case 'GET events': {
         const from = req.headers['last-event-id'] ?? url.searchParams.get('after');
@@ -345,6 +360,7 @@ export async function startServer(options: ServerOptions) {
     await runner.recover();
     attachments.cleanUp();
     await checkAgents();
+    await lease.start();
     ready = true;
   } catch (error) {
     server.close();
@@ -355,9 +371,8 @@ export async function startServer(options: ServerOptions) {
 
   const hourly = setInterval(() => {
     attachments.cleanUp();
-    void backups.daily();
+    if (lease.state().state === 'held') void backups.daily();
   }, 60 * 60 * 1000);
-  void backups.daily();
   let stopping: Promise<void> | undefined;
   return {
     port,
@@ -373,6 +388,7 @@ export async function startServer(options: ServerOptions) {
       clearInterval(hourly);
       await runner.stopAll();
       await backups.idle();
+      await lease.stop();
       server.close();
       server.closeAllConnections();
       db.close();

@@ -50,7 +50,7 @@ nav header { display: flex; gap: .4rem; align-items: center; padding: .9rem; }
 #network { width: auto; }
 
 #empty { padding: 3rem 2rem; color: var(--faint); }
-#chat { display: flex; flex-direction: column; height: 100dvh; }
+#chat { display: flex; flex: 1; flex-direction: column; min-height: 0; }
 #chat > header { display: flex; gap: .5rem; align-items: center; padding: .7rem 1.25rem; border-bottom: 1px solid var(--rule); }
 #chat > header div { flex: 1; min-width: 0; }
 #workspace { overflow: hidden; color: var(--faint); text-overflow: ellipsis; white-space: nowrap; }
@@ -99,6 +99,9 @@ dialog .notice { margin-top: .4rem; font-size: .85rem; }
 #settings h3 { margin: 1.2rem 0 .4rem; font-size: 1rem; }
 #backups { margin: 0; padding: 0; list-style: none; }
 #backups li { display: flex; justify-content: space-between; align-items: center; gap: .6rem; padding: .3rem 0; border-top: 1px solid var(--rule); }
+#app > main { display: flex; flex-direction: column; min-height: 0; }
+#lease { padding: .8rem 1.25rem; border-bottom: 2px solid var(--margin); }
+#lease .retry { margin-top: .5rem; }
 #missing { display: flex; gap: .8rem; align-items: center; padding: .6rem 1.25rem; border-top: 1px solid var(--rule); }
 #workspace-help { margin-top: .4rem; color: var(--faint); font-size: .85rem; }
 #dialog-problem { margin-top: .8rem; color: light-dark(#a82633, #f09aa3); }
@@ -108,8 +111,6 @@ dialog .notice { margin-top: .4rem; font-size: .85rem; }
   :root { --gutter: 0rem; }
   #app { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
   nav { max-height: 30dvh; border-right: 0; border-bottom: 1px solid var(--rule); }
-  #chat { height: 100%; }
-  #app > main { min-height: 0; }
   #chat > header { flex-wrap: wrap; }
   #chat > header div { flex-basis: 100%; }
   #composer div { flex-wrap: wrap; }

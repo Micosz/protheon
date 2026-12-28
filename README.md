@@ -4,7 +4,7 @@ Hub ส่วนตัวบนเครื่อง ใช้ Claude Code ก�
 
 <sub>A local, single-user hub for switching between Claude Code and Codex in one chat, with shared history.</sub>
 
-> **สถานะ: กำลังสร้าง** ใช้กับ Codex จริงได้แล้ว ยังไม่ต่อกับ Claude ดูแผนได้ที่ [Issues](https://github.com/Micosz/samut/issues) และผลทดลองที่ [docs/experiments.md](docs/experiments.md)
+> **สถานะ: กำลังสร้าง** ใช้กับ Codex จริงได้แล้ว ส่วน Claude รอผลทดลองใน [#2](https://github.com/Micosz/samut/issues/2) ดูแผนได้ที่ [Issues](https://github.com/Micosz/samut/issues) และผลทดลองที่ [docs/experiments.md](docs/experiments.md)
 
 ## ลองดูด้วย AI จำลอง
 

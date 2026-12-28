@@ -6,6 +6,7 @@ import { isAbsolute, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { migrate, type Db } from './db.ts';
 import { AppError } from './errors.ts';
+import type { Choice } from './lease.ts';
 import { overlaps } from './workspace.ts';
 
 export type BackupInfo = { id: string; parentId: string | null; deviceId: string; deviceName: string; createdAt: number };
@@ -13,7 +14,7 @@ export type BackupInfo = { id: string; parentId: string | null; deviceId: string
 const KEEP = 14;
 const DAY = 24 * 60 * 60 * 1000;
 const NAME = /^samut-(\d{4}-\d\d-\d\dT\d\d-\d\d-\d\d\.\d{3}Z)-([0-9a-f-]{36})\.sqlite$/;
-const stamp = () => new Date().toISOString().replaceAll(':', '-');
+const stamp = (time = Date.now()) => new Date(time).toISOString().replaceAll(':', '-');
 const invalid = (message: string) => new AppError(400, 'invalid_backup', message);
 
 /** What a backup carries, in an order that satisfies foreign keys. */
@@ -23,6 +24,8 @@ const tables = {
   messages: 'chat_id, seq, run_id, author, kind, text, partial, created_at',
   attachments: 'id, chat_id, run_id, name, size, created_at',
 };
+
+export type Backups = ReturnType<typeof createBackups>;
 
 export function createBackups(options: { db: Db; dataDir: string; deviceName?: string }) {
   const { db, dataDir } = options;
@@ -102,7 +105,9 @@ export function createBackups(options: { db: Db; dataDir: string; deviceName?: s
       } finally {
         await file.close();
       }
-      await rename(partial, join(target, `samut-${stamp()}-${id}.sqlite`));
+      // Another device's clock may be ahead. A later backup must still sort later.
+      const time = Math.max(Date.now(), ((await files(target))[0]?.createdAt ?? 0) + 1);
+      await rename(partial, join(target, `samut-${stamp(time)}-${id}.sqlite`));
       remember(id, content);
       for (const old of (await files(target)).slice(KEEP)) await rm(join(target, old.name), { force: true });
       return id;
@@ -186,6 +191,25 @@ export function createBackups(options: { db: Db; dataDir: string; deviceName?: s
     } finally {
       await rm(file, { force: true });
     }
+    if ((await list())[0]?.id !== id) await backUp(); // The user went back in time, so this is the newest state now.
+  }
+
+  const hasChanged = () => (setting('lastBackup') ? setting('lastBackupDigest') !== digest() : Boolean(db.get('SELECT 1 FROM chats')));
+
+  /** Is there newer work from another device in the folder, and did this device change anything since? */
+  async function compare(): Promise<{ choice: Choice | null; changed: boolean }> {
+    const changed = hasChanged();
+    const [newest] = await list();
+    if (!newest || newest.id === setting('lastBackup')) return { choice: null, changed };
+    const about = { backupId: newest.id, createdAt: newest.createdAt };
+    try {
+      const { file, info } = await fetch(newest.id);
+      await rm(file, { force: true });
+      if (info.deviceId === device.id) return { choice: null, changed };
+      return { choice: { ...about, type: changed ? 'conflict' : 'restore', deviceName: String(info.deviceName).slice(0, 100) }, changed };
+    } catch {
+      return { choice: { ...about, type: 'unreadable', deviceName: null }, changed };
+    }
   }
 
   async function list() {
@@ -194,7 +218,7 @@ export function createBackups(options: { db: Db; dataDir: string; deviceName?: s
   }
 
   return {
-    setFolder, backUp, restore, list, folder,
+    setFolder, backUp, restore, list, folder, device, compare, hasChanged,
     status: async () => {
       let backups: Awaited<ReturnType<typeof list>> = [];
       let folderProblem: string | null = null;
@@ -212,7 +236,7 @@ export function createBackups(options: { db: Db; dataDir: string; deviceName?: s
     /** Call often; it does the work at most once a day, and only when something changed. */
     async daily(now = Date.now()) {
       if (!folder() || setting('dailyBackup') === '0' || now - Number(setting('lastBackupAt') ?? 0) < DAY) return;
-      if (setting('lastBackupDigest') === digest()) return;
+      if (!hasChanged()) return;
       await backUp().catch(() => {}); // The settings page shows the problem.
     },
     async idle() { await running?.catch(() => {}); },
