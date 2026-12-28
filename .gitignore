@@ -1,0 +1,13 @@
+# ข้อมูลส่วนตัวและความลับ ห้ามเข้า repo
+.env*
+!.env.example
+*.sqlite*
+*.db
+*.pem
+*.key
+*.log
+data/
+backups/
+
+node_modules/
+.DS_Store
