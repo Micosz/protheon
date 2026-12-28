@@ -305,6 +305,7 @@ export function createBook(canvas, onPick) {
       target = 0;
       hovered = -1;
       settled = () => { showing = false; settled = () => {}; resolve(); };
+      setTimeout(() => settled(), 700); // A slow computer must not keep the chat waiting.
       wake();
     }),
     /** Typing makes the folds move. */
