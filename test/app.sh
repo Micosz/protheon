@@ -20,7 +20,7 @@ gone() { ! pgrep -f "^$app/Contents/MacOS/" && ! answers; }
 sh "$repo/app/install.sh" "$work" test/dev-fake.ts
 open -a "$app" --env SAMUT_DATA_DIR="$work/data" --env SAMUT_WORKSPACES_DIR="$work/workspaces" --env SAMUT_PORT=4788 "$folder"
 wait_for answers
-sleep 5 # The page puts the cursor in the message box once it has loaded.
+sleep 8 # The page puts the cursor in the message box once the opening is over.
 osascript -e 'tell application "System Events"' -e 'keystroke "hello [edit]"' -e 'key code 36' -e 'end tell' # Return sends it.
 wait_for test -s "$folder/notes.txt" # The fake agent wrote it.
 sleep 2

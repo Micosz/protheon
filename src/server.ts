@@ -27,6 +27,8 @@ export type ServerOptions = {
   maxSnapshotFile?: number;
   deviceName?: string;
   leaseMs?: number;
+  /** The server takes sign-ins and shows its page, but still checks the agents. Until then the API answers `starting`. */
+  onListen?(loginUrl: string): void;
   onRunEnd?(run: { chatId: string; title: string; status: string }): void;
 };
 
@@ -352,7 +354,6 @@ export async function startServer(options: ServerOptions) {
   async function handle(req: IncomingMessage, res: ServerResponse) {
     const origin = `http://127.0.0.1:${port}`;
     if (req.headers.host !== `127.0.0.1:${port}`) throw new AppError(403, 'bad_host', 'The address is not valid');
-    if (!ready) throw new AppError(503, 'starting', 'Samut is starting');
     const url = new URL(req.url ?? '/', origin);
     const file = files[url.pathname];
     if (req.method === 'GET' && file) {
@@ -376,6 +377,7 @@ export async function startServer(options: ServerOptions) {
     const cookies = (req.headers.cookie ?? '').split(/;\s*/);
     if (!cookies.includes(`samut_${port}=${session}`)) throw new AppError(401, 'no_session', 'Open Samut again from Terminal');
     if (req.method !== 'GET' && req.headers.origin !== origin) throw new AppError(403, 'bad_origin', 'The request came from another web page');
+    if (!ready) throw new AppError(503, 'starting', 'Samut is starting');
     if (!url.pathname.startsWith('/api/')) throw new AppError(404, 'not_found', 'This page was not found');
     await api(req, res, url);
   }
@@ -393,6 +395,13 @@ export async function startServer(options: ServerOptions) {
   });
 
   let port = options.port;
+  const loginUrl = () => {
+    const now = Date.now();
+    for (const [token, expires] of tokens) if (expires < now) tokens.delete(token);
+    const token = randomBytes(32).toString('base64url');
+    tokens.set(token, now + TOKEN_LIFE);
+    return `http://127.0.0.1:${port}/login?t=${token}`;
+  };
   try {
     // The port comes before recovery: if it is taken, no process has been stopped.
     await new Promise<void>((resolve, reject) => {
@@ -401,6 +410,7 @@ export async function startServer(options: ServerOptions) {
       server.listen(options.port, '127.0.0.1', resolve);
     });
     port = (server.address() as AddressInfo).port;
+    options.onListen?.(loginUrl()); // The page shows that Samut is starting.
     await runner.recover();
     attachments.cleanUp();
     await checkAgents();
@@ -420,13 +430,7 @@ export async function startServer(options: ServerOptions) {
   let stopping: Promise<void> | undefined;
   return {
     port,
-    loginUrl() {
-      const now = Date.now();
-      for (const [token, expires] of tokens) if (expires < now) tokens.delete(token);
-      const token = randomBytes(32).toString('base64url');
-      tokens.set(token, now + TOKEN_LIFE);
-      return `http://127.0.0.1:${port}/login?t=${token}`;
-    },
+    loginUrl,
     stop: () => stopping ??= (async () => {
       ready = false;
       clearInterval(hourly);

@@ -47,7 +47,7 @@ async function api(method, path, body, headers) {
     $('app').hidden = true;
     $('signed-out').hidden = false;
   }
-  if (!response.ok) throw new Error(data.error.message);
+  if (!response.ok) throw Object.assign(new Error(data.error.message), { code: data.error.code });
   return data;
 }
 
@@ -455,6 +455,58 @@ const closeWater = () => leaving ??= (async () => {
   }
   leaving = null;
 })();
+
+$('sheets').addEventListener('animationend', (event) => water?.land(event.target));
+
+/** Opening the app: a zero is drawn and counted up to 99 while Samut gets ready, then the water opens. */
+function openApp() {
+  let [ready, shown, hurry, last] = [0, 0, false, performance.now()];
+  const hasten = () => { hurry = true; };
+  document.body.classList.add('entering', 'wide');
+  document.documentElement.style.setProperty('--desk', `${$('desk').offsetLeft}px`);
+  water = createWater($('water'));
+  if (water) $('home').classList.add('drawn');
+  for (const type of ['pointerdown', 'keydown']) addEventListener(type, hasten);
+  let done;
+  const drawn = new Promise((resolve) => { done = resolve; });
+  // A timer, because a hidden window gets no animation frames and would never finish.
+  const timer = setInterval(() => {
+    const dt = (performance.now() - last) / 1000;
+    last = performance.now();
+    if (ready < 0.7) ready += (0.7 - ready) * (1 - Math.exp(-dt / 2.5)); // Nobody knows how long the agents need, so it slows down.
+    shown = calm.matches || hurry ? ready : Math.min(ready, shown + dt / 1.5);
+    $('loading').firstElementChild.textContent = String(Math.floor(shown * 99)).padStart(2, '0');
+    $('loading').ariaValueNow = Math.floor(shown * 100);
+    guardQuietly(async () => water?.load(shown))();
+    if (shown === 1) stop();
+  }, 16);
+  const stop = () => {
+    clearInterval(timer);
+    for (const type of ['pointerdown', 'keydown']) removeEventListener(type, hasten);
+    done();
+  };
+  const say = (text) => { $('loading').lastElementChild.textContent = text; };
+  $('loading').hidden = false;
+  say('Starting');
+  return {
+    step(value, text) { ready = value; say(text); return value === 1 ? drawn : undefined; },
+    leave() {
+      stop();
+      document.body.classList.remove('entering');
+      setTimeout(() => { document.body.classList.remove('wide'); $('loading').hidden = true; }, calm.matches ? 0 : 1700);
+    },
+  };
+}
+async function whenReady() {
+  for (;;) {
+    try {
+      return await api('GET', 'status');
+    } catch (error) {
+      if (error.code !== 'starting') throw error;
+      await new Promise((resolve) => setTimeout(resolve, 200));
+    }
+  }
+}
 
 async function goHome() {
   loading++;
@@ -1014,15 +1066,28 @@ if (native) {
   $('workspace-help').textContent = 'Leave this empty and Samut makes a new folder in ~/Samut.';
 }
 await guard(async () => {
-  const status = await api('GET', 'status');
-  setTheme(status.theme);
   showPage('home');
-  const available = showAgents(status);
-  guard(showQuota)();
-  $('app').hidden = false;
-  await loadChats();
-  const wanted = chats.find((chat) => `#${chat.id}` === location.hash);
-  await (wanted ? openChat(wanted.id) : goHome());
+  let opening;
+  if (!location.hash) {
+    $('app').hidden = false;
+    opening = openApp();
+  }
+  let available;
+  try {
+    opening?.step(0.1, 'Checking Claude and Codex');
+    const status = await whenReady();
+    setTheme(status.theme);
+    available = showAgents(status);
+    guard(showQuota)();
+    opening?.step(0.85, 'Fetching your chats');
+    await loadChats();
+    await opening?.step(1, 'Ready');
+    $('app').hidden = false;
+    const wanted = chats.find((chat) => `#${chat.id}` === location.hash);
+    await (wanted ? openChat(wanted.id) : goHome());
+  } finally {
+    opening?.leave();
+  }
   if (!available.length) showProblem('No agent is ready yet. The bottom of the sidebar says what to do');
   await native?.postMessage({ do: 'ready' });
 })();
