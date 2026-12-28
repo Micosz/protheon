@@ -73,7 +73,7 @@ vec4 swimmer(vec2 p, vec4 f, vec3 main, vec3 patchy) {
   float edge = .035;
   float body = (1. - smoothstep(wide - edge, wide, abs(q.y))) * step(abs(q.x), 1.);
   float back = clamp((-q.x - .82) / .85, 0., 1.);
-  float tail = (1. - smoothstep(-edge, edge, abs(q.y) - .05 - .34 * back)) * step(-1.7 + .32 * (1. - abs(q.y) / .4), q.x) * step(q.x, -.8);
+  float tail = (1. - smoothstep(-edge, edge, abs(q.y) - .05 - .34 * back)) * smoothstep(-.03, .03, q.x + 1.7 - .32 * (1. - abs(q.y) / .4)) * step(q.x, -.8);
   vec2 g = vec2(q.x - .28, abs(q.y) - .32);
   g = turn(-.75) * g;
   float fin = 1. - smoothstep(.8, 1., length(g / vec2(.3, .12)));
@@ -126,7 +126,7 @@ void main() {
     for (int i = 0; i < 14; i++) {
       float depth = float(i) / 13.;
       vec2 at = (q - lean * (1. - depth) - wordAt.xy) / wordAt.zw * .5 + .5;
-      float cover = smoothstep(.35, .65, texture(word, at).r);
+      float cover = smoothstep(.15, .85, texture(word, at).r);
       vec3 side = mix(mix(vec3(.62, .87, .76), vec3(.10, .40, .33), night), mix(deep, vec3(.02, .2, .17), night), depth);
       vec3 face = mix(vec3(.985, 1., .985), vec3(.76, .95, .87), night) - .16 * (1. - light) * vec3(.5, .2, .3);
       vec3 tone = i == 0 ? face : side;

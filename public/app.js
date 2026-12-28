@@ -317,14 +317,14 @@ function drawRail() {
   $('rail').replaceChildren(...turns.map((turn) => {
     const name = (turn.querySelector('.user p') ?? turn.querySelector('h2')).textContent.slice(0, 80);
     const button = element('button', { type: 'button', ariaLabel: name }, element('span', { textContent: name }));
-    button.addEventListener('click', () => $('log').scrollTo({ top: turn.offsetTop - $('log').offsetTop - 12, behavior: calm.matches ? 'auto' : 'smooth' }));
+    button.addEventListener('click', () => $('log').scrollTo({ top: turn.offsetTop - 12, behavior: calm.matches ? 'auto' : 'smooth' }));
     return button;
   }));
   markRail();
 }
 function markRail() {
   const turns = [...$('log').children].slice(-40);
-  const line = $('log').scrollTop + $('log').clientHeight * 0.4 + $('log').offsetTop;
+  const line = $('log').scrollTop + $('log').clientHeight * 0.4;
   const now = atEnd() ? turns.length - 1 : Math.max(0, turns.findLastIndex((turn) => turn.offsetTop <= line));
   [...$('rail').children].forEach((button, i) => { if (i === now) button.setAttribute('aria-current', 'true'); else button.removeAttribute('aria-current'); });
 }

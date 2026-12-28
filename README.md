@@ -26,7 +26,7 @@ npm run dev:fake
 - [Claude Code](https://code.claude.com/docs) ล็อกอินด้วย `claude auth login` เลือกบัญชีที่มีแพ็กเกจ
 - [Codex CLI](https://github.com/openai/codex) หน้าเว็บจะบอกคำสั่งล็อกอินสำหรับ Samut ให้รันหนึ่งครั้ง
 
-ล็อกอินแล้วกด “ตรวจอีกครั้ง” ในหน้าเว็บ
+ล็อกอินแล้วกด “Check again” ในหน้าเว็บ
 
 ### เปิดจาก Applications
 
