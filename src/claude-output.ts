@@ -1,22 +1,33 @@
+import { readFileSync, writeFileSync } from 'node:fs';
 import type { Quota } from './agent.ts';
 import { MAX_OUTPUT, type AgentOutput } from './codex-output.ts';
 
 const minutes: Record<string, number> = { five_hour: 300, seven_day: 10_080 };
 
-export function createClaudeParser() {
+/** `file` keeps the last known quota windows, because Claude reports them only with an answer. */
+export function createClaudeParser(file: string) {
   const commands = new Map<string, string>(); // Results name only the ID of their command.
   let limits: any;
+  try {
+    limits = { unifiedWindows: JSON.parse(readFileSync(file, 'utf8')) }; // Not the status: an old "rejected" must not fail a new run.
+  } catch {}
 
   /** Turns one parsed line of `claude -p --output-format stream-json` into Samut events. Unknown lines give none. */
   function parse(line: any): AgentOutput[] {
     switch (line?.type) {
       case 'system':
         return line.subtype === 'init' ? [{ type: 'session', sessionId: String(line.session_id) }] : [];
+      case 'stream_event':
+        return line.event?.delta?.type === 'text_delta' && !line.parent_tool_use_id ? [{ type: 'delta', text: String(line.event.delta.text) }] : [];
       case 'assistant':
         if (line.message.model === '<synthetic>') return []; // The CLI's own error text. The result line has it too.
         return line.message.content.flatMap((block: any): AgentOutput[] => {
           if (block.type === 'text' && block.text) return [{ type: 'text', payload: { text: block.text } }];
-          if (block.type !== 'tool_use' || block.name !== 'Bash') return [];
+          if (block.type !== 'tool_use') return [];
+          if (block.name !== 'Bash') {
+            const { file_path, notebook_path, path, pattern, query } = block.input ?? {};
+            return [{ type: 'tool', payload: { id: String(block.id), name: String(block.name), target: String(file_path ?? notebook_path ?? query ?? pattern ?? path ?? '').slice(0, 1000) } }];
+          }
           commands.set(block.id, String(block.input.command));
           return [{ type: 'command', payload: { id: block.id, command: String(block.input.command) } }];
         });
@@ -35,8 +46,13 @@ export function createClaudeParser() {
         });
       case 'rate_limit_event':
         limits = line.rate_limit_info;
+        try {
+          if (limits.unifiedWindows) writeFileSync(file, JSON.stringify(limits.unifiedWindows), { mode: 0o600 });
+        } catch (error) {
+          console.error("Could not save Claude's usage", error);
+        }
         return limits.isUsingOverage
-          ? [{ type: 'notice', payload: { code: 'extra_usage', message: 'โควตาแพ็กเกจหมดแล้ว Claude กำลังใช้ usage credit ซึ่งคิดเงินเพิ่ม' } }]
+          ? [{ type: 'notice', payload: { code: 'extra_usage', message: "Your plan's limit is used up. Claude is now using usage credits, which cost extra" } }]
           : [];
       case 'result': {
         if (line.startup_failure_reason === 'resume_target_not_found') return []; // Saying nothing means a missing session.

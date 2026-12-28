@@ -40,13 +40,13 @@ export function overlaps(a: string, b: string): boolean {
 
 export function checkWorkspace(input: string, rules: WorkspaceRules): string {
   const reject = (message: string) => new AppError(400, 'invalid_workspace', message);
-  if (!isAbsolute(input) || /[\x00-\x1f\x7f]/.test(input)) throw reject('กรุณาใส่ path เต็มของโฟลเดอร์ เช่น /Users/me/Documents/work');
+  if (!isAbsolute(input) || /[\x00-\x1f\x7f]/.test(input)) throw reject('Enter the full path of the folder, such as /Users/me/Documents/work');
   const path = resolve(input);
-  if (!path || !statSync(path).isDirectory()) throw reject('ไม่พบโฟลเดอร์นี้');
+  if (!path || !statSync(path).isDirectory()) throw reject('This folder was not found');
   // Codex 0.165.0 copies this character unescaped into the macOS sandbox rules.
-  if (path.includes('"')) throw reject('ใช้โฟลเดอร์ที่มีเครื่องหมาย " ในชื่อหรือในโฟลเดอร์แม่ไม่ได้ กรุณาเปลี่ยนชื่อก่อน');
+  if (path.includes('"')) throw reject('A folder with " anywhere in its path does not work. Rename it first');
 
-  const unsafe = reject('ใช้โฟลเดอร์นี้ไม่ได้ เพราะมีไฟล์ระบบหรือข้อมูลส่วนตัว กรุณาเลือกโฟลเดอร์ย่อยของงาน');
+  const unsafe = reject('This folder holds system files or private data. Choose a folder made for the work');
   if (dirname(path) === path) throw unsafe;
   for (const kept of [rules.home, rules.dataDir, rules.workspacesDir]) {
     const real = resolve(kept);
@@ -56,7 +56,7 @@ export function checkWorkspace(input: string, rules: WorkspaceRules): string {
   if (dataDir && isInside(path, dataDir)) throw unsafe;
 
   const backups = rules.backupFolder?.();
-  if (backups && overlaps(path, backups)) throw reject('ใช้โฟลเดอร์นี้ไม่ได้ เพราะ AI จะอ่านไฟล์สำรองของทุกแชตได้');
+  if (backups && overlaps(path, backups)) throw reject("This folder can't be used, because the agent could read the backups of every chat");
 
   const home = resolve(rules.home);
   const fromHome = home && isInside(path, home) ? relative(home, path) : '';
@@ -72,8 +72,8 @@ export function checkWorkspace(input: string, rules: WorkspaceRules): string {
 
 /** Checks a saved workspace again, because the folder may have been removed or replaced. */
 export function recheckWorkspace(saved: string, rules: WorkspaceRules) {
-  if (!resolve(saved)) throw new AppError(409, 'workspace_missing', 'ไม่พบโฟลเดอร์งานของแชตนี้แล้ว');
+  if (!resolve(saved)) throw new AppError(409, 'workspace_missing', 'The folder of this chat was not found');
   if (checkWorkspace(saved, rules) !== saved) {
-    throw new AppError(400, 'invalid_workspace', 'โฟลเดอร์งานถูกเปลี่ยนไปชี้ที่อื่น จึงไม่เริ่มงาน');
+    throw new AppError(400, 'invalid_workspace', "The chat's folder now points somewhere else, so the task did not start");
   }
 }

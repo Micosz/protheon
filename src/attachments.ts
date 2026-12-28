@@ -18,7 +18,7 @@ function cleanName(header: unknown): string {
   try {
     name = decodeURIComponent(String(header ?? '')).normalize('NFC');
   } catch {
-    throw new AppError(400, 'invalid_input', 'ชื่อไฟล์ไม่ถูกต้อง');
+    throw new AppError(400, 'invalid_input', "That file name can't be used");
   }
   // The quote is replaced for the same reason as in workspace paths.
   name = name.replace(/[/\\:"\p{Cc}\p{Cf}\p{Cs}]/gu, '_').replace(/^\.+/, '_').trim() || 'file';
@@ -34,7 +34,7 @@ export function createAttachments(db: Db, dataDir: string) {
 
   async function add(chatId: string, req: IncomingMessage): Promise<Attachment> {
     const name = cleanName(req.headers['x-file-name']);
-    const tooLarge = new AppError(413, 'too_large', 'ไฟล์ใหญ่เกิน 25 MB');
+    const tooLarge = new AppError(413, 'too_large', 'This file is larger than 25 MB');
     if (Number(req.headers['content-length']) > MAX_SIZE) throw tooLarge;
     const id = randomUUID();
     const folder = folderOf(chatId, id);
@@ -59,17 +59,17 @@ export function createAttachments(db: Db, dataDir: string) {
 
   function remove(id: string) {
     const row = db.get<{ chat_id: string }>('SELECT chat_id FROM attachments WHERE id = ? AND run_id IS NULL', id);
-    if (!row) throw new AppError(404, 'not_found', 'ไม่พบไฟล์แนบที่ยังไม่ได้ส่งนี้');
+    if (!row) throw new AppError(404, 'not_found', 'This attachment was not found');
     db.run('DELETE FROM attachments WHERE id = ?', id);
     rmSync(folderOf(row.chat_id, id), { recursive: true, force: true });
   }
 
   /** Call inside the transaction that saves the message. */
   function claim(chatId: string, ids: unknown, runId: string) {
-    if (!Array.isArray(ids) || ids.length > MAX_PER_MESSAGE) throw new AppError(400, 'invalid_input', `แนบได้ไม่เกิน ${MAX_PER_MESSAGE} ไฟล์ต่อข้อความ`);
+    if (!Array.isArray(ids) || ids.length > MAX_PER_MESSAGE) throw new AppError(400, 'invalid_input', `A message can have up to ${MAX_PER_MESSAGE} files`);
     for (const id of ids) {
       const { changes } = db.run('UPDATE attachments SET run_id = ? WHERE id = ? AND chat_id = ? AND run_id IS NULL', runId, String(id), chatId);
-      if (changes !== 1) throw new AppError(400, 'invalid_input', 'ไม่พบไฟล์แนบ กรุณาแนบใหม่');
+      if (changes !== 1) throw new AppError(400, 'invalid_input', 'An attachment is missing. Attach it again');
     }
   }
 

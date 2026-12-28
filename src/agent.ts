@@ -16,7 +16,7 @@ export type Agent = {
   check(): Promise<AgentStatus>;
   /** Null when it cannot be read. */
   quota(): Promise<Quota | null>;
-  command(run: RunAccess & { sessionId: string | null; model: string | null }): { file: string; args: string[]; env?: Record<string, string>; cleanUp?: () => void };
+  command(run: RunAccess & { sessionId: string | null; model: string | null; effort: string | null }): { file: string; args: string[]; env?: Record<string, string>; cleanUp?: () => void };
   parse(line: unknown): AgentOutput[];
 };
 export type Agents = Partial<Record<AgentName, Agent>>;

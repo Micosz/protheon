@@ -19,8 +19,8 @@ const invalid = (message: string) => new AppError(400, 'invalid_backup', message
 
 /** What a backup carries, in an order that satisfies foreign keys. */
 const tables = {
-  chats: 'id, title, workspace, network, created_at, updated_at',
-  runs: 'id, chat_id, agent, model, kind, status, error_code, error_message, prompt_seq, created_at, started_at, ended_at',
+  chats: 'id, title, workspace, network, starred, created_at, updated_at',
+  runs: 'id, chat_id, agent, model, effort, kind, status, error_code, error_message, prompt_seq, created_at, started_at, ended_at',
   messages: 'chat_id, seq, run_id, author, kind, text, partial, created_at',
   attachments: 'id, chat_id, run_id, name, size, created_at',
 };
@@ -51,18 +51,18 @@ export function createBackups(options: { db: Db; dataDir: string; deviceName?: s
   function setFolder(input: unknown, workspaces: string[]) {
     if (input === '' || input === null) return save('backupFolder', null);
     const bad = (message: string) => new AppError(400, 'invalid_input', message);
-    if (typeof input !== 'string' || !isAbsolute(input)) throw bad('กรุณาใส่ path เต็มของโฟลเดอร์สำรอง');
+    if (typeof input !== 'string' || !isAbsolute(input)) throw bad('Enter the full path of the backup folder');
     let path: string;
     try {
       path = realpathSync.native(input);
       if (!statSync(path).isDirectory()) throw new Error('not a folder');
       accessSync(path, constants.W_OK);
     } catch {
-      throw bad('ไม่พบโฟลเดอร์สำรอง หรือเขียนลงไปไม่ได้');
+      throw bad("The backup folder was not found, or Samut can't write to it");
     }
-    if (overlaps(path, realpathSync.native(dataDir))) throw bad('โฟลเดอร์สำรองต้องอยู่แยกจากข้อมูลของ Samut');
+    if (overlaps(path, realpathSync.native(dataDir))) throw bad("The backup folder must be separate from Samut's own data");
     // An agent there could read every chat, or change a backup.
-    if (workspaces.some((workspace) => overlaps(path, workspace))) throw bad('โฟลเดอร์สำรองต้องอยู่แยกจากโฟลเดอร์งานของแชต');
+    if (workspaces.some((workspace) => overlaps(path, workspace))) throw bad("The backup folder must be separate from every chat's folder");
     save('backupFolder', path);
   }
 
@@ -73,7 +73,7 @@ export function createBackups(options: { db: Db; dataDir: string; deviceName?: s
 
   async function write(): Promise<string> {
     const target = folder();
-    if (!target) throw new AppError(400, 'invalid_input', 'ยังไม่ได้เลือกโฟลเดอร์สำรอง');
+    if (!target) throw new AppError(400, 'invalid_input', 'Choose a backup folder first');
     const id = randomUUID();
     const local = join(dataDir, `backup-${id}.tmp`);
     const partial = join(target, `.samut-${id}.partial`);
@@ -89,7 +89,7 @@ export function createBackups(options: { db: Db; dataDir: string; deviceName?: s
           DELETE FROM run_events; DELETE FROM agent_state; DELETE FROM settings;
           DELETE FROM attachments WHERE run_id IS NULL;
           UPDATE runs SET before_snapshot = NULL, after_snapshot = NULL, pid = NULL, pid_started = NULL;
-          UPDATE runs SET status = 'failed', error_code = 'interrupted', error_message = 'สำรองไว้ระหว่างงานนี้กำลังทำ' WHERE status IN ('queued', 'running');
+          UPDATE runs SET status = 'failed', error_code = 'interrupted', error_message = 'This backup was made while the task was running' WHERE status IN ('queued', 'running');
           CREATE TABLE backup_info (id TEXT, parent_id TEXT, device_id TEXT, device_name TEXT, created_at INTEGER) STRICT;`);
         copy.prepare('INSERT INTO backup_info VALUES (?, ?, ?, ?, ?)').run(id, setting('lastBackup'), device.id, device.name, Date.now());
         copy.exec('PRAGMA journal_mode = DELETE; VACUUM'); // Deleted rows would otherwise stay readable in the file.
@@ -127,12 +127,12 @@ export function createBackups(options: { db: Db; dataDir: string; deviceName?: s
 
   function check(sql: DatabaseSync) {
     const { integrity_check: result } = sql.prepare('PRAGMA integrity_check').get() as { integrity_check: string };
-    if (result !== 'ok' || sql.prepare('PRAGMA foreign_key_check').get()) throw invalid('ไฟล์สำรองเสียหาย');
+    if (result !== 'ok' || sql.prepare('PRAGMA foreign_key_check').get()) throw invalid('This backup file is damaged');
   }
 
   function backUp(): Promise<string> {
     return running ??= write().then((id) => { problem = null; return id; }, (error) => {
-      problem = error instanceof AppError ? error.message : 'สำรองข้อมูลไม่สำเร็จ ดูรายละเอียดใน Terminal';
+      problem = error instanceof AppError ? error.message : 'The backup failed. See Terminal for details';
       if (!(error instanceof AppError)) console.error(error);
       throw error instanceof AppError ? error : new AppError(500, 'backup_failed', problem);
     }).finally(() => { running = undefined; });
@@ -141,7 +141,7 @@ export function createBackups(options: { db: Db; dataDir: string; deviceName?: s
   /** Copies a backup next to the database and proves that it is whole. The caller deletes it. */
   async function fetch(id: string): Promise<{ file: string; info: BackupInfo }> {
     const source = folder() && (await files(folder()!)).find((file) => file.id === id);
-    if (!source) throw new AppError(404, 'not_found', 'ไม่พบไฟล์สำรองนี้');
+    if (!source) throw new AppError(404, 'not_found', 'This backup was not found');
     const file = join(dataDir, `restore-${randomUUID()}.tmp`);
     try {
       await copyFile(join(folder()!, source.name), file);
@@ -151,7 +151,7 @@ export function createBackups(options: { db: Db; dataDir: string; deviceName?: s
         check(sql);
         const info = sql.prepare(
           'SELECT id, parent_id AS parentId, device_id AS deviceId, device_name AS deviceName, created_at AS createdAt FROM backup_info').get() as BackupInfo;
-        if (info?.id !== id) throw invalid('ไฟล์สำรองเสียหาย');
+        if (info?.id !== id) throw invalid('This backup file is damaged');
         migrate(sql);
         return { file, info };
       } finally {
@@ -160,15 +160,15 @@ export function createBackups(options: { db: Db; dataDir: string; deviceName?: s
     } catch (error) {
       rmSync(file, { force: true });
       if (error instanceof AppError) throw error;
-      if (String(error).includes('เวอร์ชันใหม่กว่า')) throw invalid('ไฟล์สำรองนี้มาจาก Samut เวอร์ชันใหม่กว่า กรุณาอัปเดต Samut ก่อน');
+      if (String(error).includes('newer version')) throw invalid('This backup is from a newer version of Samut. Update Samut first');
       console.error(error);
-      throw invalid('ไฟล์สำรองเสียหาย');
+      throw invalid('This backup file is damaged');
     }
   }
 
   /** `isIdle` is asked right before the change, because fetching takes time. */
   async function restore(id: string, isIdle: () => boolean) {
-    const busy = new AppError(409, 'run_active', 'มีงานกำลังทำอยู่ รอให้เสร็จหรือหยุดก่อนกู้คืน');
+    const busy = new AppError(409, 'run_active', 'A task is running. Wait for it or stop it before you restore');
     if (!isIdle()) throw busy;
     const { file } = await fetch(id);
     try {
@@ -225,7 +225,7 @@ export function createBackups(options: { db: Db; dataDir: string; deviceName?: s
       try {
         backups = await list();
       } catch {
-        folderProblem = 'เปิดโฟลเดอร์สำรองไม่ได้';
+        folderProblem = "Samut can't open the backup folder";
       }
       return {
         backupFolder: folder(), dailyBackup: setting('dailyBackup') !== '0', deviceName: device.name,

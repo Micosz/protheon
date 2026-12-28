@@ -38,12 +38,13 @@ test('Claude runs on the plan, inside the sandbox, and continues its session', a
   const app = await startClaude(t);
   const chat = await app.createChat();
   await app.request('PATCH', `chats/${chat.id}`, { network: true });
-  await app.send(chat.id, '/usage', { model: 'haiku' });
+  await app.send(chat.id, '/usage', { model: 'haiku', effort: 'max' });
   const { runs, messages, events } = await app.finished(chat.id);
   assert.equal(runs[0].status, 'succeeded');
   assert.equal(messages.at(-1).text, 'ได้รับ: \n/usage'); // Not run as one of Claude's own commands.
   const command = events.filter((e: any) => e.type === 'command').at(-1).payload;
   assert.deepEqual(command, { id: 't1', command: 'cat missing', exitCode: 3, output: 'no such file' });
+  assert.deepEqual(events.find((e: any) => e.type === 'tool').payload, { id: 't2', name: 'Read', target: 'notes.txt' });
   assert.deepEqual(events.find((e: any) => e.type === 'usage').payload, { inputTokens: 42, cachedInputTokens: 30, outputTokens: 4 });
 
   await app.request('PATCH', `chats/${chat.id}`, { network: false });
@@ -51,6 +52,7 @@ test('Claude runs on the plan, inside the sandbox, and continues its session', a
   await app.finished(chat.id);
   const [first, second] = app.calls();
   assert.ok(first.args.includes('--model=haiku') && second.args.includes('--resume=session-1') && !second.args.join(' ').includes('--model'));
+  assert.ok(first.args.includes('--effort=max') && !second.args.join(' ').includes('--effort'));
   for (const { args, env, tmpExists } of [first, second]) {
     assert.ok(!env.ANTHROPIC_API_KEY && tmpExists && env.TMPDIR === env.CLAUDE_CODE_TMPDIR && env.TMPDIR.length < 30);
     assert.ok(!existsSync(env.TMPDIR), 'the temporary folder must be removed');
@@ -97,6 +99,7 @@ test('a lost session is rebuilt, and quota comes from the last answer', async (t
   await app.send(chat.id, 'one');
   await app.finished(chat.id);
   assert.deepEqual((await app.request('GET', 'quota')).body.claude, { exhausted: false, windows: [{ minutes: 300, usedPercent: 35, resetsAt: 1900000000000 }] });
+  assert.equal((await createClaude(join(app.root, 'data')).quota())?.windows[0]?.usedPercent, 35); // Still known after a restart.
   app.mode('no-session');
   await app.send(chat.id, 'two');
   const rebuilt = await app.finished(chat.id);
@@ -110,7 +113,24 @@ test('a lost session is rebuilt, and quota comes from the last answer', async (t
   await app.send(chat.id, 'four');
   const out = await app.finished(chat.id);
   assert.equal(out.runs.at(-1).status, 'quota_exhausted');
+  assert.equal((await createClaude(join(app.root, 'data')).quota())?.exhausted, false); // An old refusal must not fail a new run.
   assert.equal(out.messages.at(-1).text, 'four'); // The CLI's error text is not an answer.
+});
+
+test('an answer is shown while it is written, and kept when it is cut off', async (t) => {
+  const app = await startClaude(t);
+  const chat = await app.createChat();
+  const stream = await fetch(`${app.origin}/api/events`, { headers: { cookie: app.cookie } });
+  app.mode('hangs');
+  const { body: { runId } } = await app.send(chat.id, 'hello');
+  await app.until(chat.id, (data) => data.live === 'ได้รับ');
+  await app.request('POST', `runs/${runId}/stop`);
+  const { live, messages, events } = await app.finished(chat.id);
+  assert.deepEqual([live, messages.at(-1).text, messages.at(-1).partial], ['', 'ได้รับ', true]);
+  assert.ok(!events.some((e: any) => e.type === 'delta')); // Only the whole text is saved.
+  let sent = '';
+  for await (const chunk of stream.body!.pipeThrough(new TextDecoderStream())) if ((sent += chunk).includes('"stopped"')) break;
+  assert.match(sent, /\n\ndata: [^\n]*"type":"delta","payload":\{"at":3,"text":"รับ"\}/); // No ID, or a reconnecting page would skip events.
 });
 
 test('stopping by force also ends commands in a group of their own', async (t) => {

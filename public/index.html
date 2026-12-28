@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="th">
+<html lang="en" data-theme="light">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -10,91 +10,142 @@
 </head>
 <body>
   <main id="signed-out" hidden>
-    <h1>เปิด Samut จาก Terminal</h1>
-    <p>หน้านี้ยังไม่ได้เชื่อมกับ Samut หรือการเชื่อมต่อหมดอายุแล้ว</p>
-    <p>ไปที่ Terminal ที่รัน Samut แล้วกด <kbd>Enter</kbd> ถ้ายังไม่ได้เปิด ให้รัน <code>npm start</code></p>
+    <h1>Open Samut from Terminal</h1>
+    <p>This page is not connected to Samut, or its connection has expired.</p>
+    <p>Go to the Terminal window that runs Samut and press <kbd>Enter</kbd>. If it is not running, use <code>npm start</code>.</p>
   </main>
 
   <div id="app" hidden>
-    <nav aria-label="แชต">
-      <header><strong>Samut</strong><button id="open-settings" type="button">ตั้งค่า</button><button id="new-chat" type="button">แชตใหม่</button></header>
-      <ul id="chats"></ul>
-      <ul id="quota" aria-label="โควตา"></ul>
-      <section id="setup" aria-label="AI ที่ยังใช้ไม่ได้" hidden>
+    <nav id="nav" aria-label="Chats">
+      <header>
+        <strong class="brand">Samut</strong>
+        <button id="toggle-nav" class="icon" type="button" aria-label="Hide or show the sidebar" title="Sidebar ⌘\"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3.5 4.5h13v11h-13zM8 4.5v11"/></svg></button>
+      </header>
+      <button id="new-chat" type="button"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 4v12M4 10h12"/></svg>New chat</button>
+      <div class="search">
+        <button id="open-search" type="button"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M8.7 13.9a5.2 5.2 0 1 0 0-10.4 5.2 5.2 0 0 0 0 10.4zM12.6 12.6l4 4"/></svg>Search<kbd>⌘K</kbd></button>
+        <input id="search" type="search" aria-label="Search every chat" placeholder="Search every chat" autocomplete="off" spellcheck="false" hidden>
+      </div>
+      <div id="chats"></div>
+      <section id="setup" aria-label="Agents that are not ready" hidden>
         <div id="agent-problems"></div>
-        <button id="check-again" type="button">ตรวจอีกครั้ง</button>
+        <button id="check-again" type="button">Check again</button>
       </section>
+      <div id="quota" aria-label="Usage"></div>
+      <button id="open-settings" type="button"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 6h7M14 6h3M3 14h3M10 14h7M12 4v4M8 12v4"/></svg>Settings</button>
     </nav>
-    <main>
+
+    <main id="desk">
+      <header id="bar">
+        <button id="show-nav" class="icon" type="button" aria-label="Show the sidebar"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3.5 4.5h13v11h-13zM8 4.5v11"/></svg></button>
+        <div id="heading" hidden><h1 id="title"></h1><p id="workspace"></p></div>
+        <div id="chat-actions" hidden>
+          <button id="star" class="icon" type="button" aria-pressed="false" aria-label="Star this chat" title="Star"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 3.2l2.1 4.4 4.8.6-3.5 3.3.9 4.8-4.3-2.4-4.3 2.4.9-4.8L3.100 8.200l4.8-.6z"/></svg></button>
+          <button id="toggle-files" type="button" aria-expanded="false" title="Files ⌘J"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M2.500 5h5l1.500 2h8.500v8.500h-15z"/></svg>Files</button>
+          <details id="menu" class="menu">
+            <summary class="icon" aria-label="More for this chat"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4.500 10h.01M10 10h.01M15.500 10h.01" stroke-width="2.600"/></svg></summary>
+            <div>
+              <button id="rename" type="button">Rename</button>
+              <button id="reveal" type="button" hidden>Show folder in Finder</button>
+              <button id="delete" type="button">Delete chat</button>
+            </div>
+          </details>
+        </div>
+      </header>
+
       <section id="lease" role="status" hidden>
         <p id="lease-text"></p>
         <div class="retry" id="lease-actions"></div>
       </section>
-      <p id="empty">ยังไม่ได้เปิดแชต กด “แชตใหม่” เพื่อเริ่ม</p>
-      <section id="chat" hidden aria-labelledby="title">
-        <header>
-          <div><h1 id="title"></h1><p id="workspace"></p></div>
-          <label id="network-label"><input id="network" type="checkbox"> ให้คำสั่งต่อเน็ตได้</label>
-          <button id="rename" type="button">เปลี่ยนชื่อ</button>
-          <button id="delete" type="button">ลบแชต</button>
-        </header>
-        <div id="log" tabindex="0" aria-label="บทสนทนา"></div>
-        <div id="missing" hidden>
-          <p>ไม่พบโฟลเดอร์งานของแชตนี้ในเครื่องนี้ เลือกโฟลเดอร์ก่อนคุยต่อ</p>
-          <button id="choose-folder" type="button">เลือกโฟลเดอร์</button>
-        </div>
-        <form id="composer">
-          <label for="text">ข้อความ</label>
-          <textarea id="text" rows="3" maxlength="200000" required></textarea>
-          <ul id="attached" aria-label="ไฟล์แนบ"></ul>
-          <p id="pdf-hint" class="notice" hidden>AI อาจอ่าน PDF ไม่ได้ถ้าเครื่องไม่มี poppler ติดตั้งด้วย <code>brew install poppler</code> หรือแนบเป็น DOCX หรือรูปแทน</p>
-          <div>
-            <button id="attach" type="button">แนบไฟล์</button>
-            <input id="files" type="file" multiple hidden>
-            <label for="agent">ส่งให้</label>
-            <select id="agent"></select>
-            <label for="model">รุ่น</label>
-            <input id="model" maxlength="64" pattern="[A-Za-z0-9._\[\]\-]*" placeholder="ค่าเริ่มต้น" autocomplete="off" spellcheck="false">
-            <span id="hint">⌘ Enter เพื่อส่ง</span>
-            <button id="review" type="button" aria-describedby="review-problem"></button>
-            <button id="stop" type="button" hidden>หยุด</button>
-            <button id="send" type="submit">ส่ง</button>
-          </div>
-          <p id="review-problem" class="notice"></p>
-        </form>
+
+      <section id="home" aria-labelledby="greeting">
+        <p class="still" aria-hidden="true">Samut</p>
+        <canvas id="water" aria-hidden="true"></canvas>
+        <ul id="sheets"></ul>
+        <div class="welcome"><p id="count"></p><h1 id="greeting">What shall we write today?</h1></div>
       </section>
+      <div id="log" tabindex="0" aria-label="Conversation" hidden></div>
+      <nav id="rail" aria-label="Questions in this chat" hidden></nav>
+
+      <div id="missing" hidden>
+        <p>This chat's folder is not on this computer. Choose a folder before you go on.</p>
+        <button id="choose-folder" type="button">Choose folder</button>
+      </div>
+
+      <form id="composer">
+        <ul id="attached" aria-label="Attached files"></ul>
+        <label class="unseen" for="text">Message</label>
+        <textarea id="text" rows="1" maxlength="200000" placeholder="Ask Claude or Codex" aria-describedby="hint"></textarea>
+        <p id="pdf-hint" class="notice" hidden>The agent may not be able to read a PDF without poppler. Install it with <code>brew install poppler</code>, or attach a DOCX or a picture.</p>
+        <div class="tools">
+          <button id="attach" class="icon" type="button" aria-label="Attach files" title="Attach files"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 4v12M4 10h12"/></svg></button>
+          <input id="files" type="file" multiple hidden>
+          <button id="folder" class="chip" type="button"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M2.500 5h5l1.500 2h8.500v8.500h-15z"/></svg><span id="folder-name"></span></button>
+          <label class="chip" title="Let commands that the agent runs use the internet"><input id="network" class="unseen" type="checkbox"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 17a7 7 0 1 0 0-14 7 7 0 0 0 0 14zM3 10h14M10 3c4.500 4.500 4.500 9.500 0 14M10 3c-4.500 4.500-4.500 9.500 0 14"/></svg>Internet</label>
+          <span class="space"></span>
+          <fieldset id="agents"><legend class="unseen">Send to</legend></fieldset>
+          <label class="unseen" for="model">Model</label>
+          <select id="model"></select>
+          <input id="model-name" aria-label="Model name" maxlength="64" pattern="[A-Za-z0-9._\[\]\-]*" placeholder="Model name" autocomplete="off" spellcheck="false" hidden>
+          <label class="unseen" for="effort">Effort</label>
+          <select id="effort"></select>
+          <button id="stop" class="round" type="button" aria-label="Stop" title="Stop" hidden><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M6 6h8v8H6z" fill="currentColor"/></svg></button>
+          <button id="send" class="round" type="submit" aria-label="Send" title="Send"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 16V4.500M5 9.500l5-5 5 5"/></svg></button>
+        </div>
+      </form>
+      <p id="hint">Enter sends, Shift Enter adds a line. Agents can make mistakes, so check their work.</p>
     </main>
+
+    <aside id="panel" aria-label="Files" hidden>
+      <header>
+        <button id="panel-back" class="icon" type="button" aria-label="Back to the folder"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M12 4.500L6.500 10l5.500 5.500"/></svg></button>
+        <h2 id="panel-title"></h2>
+        <button id="panel-code" type="button" aria-pressed="false" hidden>Code</button>
+        <button id="panel-reveal" type="button" hidden>Finder</button>
+        <button id="panel-close" class="icon" type="button" aria-label="Close files"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M5 5l10 10M15 5L5 15"/></svg></button>
+      </header>
+      <div id="panel-body" tabindex="0"></div>
+    </aside>
   </div>
   <p id="problem" role="alert" hidden></p>
-  <p id="live" role="status"></p>
+  <p id="live" class="unseen" role="status"></p>
 
   <dialog id="chat-dialog" aria-labelledby="dialog-title">
     <form>
       <h2 id="dialog-title"></h2>
-      <label for="chat-title">ชื่อแชต</label>
-      <input id="chat-title" maxlength="200" required autocomplete="off">
+      <div id="title-field">
+        <label for="chat-title">Chat name</label>
+        <input id="chat-title" maxlength="200" autocomplete="off">
+      </div>
       <div id="workspace-field">
-        <label for="chat-workspace">โฟลเดอร์งาน</label>
-        <input id="chat-workspace" autocomplete="off" spellcheck="false" aria-describedby="workspace-help">
-        <p id="workspace-help">วาง path เต็มของโฟลเดอร์ หรือเว้นว่างเพื่อให้ Samut สร้างโฟลเดอร์ใหม่ใน ~/Samut ใน Finder คลิกขวาที่โฟลเดอร์ กด Option ค้าง แล้วเลือกคัดลอกเป็นชื่อพาธ</p>
+        <label for="chat-workspace">Folder</label>
+        <div class="pick"><input id="chat-workspace" autocomplete="off" spellcheck="false" aria-describedby="workspace-help"><button type="button" data-pick="chat-workspace" hidden>Choose…</button></div>
+        <p id="workspace-help" class="notice">Paste the full path of a folder, or leave this empty and Samut makes a new one in ~/Samut. To copy a path in Finder, right-click the folder, hold Option and choose Copy as Pathname.</p>
       </div>
       <p id="dialog-problem" role="alert"></p>
-      <div class="actions"><button id="dialog-cancel" type="button">ยกเลิก</button><button id="dialog-save" type="submit"></button></div>
+      <div class="actions"><button id="dialog-cancel" type="button">Cancel</button><button type="submit">Save</button></div>
     </form>
   </dialog>
 
   <dialog id="settings" aria-labelledby="settings-title">
     <form>
-      <h2 id="settings-title">ตั้งค่าการสำรองแชต</h2>
-      <label for="backup-folder">โฟลเดอร์สำรอง</label>
-      <input id="backup-folder" autocomplete="off" spellcheck="false" aria-describedby="backup-help">
-      <p id="backup-help" class="notice">วาง path เต็ม เช่นโฟลเดอร์ใน Google Drive เว้นว่างคือไม่สำรอง</p>
-      <label class="check"><input id="daily" type="checkbox"> สำรองทุกวันเมื่อมีอะไรเปลี่ยน</label>
-      <p class="notice">ไฟล์สำรองไม่ได้เข้ารหัส คนที่เปิดโฟลเดอร์นี้ได้จะอ่านแชตได้ทั้งหมด และไม่มีไฟล์งาน ไฟล์แนบ จุดย้อนกลับ หรือการล็อกอินของ AI</p>
-      <p class="notice">เครื่องอื่นที่ใช้โฟลเดอร์สำรองเดียวกันจะเห็นว่าเครื่องนี้กำลังใช้งานอยู่ ใช้ได้ทีละเครื่อง</p>
+      <h2 id="settings-title">Settings</h2>
+      <fieldset id="theme">
+        <legend>Appearance</legend>
+        <label><input type="radio" name="theme" value="light"> Day</label>
+        <label><input type="radio" name="theme" value="dark"> Night</label>
+        <label><input type="radio" name="theme" value="auto"> Same as this computer</label>
+      </fieldset>
+      <h3>Backups</h3>
+      <label for="backup-folder">Backup folder</label>
+      <div class="pick"><input id="backup-folder" autocomplete="off" spellcheck="false" aria-describedby="backup-help"><button type="button" data-pick="backup-folder" hidden>Choose…</button></div>
+      <p id="backup-help" class="notice">Paste a full path, such as a folder in Google Drive. Leave it empty to make no backups.</p>
+      <label class="check"><input id="daily" type="checkbox"> Back up every day when something changed</label>
+      <p class="notice">Backups are not encrypted, so anyone who can open this folder can read every chat. They leave out your files, attachments, restore points and agent sign-ins.</p>
+      <p class="notice">Other computers with the same backup folder see that this one is in use. Only one can be used at a time.</p>
       <p id="settings-problem" role="alert"></p>
-      <div class="actions"><button id="settings-close" type="button">ปิด</button><button id="backup-now" type="button">สำรองตอนนี้</button><button type="submit">บันทึก</button></div>
-      <h3 id="backups-title">ไฟล์สำรอง</h3>
+      <div class="actions"><button id="settings-close" type="button">Close</button><button id="backup-now" type="button">Back up now</button><button type="submit">Save</button></div>
+      <h3 id="backups-title">Saved backups</h3>
       <ul id="backups" aria-labelledby="backups-title"></ul>
     </form>
   </dialog>

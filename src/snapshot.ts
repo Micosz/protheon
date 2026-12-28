@@ -9,9 +9,9 @@ import type { Readable } from 'node:stream';
 export type Changes = { added: string[]; changed: string[]; deleted: string[]; skipped: string[] };
 export type SnapshotResult = { id: string; skipped: string[] };
 
-const SKIP = new Set(['.git', 'node_modules', '.venv', '__pycache__']);
+export const SKIP = new Set(['.git', 'node_modules', '.venv', '__pycache__']);
 const DAY = 24 * 60 * 60 * 1000;
-const NOFOLLOW_ANY = 0x20000000; // macOS: refuse a symlink anywhere in the path, not only at the end.
+export const NOFOLLOW_ANY = 0x20000000; // macOS: refuse a symlink anywhere in the path, not only at the end.
 const ref = (id: string) => `refs/snapshots/${id}`;
 
 export type Snapshots = ReturnType<typeof createSnapshots>;
@@ -49,7 +49,7 @@ function reader(stream: Readable) {
 
 // Samut has no sandbox of its own, so a symlink must never lead it outside.
 const inPlace = (folder: string) => {
-  if (realpathSync.native(folder) !== folder) throw new Error(`${folder} ถูกเปลี่ยนไปชี้ที่อื่น`);
+  if (realpathSync.native(folder) !== folder) throw new Error(`${folder} now points somewhere else`);
 };
 
 /**
@@ -251,7 +251,7 @@ export function createSnapshots(folder: string, maxFileSize = 50 * 1024 * 1024) 
         await git(repo, ['update-ref', '--stdin'], old.map(([name]) => `delete ${name}\n`).join(''));
         await git(repo, ['gc', '--quiet', '--prune=now']);
       } catch (error) {
-        console.error('ลบจุดย้อนกลับเก่าไม่สำเร็จ', error);
+        console.error('Could not delete old restore points', error);
       }
     }
   }

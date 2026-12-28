@@ -29,6 +29,9 @@ type Job = {
   workspace: string;
   kind: 'chat' | 'review';
   model: string | null;
+  effort: string | null;
+  /** Text that is being written now. It is not saved until its part is whole. */
+  live: string;
   rebuilt: boolean;
   started: boolean;
   launched: boolean;
@@ -52,6 +55,7 @@ export function createRunner(options: {
   stopDelayMs: number;
   timeoutMs: number;
   onEvent(event: RunEvent): void;
+  onEnd?(run: { chatId: string; status: string }): void;
 }) {
   const { db, agents, rules, snapshots } = options;
   const runsDir = join(options.dataDir, 'runs');
@@ -101,24 +105,25 @@ export function createRunner(options: {
     });
     rmSync(join(runsDir, runId), { recursive: true, force: true });
     events.forEach(options.onEvent);
+    options.onEnd?.({ chatId, status: result.status });
   }
 
-  async function send(chatId: string, agentName: AgentName, model: string | null, task: Task): Promise<string> {
+  async function send(chatId: string, agentName: AgentName, { model, effort }: { model: string | null; effort: string | null }, task: Task): Promise<string> {
     const agent = agents[agentName];
-    if (!agent) throw new AppError(503, 'agent_missing', 'ยังใช้ AI ตัวนี้ไม่ได้');
+    if (!agent) throw new AppError(503, 'agent_missing', 'This agent is not ready yet');
     const { problem } = await agent.check();
     if (problem) throw new AppError(503, problem.code, problem.message);
-    if (closing) throw new AppError(503, 'starting', 'Samut กำลังปิด');
+    if (closing) throw new AppError(503, 'starting', 'Samut is closing');
     // Read after the check: the chat may have been changed or deleted meanwhile.
     const row = readChat(chatId);
-    if (!row) throw new AppError(404, 'not_found', 'ไม่พบแชตนี้');
+    if (!row) throw new AppError(404, 'not_found', 'This chat was not found');
     recheckWorkspace(row.workspace, rules);
     if (db.get("SELECT 1 FROM runs WHERE chat_id = ? AND status IN ('queued', 'running')", chatId)) {
-      throw new AppError(409, 'run_active', 'แชตนี้กำลังทำงานอยู่');
+      throw new AppError(409, 'run_active', 'This chat is already working');
     }
 
     if (task.type === 'review' && !db.get("SELECT 1 FROM messages WHERE chat_id = ? AND author != 'user' AND kind = 'chat'", chatId)) {
-      throw new AppError(400, 'invalid_input', 'ยังไม่มีคำตอบให้ตรวจ');
+      throw new AppError(400, 'invalid_input', 'There is no answer to review yet');
     }
 
     let promptSeq: number | null = null;
@@ -126,7 +131,7 @@ export function createRunner(options: {
       const last = db.get<{ id: string; kind: string; status: string; prompt_seq: number }>(
         'SELECT id, kind, status, prompt_seq FROM runs WHERE chat_id = ? ORDER BY rowid DESC', chatId);
       if (last?.id !== task.runId || last.kind !== 'chat' || last.status === 'succeeded') {
-        throw new AppError(400, 'invalid_input', 'ลองใหม่ได้เฉพาะงานล่าสุดที่ยังไม่สำเร็จ');
+        throw new AppError(400, 'invalid_input', 'Only the latest unfinished task can be tried again');
       }
       promptSeq = last.prompt_seq;
     }
@@ -135,8 +140,8 @@ export function createRunner(options: {
     const kind = task.type === 'review' ? 'review' : 'chat';
     db.transaction(() => {
       const now = Date.now();
-      db.run(`INSERT INTO runs (id, chat_id, agent, model, kind, status, prompt_seq, created_at) VALUES (?, ?, ?, ?, ?, 'queued', ?, ?)`,
-        runId, chatId, agentName, model, kind, promptSeq, now);
+      db.run(`INSERT INTO runs (id, chat_id, agent, model, effort, kind, status, prompt_seq, created_at) VALUES (?, ?, ?, ?, ?, ?, 'queued', ?, ?)`,
+        runId, chatId, agentName, model, effort, kind, promptSeq, now);
       if (task.type === 'message') {
         db.run('UPDATE runs SET prompt_seq = ? WHERE id = ?', addMessage(chatId, runId, 'user', task.text, false), runId);
         options.attachments.claim(chatId, task.attachmentIds, runId);
@@ -144,7 +149,7 @@ export function createRunner(options: {
       db.run('UPDATE chats SET updated_at = ? WHERE id = ?', now, chatId);
     });
     jobs.set(runId, {
-      runId, chatId, agentName, agent, kind, model, workspace: row.workspace, rebuilt: false, started: false, launched: false, done: Promise.withResolvers(),
+      runId, chatId, agentName, agent, kind, model, effort, live: '', workspace: row.workspace, rebuilt: false, started: false, launched: false, done: Promise.withResolvers(),
     });
     schedule();
     return runId;
@@ -177,7 +182,7 @@ export function createRunner(options: {
       options.onEvent(saveEvent(run.chatId, run.runId, 'files', { added: added.length, changed: changed.length, deleted: deleted.length }));
     } catch (error) {
       console.error(error);
-      options.onEvent(saveEvent(run.chatId, run.runId, 'notice', { code: 'changes_unknown', message: 'ตรวจไม่ได้ว่างานนี้แก้ไฟล์ใดบ้าง' }));
+      options.onEvent(saveEvent(run.chatId, run.runId, 'notice', { code: 'changes_unknown', message: "Samut couldn't tell which files this task changed" }));
     }
   }
 
@@ -194,8 +199,8 @@ export function createRunner(options: {
       if (quota?.exhausted) {
         // Every full window has to pass before the agent works again.
         const back = Math.max(0, ...quota.windows.filter((window) => window.usedPercent >= 100).map((window) => window.resetsAt ?? 0));
-        const when = back ? ` ใช้ได้อีกครั้ง ${new Date(back).toLocaleString('th-TH', { dateStyle: 'medium', timeStyle: 'short' })}` : '';
-        result = { status: 'quota_exhausted', message: `โควตาของ AI ตัวนี้หมดแล้ว${when}` };
+        const when = back ? `. It is back on ${new Date(back).toLocaleString('en-GB', { dateStyle: 'medium', timeStyle: 'short' })}` : '';
+        result = { status: 'quota_exhausted', message: `This agent has reached its limit${when}` };
       }
     }
     if (job.kind === 'chat') await saveChanges(job);
@@ -226,12 +231,12 @@ export function createRunner(options: {
   async function saveBefore(job: Job) {
     const before = await snapshots.take(job.workspace).catch((error) => {
       console.error(error);
-      throw new AppError(500, 'snapshot_failed', 'เก็บจุดย้อนกลับไม่ได้ จึงไม่เริ่มงาน ดูรายละเอียดใน Terminal');
+      throw new AppError(500, 'snapshot_failed', "Samut couldn't save a restore point, so it did not start. See Terminal for details");
     });
     db.run('UPDATE runs SET before_snapshot = ? WHERE id = ?', before.id, job.runId);
     if (before.skipped.length) {
-      const names = before.skipped.slice(0, 20).join(', ') + (before.skipped.length > 20 ? ` และอีก ${before.skipped.length - 20} ไฟล์` : '');
-      options.onEvent(saveEvent(job.chatId, job.runId, 'notice', { code: 'snapshot_skipped', message: `ไฟล์ใหญ่เกิน 50 MB จะย้อนกลับไม่ได้: ${names}` }));
+      const names = before.skipped.slice(0, 20).join(', ') + (before.skipped.length > 20 ? ` and ${before.skipped.length - 20} more` : '');
+      options.onEvent(saveEvent(job.chatId, job.runId, 'notice', { code: 'snapshot_skipped', message: `Files over 50 MB can't be restored: ${names}` }));
     }
   }
 
@@ -250,7 +255,7 @@ export function createRunner(options: {
       launch(job);
     } catch (error) {
       if (!(error instanceof AppError)) console.error(error);
-      const known = error instanceof AppError ? error : { code: 'agent_failed', message: 'เริ่มงานไม่ได้ ดูรายละเอียดใน Terminal' };
+      const known = error instanceof AppError ? error : { code: 'agent_failed', message: 'The task could not start. See Terminal for details' };
       settle(job, { status: 'failed', code: known.code, message: known.message });
     }
   }
@@ -270,7 +275,7 @@ export function createRunner(options: {
       'SELECT session_id FROM agent_state WHERE chat_id = ? AND agent = ?', chatId, agentName)?.session_id ?? null;
     const { prompt_seq } = db.get<{ prompt_seq: number | null }>('SELECT prompt_seq FROM runs WHERE id = ?', runId)!;
     const attachments = prompt_seq === null ? [] : options.attachments.paths(chatId, prompt_seq);
-    const { file, args, env, cleanUp } = agent.command({ sessionId: resumed, workspace: job.workspace, runDir, network: Boolean(readChat(chatId)!.network), attachments, model: job.model, readOnly: job.kind === 'review' });
+    const { file, args, env, cleanUp } = agent.command({ sessionId: resumed, workspace: job.workspace, runDir, network: Boolean(readChat(chatId)!.network), attachments, model: job.model, effort: job.effort, readOnly: job.kind === 'review' });
     const text = db.get<{ text: string }>('SELECT text FROM messages WHERE chat_id = ? AND seq = ?', chatId, prompt_seq)?.text ?? REVIEW;
     const { prompt, omitted } = buildPrompt(db, {
       chatId, agentName, runDir, promptSeq: prompt_seq,
@@ -286,7 +291,7 @@ export function createRunner(options: {
     }
     if (omitted) {
       options.onEvent(saveEvent(chatId, runId, 'notice', {
-        code: 'history_omitted', message: `ประวัติยาวเกินไป จึงย่อให้ AI โดยเว้น ${omitted} ข้อความ แต่ AI เปิดอ่านฉบับเต็มได้`,
+        code: 'history_omitted', message: `This chat is long, so ${omitted} messages were left out. The agent can still open the full history`,
       }));
     }
     const child = spawn(file, args, { cwd: job.workspace, env: { ...childEnv(runDir), ...env }, detached: true, stdio: ['pipe', 'pipe', 'pipe'] });
@@ -324,7 +329,13 @@ export function createRunner(options: {
         if (output.type === 'session') sessionId = output.sessionId;
         else if (output.type === 'completed') completed = true;
         else if (output.type === 'failed') failure = output.message;
-        else options.onEvent(saveEvent(chatId, runId, output.type, output.payload));
+        else if (output.type === 'delta') {
+          options.onEvent({ id: 0, chatId, runId, type: 'delta', payload: { at: job.live.length, text: output.text }, createdAt: Date.now() });
+          job.live += output.text;
+        } else {
+          if (output.type === 'text') job.live = '';
+          options.onEvent(saveEvent(chatId, runId, output.type, output.payload));
+        }
       }
     };
     // Not node:readline, which also splits on U+2028 inside a JSON string.
@@ -346,11 +357,14 @@ export function createRunner(options: {
       timers.forEach(clearTimeout);
       cleanUp?.();
       readLine(rest);
+      // An answer that was cut off is still worth reading.
+      if (job.live.trim()) options.onEvent(saveEvent(chatId, runId, 'text', { text: job.live }));
+      job.live = '';
       if (job.stopReason === 'stopped') void complete(job, { status: 'stopped' });
-      else if (job.stopReason === 'timeout') void complete(job, { status: 'failed', code: 'timeout', message: 'งานใช้เวลานานเกินกำหนด จึงถูกหยุด' });
-      else if (resumed && !heard && exitCode !== 0) void complete(job, { status: 'failed', code: 'session_missing', message: 'AI เปิดบทสนทนาเดิมไม่ได้ ส่งข้อความอีกครั้งเพื่อเริ่มบทสนทนาใหม่' });
-      else if (failure !== undefined || exitCode !== 0) void complete(job, { status: 'failed', code: 'agent_failed', message: failure || stderr.trim().split('\n').at(-1) || 'AI หยุดทำงานก่อนเสร็จ' });
-      else if (!completed) void complete(job, { status: 'failed', code: 'bad_output', message: 'อ่านคำตอบจาก AI ไม่ได้' });
+      else if (job.stopReason === 'timeout') void complete(job, { status: 'failed', code: 'timeout', message: 'The task took too long and was stopped' });
+      else if (resumed && !heard && exitCode !== 0) void complete(job, { status: 'failed', code: 'session_missing', message: "The agent couldn't open its earlier session. Send the message again to start a new one" });
+      else if (failure !== undefined || exitCode !== 0) void complete(job, { status: 'failed', code: 'agent_failed', message: failure || stderr.trim().split('\n').at(-1) || 'The agent stopped before it finished' });
+      else if (!completed) void complete(job, { status: 'failed', code: 'bad_output', message: "Samut couldn't read the agent's answer" });
       else void complete(job, { status: 'succeeded', sessionId });
     };
     child.on('error', (error) => {
@@ -374,10 +388,10 @@ export function createRunner(options: {
     for (const run of leftovers) if (run.pid) await stopLeftover(run.pid, run.pid_started ?? '', run.started_at!);
     for (const run of leftovers) {
       if (run.started_at && run.kind === 'chat') await saveChanges({ runId: run.id, chatId: run.chat_id, workspace: run.workspace });
-      finish(run.chat_id, run.id, run.agent, { status: 'failed', code: 'interrupted', message: 'Samut ปิดไประหว่างทำงาน' });
+      finish(run.chat_id, run.id, run.agent, { status: 'failed', code: 'interrupted', message: 'Samut was closed while this was running' });
     }
     rmSync(runsDir, { recursive: true, force: true });
-    db.run("DELETE FROM run_events WHERE type = 'command' AND created_at < ?", Date.now() - 30 * DAY);
+    db.run("DELETE FROM run_events WHERE type IN ('command', 'tool') AND created_at < ?", Date.now() - 30 * DAY);
     await snapshots.cleanUp();
   }
 
@@ -387,13 +401,13 @@ export function createRunner(options: {
   async function restore(runId: string, undo: boolean) {
     const run = db.get<{ chatId: string; workspace: string; before: string | null }>(
       'SELECT chat_id AS chatId, workspace, before_snapshot AS before FROM runs r JOIN chats c ON c.id = chat_id WHERE r.id = ?', runId);
-    if (!run) throw new AppError(404, 'not_found', 'ไม่พบงานนี้');
+    if (!run) throw new AppError(404, 'not_found', 'This task was not found');
     const { chatId, workspace } = run;
     const last = db.get<{ payload: string }>("SELECT payload FROM run_events WHERE run_id = ? AND type = 'restore' ORDER BY id DESC", runId);
     const target: string | null = undo ? last && JSON.parse(last.payload).snapshot : run.before;
-    if (!target || !await snapshots.exists(workspace, target)) throw new AppError(404, 'not_found', 'ไม่มีจุดย้อนกลับของงานนี้แล้ว');
+    if (!target || !await snapshots.exists(workspace, target)) throw new AppError(404, 'not_found', 'The restore point of this task is gone');
     recheckWorkspace(workspace, rules);
-    if (closing || isBusy(workspace)) throw new AppError(409, 'workspace_busy', 'มีงานใช้โฟลเดอร์นี้อยู่ รอให้เสร็จหรือหยุดงานก่อน');
+    if (closing || isBusy(workspace)) throw new AppError(409, 'workspace_busy', 'A task is using this folder. Wait for it or stop it first');
 
     const work = (async () => {
       const present = await snapshots.take(workspace);
@@ -406,7 +420,7 @@ export function createRunner(options: {
       await work;
     } catch (error) {
       console.error(error);
-      throw new AppError(500, 'restore_failed', `ย้อนไฟล์ได้ไม่ครบ: ${error instanceof Error ? error.message : error}`);
+      throw new AppError(500, 'restore_failed', `Not every file was restored: ${error instanceof Error ? error.message : error}`);
     } finally {
       restores.delete(lock);
       schedule();
@@ -418,6 +432,7 @@ export function createRunner(options: {
     recover,
     restore,
     isBusy,
+    live: (chatId: string) => [...jobs.values()].find((job) => job.chatId === chatId)?.live ?? '',
     isIdle: () => !jobs.size && !restores.size,
     stop(runId: string) {
       const job = jobs.get(runId);

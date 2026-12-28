@@ -4,28 +4,27 @@ import { startServer, type ServerOptions } from './server.ts';
 
 export function readPort(): number {
   const port = Number(process.env.SAMUT_PORT ?? 4777);
-  if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('SAMUT_PORT ต้องเป็นเลข 1 ถึง 65535');
+  if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('SAMUT_PORT must be a number from 1 to 65535');
   return port;
 }
 
 export async function runCli(readOptions: () => ServerOptions) {
-  let open = () => {};
-  process.on('SIGUSR2', () => open()); // Samut.app sends it when its icon is clicked again.
+  const app = Number(process.env.SAMUT_APP_PID);
   try {
-    const server = await startServer(readOptions());
-    open = () => execFile('/usr/bin/open', [server.loginUrl()], (error) => {
-      if (error) console.error('เปิดเบราว์เซอร์ไม่ได้ กด Enter เพื่อลองใหม่');
+    const server = await startServer({ ...readOptions(), onRunEnd: (run) => { if (app) console.log(`done ${JSON.stringify(run)}`); } });
+    // Samut.app reads these lines. It shows the page in its own window.
+    const open = () => app ? console.log(`login ${server.loginUrl()}`) : execFile('/usr/bin/open', [server.loginUrl()], (error) => {
+      if (error) console.error('The browser did not open. Press Enter to try again');
     });
-    console.log(`Samut ทำงานอยู่ที่ http://127.0.0.1:${server.port}`);
-    console.log('กด Enter เพื่อเปิดหน้าเว็บอีกครั้ง หรือ Ctrl+C เพื่อปิด');
+    console.log(`Samut is running at http://127.0.0.1:${server.port}`);
+    console.log('Press Enter to open the page again, or Ctrl+C to quit');
     open();
     if (process.stdin.isTTY) createInterface({ input: process.stdin }).on('line', open);
     const stop = () => {
-      console.log('กำลังหยุดงานและปิด Samut');
+      console.log('Stopping tasks and closing Samut');
       void server.stop().then(() => process.exit(0));
     };
     for (const signal of ['SIGINT', 'SIGTERM'] as const) process.on(signal, stop);
-    const app = Number(process.env.SAMUT_APP_PID);
     if (app) {
       const watch = setInterval(() => {
         try {

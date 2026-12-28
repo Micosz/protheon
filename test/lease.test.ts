@@ -104,6 +104,23 @@ test('taking over lets the first device finish, and a conflict keeps both sides'
   assert.equal((await (await open('MacBook')).lease()).state, 'held');
 });
 
+test('a heartbeat that is written late does not undo a takeover', async (t) => {
+  const { open, backups } = devices(t);
+  const file = join(backups, 'samut-lease.json');
+  const read = () => JSON.parse(readFileSync(file, 'utf8'));
+  const a = await open('MacBook', true);
+  const b = await open('iMac', true);
+  const late = JSON.stringify(read());
+  await b.request('POST', 'lease/takeover');
+  await a.leaseBecomes('locked');
+  for (let round = 0; round < 5; round++) {
+    writeFileSync(`${file}.late`, late);
+    renameSync(`${file}.late`, file); // Never half written, like Samut's own.
+    for (let i = 0; i < 100 && read().deviceName !== 'iMac'; i++) await sleep(20);
+    assert.deepEqual([read().deviceName, (await b.lease()).state, (await a.lease()).state], ['iMac', 'held', 'locked']);
+  }
+});
+
 test('an unreadable newest backup is not ignored, and a missing folder does not block work', async (t) => {
   const { open, files, backups } = devices(t);
   writeFileSync(join(backups, 'samut-2999-01-01T00-00-00.000Z-00000000-0000-4000-8000-000000000000.sqlite'), 'half synced');

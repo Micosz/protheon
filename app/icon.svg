@@ -1,6 +1,12 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
-  <rect x="100" y="100" width="824" height="824" rx="185" fill="#264a9a"/>
-  <rect x="270" y="230" width="484" height="564" rx="36" fill="#fbfcfe"/>
-  <path d="M430 370H680M430 470H680M430 570H680M430 670H590" stroke="#a9bbdd" stroke-width="26" stroke-linecap="round"/>
-  <path d="M362 230V794" stroke="#d0505f" stroke-width="16"/>
+  <defs><linearGradient id="water" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#0b7a61"/><stop offset="1" stop-color="#8fe3c8"/></linearGradient></defs>
+  <rect x="100" y="100" width="824" height="824" rx="185" fill="url(#water)"/>
+  <path d="M100 400C240 330 330 470 480 400S740 320 924 410M100 690C260 620 380 760 540 690S780 610 924 680" fill="none" stroke="#d9fff0" stroke-opacity=".55" stroke-width="22"/>
+  <g transform="rotate(-9 512 512)">
+    <rect x="352" y="292" width="368" height="492" rx="10" fill="#04382c" fill-opacity=".28"/>
+    <rect x="322" y="252" width="368" height="492" rx="10" fill="#fff"/>
+    <path d="M382 360H630M382 440H630M382 520H540" stroke="#0e1512" stroke-width="24" stroke-linecap="round"/>
+  </g>
+  <path d="M600 760C620 640 720 590 830 600C830 710 740 790 600 760Z" fill="#8fd42f"/>
+  <path d="M600 760L790 632" stroke="#e8ffc4" stroke-width="12" stroke-linecap="round"/>
 </svg>

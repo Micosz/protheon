@@ -3,11 +3,13 @@ import { existsSync, mkdirSync, readFileSync, realpathSync } from 'node:fs';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { join } from 'node:path';
+import { isUtf8 } from 'node:buffer';
 import type { AgentName, Agents, AgentStatus } from './agent.ts';
 import { createAttachments } from './attachments.ts';
 import { createBackups } from './backup.ts';
 import { openDb } from './db.ts';
 import { AppError } from './errors.ts';
+import { listFiles, readFileInside } from './files.ts';
 import { createLease } from './lease.ts';
 import { createRunner, type RunEvent } from './runner.ts';
 import { createSnapshots } from './snapshot.ts';
@@ -25,20 +27,29 @@ export type ServerOptions = {
   maxSnapshotFile?: number;
   deviceName?: string;
   leaseMs?: number;
+  onRunEnd?(run: { chatId: string; title: string; status: string }): void;
 };
 
 const MAX_BODY = 2 * 1024 * 1024;
 const TOKEN_LIFE = 60_000;
 const headers = {
   'Content-Security-Policy':
-    "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+    "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; font-src 'self'; frame-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
   'X-Content-Type-Options': 'nosniff',
   'Referrer-Policy': 'no-referrer',
 };
+/** A page made by an agent. It gets an origin of its own, so it cannot use Samut, and no way to load or send anything. */
+const previewPolicy = "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; base-uri 'none'; form-action 'none'; frame-ancestors 'self'";
+const themes = ['light', 'dark', 'auto'];
 const files: Record<string, [string, string]> = {
   '/': ['index.html', 'text/html; charset=utf-8'],
   '/app.js': ['app.js', 'text/javascript; charset=utf-8'],
   '/render.js': ['render.js', 'text/javascript; charset=utf-8'],
+  '/water.js': ['water.js', 'text/javascript; charset=utf-8'],
+  '/fonts/newsreader.woff2': ['fonts/newsreader.woff2', 'font/woff2'],
+  '/fonts/newsreader-italic.woff2': ['fonts/newsreader-italic.woff2', 'font/woff2'],
+  '/fonts/noto-serif-thai.woff2': ['fonts/noto-serif-thai.woff2', 'font/woff2'],
+  '/fonts/google-sans-code.woff2': ['fonts/google-sans-code.woff2', 'font/woff2'],
   '/style.css': ['style.css', 'text/css; charset=utf-8'],
 };
 
@@ -49,30 +60,35 @@ async function readJson(req: IncomingMessage): Promise<Record<string, unknown>> 
   let size = 0;
   for await (const chunk of req) {
     size += chunk.length;
-    if (size > MAX_BODY) throw new AppError(413, 'too_large', 'ข้อความยาวเกินไป');
+    if (size > MAX_BODY) throw new AppError(413, 'too_large', 'The message is too long');
     chunks.push(chunk);
   }
   try {
     const body = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}');
     if (body && typeof body === 'object' && !Array.isArray(body)) return body;
   } catch {}
-  throw bad('ข้อมูลที่ส่งมาไม่ถูกต้อง');
+  throw bad('The request is not valid');
 }
 
 function readTitle(value: unknown): string {
-  if (typeof value !== 'string' || !value.trim() || value.length > 200) throw bad('ชื่อแชตต้องมี 1 ถึง 200 ตัวอักษร');
+  if (typeof value !== 'string' || !value.trim() || value.length > 200) throw bad('A chat name needs 1 to 200 characters');
   return value.trim();
 }
 
 function readAgent(value: unknown): AgentName {
-  if (value !== 'claude' && value !== 'codex') throw bad('กรุณาเลือก AI');
+  if (value !== 'claude' && value !== 'codex') throw bad('Choose an agent');
   return value;
 }
 
 function readModel(value: unknown): string | null {
   if (value === undefined || value === '') return null;
-  if (typeof value !== 'string' || !/^[A-Za-z0-9._\[\]-]{1,64}$/.test(value)) throw bad('ชื่อรุ่นไม่ถูกต้อง');
+  if (typeof value !== 'string' || !/^[A-Za-z0-9._\[\]-]{1,64}$/.test(value)) throw bad('That model name is not valid');
   return value;
+}
+
+function readOptions({ model, effort }: Record<string, unknown>, agent: AgentName) {
+  if (effort !== undefined && effort !== '' && !['low', 'medium', 'high', 'xhigh', ...(agent === 'claude' ? ['max'] : [])].includes(String(effort))) throw bad('That effort level is not valid');
+  return { model: readModel(model), effort: effort ? String(effort) : null };
 }
 
 export async function startServer(options: ServerOptions) {
@@ -96,16 +112,17 @@ export async function startServer(options: ServerOptions) {
     statuses[name as AgentName] = await agent.check();
   }));
   const readStatus = () => ({
+    theme: db.get<{ value: string }>("SELECT value FROM settings WHERE key = 'theme'")?.value ?? 'light',
     lease: lease.state(),
     agents: (['claude', 'codex'] as AgentName[]).map((name) => {
       const { version, problem } = statuses[name]
-        ?? { version: null, problem: { code: 'agent_missing', message: 'Samut เวอร์ชันนี้ยังไม่รองรับ' } };
+        ?? { version: null, problem: { code: 'agent_missing', message: 'This version of Samut does not support it' } };
       return { name, available: !problem, version, problem: problem ?? null };
     }),
   });
 
   const writeEvent = (res: ServerResponse, event: RunEvent) => {
-    res.write(`id: ${event.id}\ndata: ${JSON.stringify(event)}\n\n`);
+    res.write(`${event.id ? `id: ${event.id}\n` : ''}data: ${JSON.stringify(event)}\n\n`);
     if (res.writableLength > 10 * 1024 * 1024) res.destroy(); // A stuck page reconnects and catches up.
   };
   const snapshots = createSnapshots(join(options.dataDir, 'snapshots'), options.maxSnapshotFile);
@@ -117,14 +134,15 @@ export async function startServer(options: ServerOptions) {
     stopDelayMs: options.stopDelayMs ?? 5000,
     timeoutMs: options.timeoutMs ?? 60 * 60 * 1000,
     onEvent: (event) => streams.forEach((res) => writeEvent(res, event)),
+    onEnd: ({ chatId, status }) => options.onRunEnd?.({ chatId, status, title: findChat(chatId).title }),
   });
 
-  type ChatRow = { id: string; title: string; workspace: string; network: number; createdAt: number; updatedAt: number };
-  const chatColumns = 'id, title, workspace, network, created_at AS createdAt, updated_at AS updatedAt';
+  type ChatRow = { id: string; title: string; workspace: string; network: number; starred: number; createdAt: number; updatedAt: number };
+  const chatColumns = 'id, title, workspace, network, starred, created_at AS createdAt, updated_at AS updatedAt';
   const findChat = (id: string) => {
     const chat = db.get<ChatRow>(`SELECT ${chatColumns} FROM chats WHERE id = ?`, id);
-    if (!chat) throw new AppError(404, 'not_found', 'ไม่พบแชตนี้');
-    return { ...chat, network: Boolean(chat.network), workspaceMissing: !existsSync(chat.workspace) };
+    if (!chat) throw new AppError(404, 'not_found', 'This chat was not found');
+    return { ...chat, network: Boolean(chat.network), starred: Boolean(chat.starred), workspaceMissing: !existsSync(chat.workspace) };
   };
   const defaultWorkspace = (chatId: string) => {
     const folder = join(options.workspacesDir, chatId);
@@ -144,11 +162,12 @@ export async function startServer(options: ServerOptions) {
       `SELECT seq, run_id AS runId, author, kind, text, partial, created_at AS createdAt
        FROM messages WHERE chat_id = ? ORDER BY seq`, id).map((m) => ({ ...m, partial: Boolean(m.partial) })),
     runs: db.all(
-      `SELECT id, agent, model, kind, status, error_code AS errorCode, error_message AS errorMessage,
+      `SELECT id, agent, model, effort, kind, status, error_code AS errorCode, error_message AS errorMessage,
               created_at AS createdAt, started_at AS startedAt, ended_at AS endedAt
        FROM runs WHERE chat_id = ? ORDER BY created_at, rowid`, id),
     attachments: attachments.list(id),
     events: eventsAfter(0, id),
+    live: runner.live(id),
     latestEventId: db.get<{ seq: number }>("SELECT seq FROM sqlite_sequence WHERE name = 'run_events'")?.seq ?? 0,
   });
 
@@ -159,7 +178,7 @@ export async function startServer(options: ServerOptions) {
     const [, , kind, id, action] = url.pathname.split('/');
     const route = `${req.method} ${[kind, id && ':id', action].filter(Boolean).join('/')}`;
 
-    const always = ['POST status', 'PUT settings', 'POST lease/:id', 'POST runs/:id/stop'];
+    const always = ['POST status', 'PUT settings', 'PATCH settings', 'POST lease/:id', 'POST runs/:id/stop'];
     const choosing = lease.state().state === 'choose' && route === 'POST backups/:id';
     if (req.method !== 'GET' && !always.includes(route) && !choosing) lease.assertWritable();
 
@@ -172,21 +191,24 @@ export async function startServer(options: ServerOptions) {
       case 'GET quota': // Apart from the status, because reading it can take seconds.
         return reply(200, Object.fromEntries(await Promise.all(Object.entries(options.agents)
           .map(async ([name, agent]) => [name, statuses[name as AgentName]?.problem ? null : await agent.quota()]))));
-      case 'GET chats':
+      case 'GET chats': {
+        const query = `%${(url.searchParams.get('q') ?? '').slice(0, 200).replace(/[\\%_]/g, '\\$&')}%`;
         return reply(200, {
           chats: db.all<ChatRow & { active: number }>(
             `SELECT ${chatColumns}, EXISTS (SELECT 1 FROM runs WHERE chat_id = chats.id AND status IN ('queued', 'running')) AS active
-             FROM chats ORDER BY updated_at DESC, rowid DESC`)
-            .map((chat) => ({ ...chat, network: Boolean(chat.network), active: Boolean(chat.active) })),
+             FROM chats WHERE title LIKE ?1 ESCAPE '\\' OR EXISTS (SELECT 1 FROM messages WHERE chat_id = chats.id AND text LIKE ?1 ESCAPE '\\')
+             ORDER BY updated_at DESC, rowid DESC`, query)
+            .map((chat) => ({ ...chat, network: Boolean(chat.network), starred: Boolean(chat.starred), active: Boolean(chat.active) })),
         });
+      }
       case 'POST chats': {
         const body = await readJson(req);
         const chatId = randomUUID();
-        const title = body.title === undefined ? 'แชตใหม่' : readTitle(body.title);
+        const title = body.title === undefined ? 'New chat' : readTitle(body.title);
         let workspace: string;
         if (body.workspace === undefined || body.workspace === '') workspace = defaultWorkspace(chatId);
         else if (typeof body.workspace === 'string') workspace = checkWorkspace(body.workspace, rules);
-        else throw bad('โฟลเดอร์งานไม่ถูกต้อง');
+        else throw bad('That folder is not valid');
         const now = Date.now();
         db.run('INSERT INTO chats (id, title, workspace, created_at, updated_at) VALUES (?, ?, ?, ?, ?)', chatId, title, workspace, now, now);
         return reply(201, { chat: findChat(chatId) });
@@ -198,27 +220,29 @@ export async function startServer(options: ServerOptions) {
         const chat = findChat(id!);
         const title = body.title === undefined ? chat.title : readTitle(body.title);
         const network = body.network ?? chat.network;
-        if (typeof network !== 'boolean') throw bad('ค่าเปิดเน็ตไม่ถูกต้อง');
+        if (typeof network !== 'boolean') throw bad('The network setting is not valid');
+        const starred = body.starred ?? chat.starred;
+        if (typeof starred !== 'boolean') throw bad('The star setting is not valid');
         let { workspace } = chat;
         if (body.workspace !== undefined) {
-          if (typeof body.workspace !== 'string') throw bad('โฟลเดอร์งานไม่ถูกต้อง');
+          if (typeof body.workspace !== 'string') throw bad('That folder is not valid');
           const used = db.get('SELECT 1 FROM runs WHERE chat_id = ?', chat.id);
           if (db.get("SELECT 1 FROM runs WHERE chat_id = ? AND status IN ('queued', 'running')", chat.id)) {
-            throw new AppError(409, 'run_active', 'หยุดงานในแชตนี้ก่อนเปลี่ยนโฟลเดอร์');
+            throw new AppError(409, 'run_active', 'Stop the task in this chat before you change its folder');
           }
-          if (used && !chat.workspaceMissing) throw bad('เปลี่ยนโฟลเดอร์งานหลังเริ่มคุยแล้วไม่ได้');
+          if (used && !chat.workspaceMissing) throw bad('A chat keeps its folder once it has started');
           workspace = body.workspace ? checkWorkspace(body.workspace, rules) : defaultWorkspace(chat.id);
         }
-        db.run('UPDATE chats SET title = ?, network = ?, workspace = ? WHERE id = ?', title, network ? 1 : 0, workspace, chat.id);
+        db.run('UPDATE chats SET title = ?, network = ?, starred = ?, workspace = ? WHERE id = ?', title, network ? 1 : 0, starred ? 1 : 0, workspace, chat.id);
         return reply(200, { chat: findChat(chat.id) });
       }
       case 'DELETE chats/:id': {
         const chat = findChat(id!);
         if (db.get("SELECT 1 FROM runs WHERE chat_id = ? AND status IN ('queued', 'running')", chat.id)) {
-          throw new AppError(409, 'run_active', 'หยุดงานในแชตนี้ก่อนลบ');
+          throw new AppError(409, 'run_active', 'Stop the task in this chat before you delete it');
         }
         if (runner.isBusy(chat.workspace) && !db.get('SELECT 1 FROM chats WHERE workspace = ? AND id != ?', chat.workspace, chat.id)) {
-          throw new AppError(409, 'workspace_busy', 'กำลังย้อนไฟล์ในโฟลเดอร์นี้ กรุณารอสักครู่');
+          throw new AppError(409, 'workspace_busy', 'Files in this folder are being restored. Wait a moment');
         }
         db.run('DELETE FROM chats WHERE id = ?', chat.id);
         if (!db.get('SELECT 1 FROM chats WHERE workspace = ?', chat.workspace)) snapshots.forget(chat.workspace);
@@ -228,14 +252,27 @@ export async function startServer(options: ServerOptions) {
       case 'POST chats/:id/messages': {
         const body = await readJson(req);
         const chat = findChat(id!);
-        if (typeof body.text !== 'string' || !body.text.trim()) throw bad('กรุณาพิมพ์ข้อความ');
-        if (body.text.length > 200_000) throw new AppError(413, 'too_large', 'ข้อความยาวเกิน 200,000 ตัวอักษร');
+        if (typeof body.text !== 'string' || !body.text.trim()) throw bad('Type a message');
+        if (body.text.length > 200_000) throw new AppError(413, 'too_large', 'The message is longer than 200,000 characters');
         const task = { type: 'message' as const, text: body.text, attachmentIds: body.attachmentIds ?? [] };
-        return reply(202, { runId: await runner.send(chat.id, readAgent(body.agent), readModel(body.model), task) });
+        const agent = readAgent(body.agent);
+        return reply(202, { runId: await runner.send(chat.id, agent, readOptions(body, agent), task) });
       }
       case 'POST chats/:id/review': {
         const body = await readJson(req);
-        return reply(202, { runId: await runner.send(findChat(id!).id, readAgent(body.agent), readModel(body.model), { type: 'review' }) });
+        const agent = readAgent(body.agent);
+        return reply(202, { runId: await runner.send(findChat(id!).id, agent, readOptions(body, agent), { type: 'review' }) });
+      }
+      case 'GET chats/:id/files':
+        return reply(200, await listFiles(findChat(id!).workspace, url.searchParams.get('path')));
+      case 'GET chats/:id/file': {
+        const { type, data } = await readFileInside(findChat(id!).workspace, url.searchParams.get('path'));
+        if (type) return void res.writeHead(200, { 'Content-Type': type }).end(data);
+        return reply(200, { text: isUtf8(data) && !data.includes(0) ? data.toString('utf8') : null });
+      }
+      case 'GET chats/:id/preview': {
+        const { data } = await readFileInside(findChat(id!).workspace, url.searchParams.get('path'));
+        return void res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Content-Security-Policy': previewPolicy }).end(data);
       }
       case 'POST chats/:id/attachments':
         return reply(201, { attachment: await attachments.add(findChat(id!).id, req) });
@@ -245,24 +282,25 @@ export async function startServer(options: ServerOptions) {
       case 'POST runs/:id/retry': {
         const body = await readJson(req);
         const run = db.get<{ chat_id: string }>('SELECT chat_id FROM runs WHERE id = ?', id!);
-        if (!run) throw new AppError(404, 'not_found', 'ไม่พบงานนี้');
-        return reply(202, { runId: await runner.send(run.chat_id, readAgent(body.agent), readModel(body.model), { type: 'retry', runId: id! }) });
+        if (!run) throw new AppError(404, 'not_found', 'This task was not found');
+        const agent = readAgent(body.agent);
+        return reply(202, { runId: await runner.send(run.chat_id, agent, readOptions(body, agent), { type: 'retry', runId: id! }) });
       }
       case 'POST runs/:id/stop':
-        if (!db.get('SELECT 1 FROM runs WHERE id = ?', id!)) throw new AppError(404, 'not_found', 'ไม่พบงานนี้');
+        if (!db.get('SELECT 1 FROM runs WHERE id = ?', id!)) throw new AppError(404, 'not_found', 'This task was not found');
         runner.stop(id!);
         return reply(202, {});
       case 'GET runs/:id/changes': {
         const run = db.get<{ workspace: string; before: string | null; after: string | null }>(
           'SELECT workspace, before_snapshot AS before, after_snapshot AS after FROM runs r JOIN chats c ON c.id = chat_id WHERE r.id = ?', id!);
         if (!run?.before || !run.after || !await snapshots.exists(run.workspace, run.before) || !await snapshots.exists(run.workspace, run.after)) {
-          throw new AppError(404, 'not_found', 'ไม่มีรายการไฟล์ของงานนี้แล้ว');
+          throw new AppError(404, 'not_found', 'The file list of this task is gone');
         }
         return reply(200, await snapshots.changes(run.workspace, run.before, run.after));
       }
       case 'POST runs/:id/restore': {
         const { undo = false } = await readJson(req);
-        if (typeof undo !== 'boolean') throw bad('คำสั่งย้อนไฟล์ไม่ถูกต้อง');
+        if (typeof undo !== 'boolean') throw bad('The restore request is not valid');
         await runner.restore(id!, undo);
         return reply(200, {});
       }
@@ -270,15 +308,21 @@ export async function startServer(options: ServerOptions) {
         return reply(200, await backups.status());
       case 'PUT settings': {
         const body = await readJson(req);
-        if (typeof body.dailyBackup !== 'boolean') throw bad('ค่าตั้งไม่ถูกต้อง');
+        if (typeof body.dailyBackup !== 'boolean') throw bad('That setting is not valid');
         await lease.changeFolder(() => backups.setFolder(body.backupFolder, db.all<{ workspace: string }>('SELECT DISTINCT workspace FROM chats').map((chat) => chat.workspace)));
         backups.setDaily(body.dailyBackup);
         return reply(200, await backups.status());
       }
+      case 'PATCH settings': {
+        const { theme } = await readJson(req);
+        if (!themes.includes(theme as string)) throw bad('That theme is not valid');
+        db.run("INSERT INTO settings (key, value) VALUES ('theme', ?) ON CONFLICT DO UPDATE SET value = excluded.value", theme as string);
+        return reply(200, readStatus());
+      }
       case 'POST backups':
         return reply(201, { backupId: await backups.backUp() });
       case 'POST backups/:id': {
-        if (id !== 'restore') throw new AppError(404, 'not_found', 'ไม่พบคำสั่งนี้');
+        if (id !== 'restore') throw new AppError(404, 'not_found', 'Not found');
         const { backupId } = await readJson(req);
         await backups.restore(String(backupId), runner.isIdle);
         await lease.restored();
@@ -287,12 +331,12 @@ export async function startServer(options: ServerOptions) {
       case 'POST lease/:id': {
         if (id === 'takeover') await lease.takeOver();
         else if (id === 'keep') await lease.keepLocal();
-        else throw new AppError(404, 'not_found', 'ไม่พบคำสั่งนี้');
+        else throw new AppError(404, 'not_found', 'Not found');
         return reply(200, readStatus());
       }
       case 'GET events': {
         const from = req.headers['last-event-id'] ?? url.searchParams.get('after');
-        if (from !== null && !/^\d{1,15}$/.test(String(from))) throw bad('ตำแหน่งเหตุการณ์ไม่ถูกต้อง');
+        if (from !== null && !/^\d{1,15}$/.test(String(from))) throw bad('The event position is not valid');
         res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8' });
         res.write('retry: 1000\n\n');
         if (from !== null) eventsAfter(Number(from)).forEach((event) => writeEvent(res, event));
@@ -301,14 +345,14 @@ export async function startServer(options: ServerOptions) {
         return;
       }
       default:
-        throw new AppError(404, 'not_found', 'ไม่พบคำสั่งนี้');
+        throw new AppError(404, 'not_found', 'Not found');
     }
   }
 
   async function handle(req: IncomingMessage, res: ServerResponse) {
     const origin = `http://127.0.0.1:${port}`;
-    if (req.headers.host !== `127.0.0.1:${port}`) throw new AppError(403, 'bad_host', 'ที่อยู่ไม่ถูกต้อง');
-    if (!ready) throw new AppError(503, 'starting', 'Samut กำลังเริ่มทำงาน');
+    if (req.headers.host !== `127.0.0.1:${port}`) throw new AppError(403, 'bad_host', 'The address is not valid');
+    if (!ready) throw new AppError(503, 'starting', 'Samut is starting');
     const url = new URL(req.url ?? '/', origin);
     const file = files[url.pathname];
     if (req.method === 'GET' && file) {
@@ -330,9 +374,9 @@ export async function startServer(options: ServerOptions) {
       return;
     }
     const cookies = (req.headers.cookie ?? '').split(/;\s*/);
-    if (!cookies.includes(`samut_${port}=${session}`)) throw new AppError(401, 'no_session', 'กรุณาเปิด Samut ใหม่จาก Terminal');
-    if (req.method !== 'GET' && req.headers.origin !== origin) throw new AppError(403, 'bad_origin', 'คำขอมาจากหน้าเว็บอื่น');
-    if (!url.pathname.startsWith('/api/')) throw new AppError(404, 'not_found', 'ไม่พบหน้านี้');
+    if (!cookies.includes(`samut_${port}=${session}`)) throw new AppError(401, 'no_session', 'Open Samut again from Terminal');
+    if (req.method !== 'GET' && req.headers.origin !== origin) throw new AppError(403, 'bad_origin', 'The request came from another web page');
+    if (!url.pathname.startsWith('/api/')) throw new AppError(404, 'not_found', 'This page was not found');
     await api(req, res, url);
   }
 
@@ -341,7 +385,7 @@ export async function startServer(options: ServerOptions) {
     handle(req, res).catch((error) => {
       if (!(error instanceof AppError)) console.error(error);
       if (res.headersSent) return void res.destroy();
-      const known = error instanceof AppError ? error : new AppError(500, 'internal', 'Samut ทำงานผิดพลาด ดูรายละเอียดใน Terminal');
+      const known = error instanceof AppError ? error : new AppError(500, 'internal', 'Something went wrong in Samut. See Terminal for details');
       if (known.status === 413) res.setHeader('Connection', 'close');
       res.writeHead(known.status, { 'Content-Type': 'application/json; charset=utf-8' })
         .end(JSON.stringify({ error: { code: known.code, message: known.message } }));
@@ -353,7 +397,7 @@ export async function startServer(options: ServerOptions) {
     // The port comes before recovery: if it is taken, no process has been stopped.
     await new Promise<void>((resolve, reject) => {
       server.once('error', (error: NodeJS.ErrnoException) => reject(
-        error.code === 'EADDRINUSE' ? new Error(`port ${options.port} ถูกใช้อยู่ ปิดโปรแกรมที่ใช้ หรือตั้ง SAMUT_PORT เป็นเลขอื่น`) : error));
+        error.code === 'EADDRINUSE' ? new Error(`Port ${options.port} is in use. Close the program that uses it, or set SAMUT_PORT to another number`) : error));
       server.listen(options.port, '127.0.0.1', resolve);
     });
     port = (server.address() as AddressInfo).port;

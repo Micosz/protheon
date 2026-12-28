@@ -139,7 +139,7 @@ test('after a crash, Samut stops the old agent and marks the run interrupted', a
 
 test('a second Samut on the same data is refused', async (t) => {
   const app = await start(t);
-  await assert.rejects(startServer(app.options), /เปิดอยู่แล้ว/);
+  await assert.rejects(startServer(app.options), /already open/);
 });
 
 test('without agents, chats work but nothing is started', async (t) => {
@@ -178,4 +178,21 @@ test('events resume without loss or repeats', async (t) => {
   const saved = (await app.finished(chat.id)).events;
   assert.deepEqual(ids, saved.map((e: any) => e.id));
   assert.ok([...early, ...late].every((e) => e.chatId === chat.id && e.runId && e.sent === e.id));
+});
+
+test('chats can be searched, starred and sent with a thinking level', async (t) => {
+  const app = await start(t);
+  const [first, second] = [await app.createChat({ title: 'งบ 100%' }), await app.createChat({ title: 'อื่น' })];
+  await app.send(second.id, 'เที่ยวเชียงใหม่', { effort: 'high' });
+  assert.equal((await app.finished(second.id)).runs[0].effort, 'high');
+  const found = async (q: string) => (await app.request('GET', `chats?q=${encodeURIComponent(q)}`)).body.chats.map((chat: any) => chat.id);
+  assert.deepEqual([await found('เชียงใหม่'), await found('100%'), await found('0_%'), await found('')], [[second.id], [first.id], [], [second.id, first.id]]);
+
+  assert.equal((await app.request('PATCH', `chats/${first.id}`, { starred: true })).body.chat.starred, true);
+  assert.equal((await app.request('PATCH', `chats/${first.id}`, { title: 'ใหม่' })).body.chat.starred, true);
+  assert.equal((await app.send(first.id, 'x', { effort: 'max' })).status, 400); // Only Claude has it.
+
+  assert.equal((await app.request('GET', 'status')).body.theme, 'light');
+  assert.equal((await app.request('PATCH', 'settings', { theme: 'dark' })).body.theme, 'dark');
+  assert.equal((await app.request('PATCH', 'settings', { theme: 'pink' })).status, 400);
 });

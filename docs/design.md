@@ -20,9 +20,18 @@ How to build v1. The [spec (#1, Thai)](https://github.com/Micosz/samut/issues/1)
 
 One Node.js process (Node 26 or later, macOS only) serves the page and API on `127.0.0.1`, owns the SQLite database and starts agent processes. TypeScript runs directly in Node, so use erasable syntax only. There are no runtime dependencies. `typescript` and `@types/node` are allowed as dev dependencies for type checking. The page is plain HTML, CSS and JavaScript, with no build step.
 
+`app/main.swift` is Samut.app: one window with a `WKWebView` that starts this process, shows the same page, and stops the process on quit. `app/install.sh` compiles it on the user's Mac with Apple's Command Line Tools. Features belong in the page; the app holds only what a page cannot do.
+
+| File in `public/` | Contents |
+|---|---|
+| `app.js` | The page: chats, the open chat, files, settings |
+| `render.js` | Markdown to DOM nodes. It takes the document as an argument, so tests can use a stand-in |
+| `water.js` | The water on the first page, in plain WebGL 2. The latest chats float on it as real buttons, which it only rocks. It stops drawing after 20 seconds without the reader, and returns null without WebGL 2 |
+| `fonts/` | Newsreader and Noto Serif Thai for titles and questions, Google Sans Code for code and numbers (OFL) |
+
 | Path | Contents |
 |---|---|
-| `~/Library/Application Support/Samut/` | `samut.sqlite`, `attachments/`, `snapshots/`, `runs/`, `codex-home/`. Directories 0700, files 0600 |
+| `~/Library/Application Support/Samut/` | `samut.sqlite`, `attachments/`, `snapshots/`, `runs/`, `codex-home/`, `claude-quota.json`. Directories 0700, files 0600 |
 | `~/Samut/<chat-id>/` | Default workspace when the user does not choose one |
 
 `SAMUT_DATA_DIR`, `SAMUT_WORKSPACES_DIR` and `SAMUT_PORT` (default 4777) override these. Tests must set the first two to temporary folders. Only one Samut may use a data folder: it holds an exclusive SQLite lock, which macOS releases even after a crash. If the port is taken, exit with a clear message; do not choose another port.
@@ -40,6 +49,7 @@ CREATE TABLE chats (
   title TEXT NOT NULL,
   workspace TEXT NOT NULL,
   network INTEGER NOT NULL DEFAULT 0 CHECK (network IN (0, 1)),
+  starred INTEGER NOT NULL DEFAULT 0 CHECK (starred IN (0, 1)),
   created_at INTEGER NOT NULL,
   updated_at INTEGER NOT NULL
 ) STRICT;
@@ -49,6 +59,7 @@ CREATE TABLE runs (
   chat_id TEXT NOT NULL REFERENCES chats(id) ON DELETE CASCADE,
   agent TEXT NOT NULL CHECK (agent IN ('claude', 'codex')),
   model TEXT,
+  effort TEXT,
   kind TEXT NOT NULL CHECK (kind IN ('chat', 'review')),
   status TEXT NOT NULL CHECK (status IN
     ('queued', 'running', 'succeeded', 'failed', 'stopped', 'quota_exhausted')),
@@ -111,34 +122,38 @@ IDs are random UUIDs, times are Unix milliseconds, and `PRAGMA user_version` hol
 
 ## 4. HTTP API
 
-JSON in and out, with camelCase field names. Errors are `{"error":{"code":"...","message":"..."}}`, with a Thai message ready to show.
+JSON in and out, with camelCase field names. Errors are `{"error":{"code":"...","message":"..."}}`, with an English message ready to show.
 
 | Request | Does |
 |---|---|
 | `GET /api/status` | Agents (installed, signed in, sandbox check), lease and backup state |
 | `GET /api/quota` | Quota of each agent, or null. Separate because reading it can take seconds |
 | `POST /api/status` | Checks the agents again, then returns the same as `GET` |
-| `GET /api/chats` | List, newest activity first |
+| `GET /api/chats?q=` | List, newest activity first. `q` searches titles and messages |
 | `POST /api/chats` | `{title?, workspace?}` |
-| `GET /api/chats/:id` | Chat, messages, runs, saved run events, and `latestEventId`, all read in one transaction |
-| `PATCH /api/chats/:id` | `{title?, network?, workspace?}`. `workspace` can change only before the first run, or when the folder is missing |
+| `GET /api/chats/:id` | Chat, messages, runs, saved run events, `latestEventId`, and `live`: the text that is being written now |
+| `GET /api/chats/:id/files?path=` | `{more, entries}` of one folder in the workspace, at most 1,000 |
+| `GET /api/chats/:id/file?path=` | `{text}` (null when it is not text), or the bytes of a PNG, JPEG, GIF or WebP |
+| `GET /api/chats/:id/preview?path=` | An HTML file, with the policy in section 8 |
+| `PATCH /api/chats/:id` | `{title?, network?, starred?, workspace?}`. `workspace` can change only before the first run, or when the folder is missing |
 | `DELETE /api/chats/:id` | Deletes history, attachments and run folders. Deletes the snapshots only if no other chat uses that workspace. Never deletes the workspace. 409 while a run is active |
-| `POST /api/chats/:id/messages` | `{agent, model?, text, attachmentIds?}` → 202 `{runId}` |
-| `POST /api/chats/:id/review` | `{agent, model?}` → 202 `{runId}` |
+| `POST /api/chats/:id/messages` | `{agent, model?, effort?, text, attachmentIds?}` → 202 `{runId}` |
+| `POST /api/chats/:id/review` | `{agent, model?, effort?}` → 202 `{runId}` |
 | `POST /api/chats/:id/attachments` | Raw body, with URL-encoded `X-File-Name` → 201 `{attachment}` |
 | `DELETE /api/attachments/:id` | Removes one that was not sent yet |
-| `POST /api/runs/:id/retry` | `{agent, model?}` → 202 `{runId}`. New run for the same user message. Only for the chat's latest run, after `failed`, `stopped` or `quota_exhausted` |
+| `POST /api/runs/:id/retry` | `{agent, model?, effort?}` → 202 `{runId}`. New run for the same user message. Only for the chat's latest run, after `failed`, `stopped` or `quota_exhausted` |
 | `POST /api/runs/:id/stop` | Stops a queued or running run. Repeating it is harmless |
 | `GET /api/runs/:id/changes` | `{added, changed, deleted, skipped}`. Files added, changed and deleted, plus files the snapshot skipped |
 | `POST /api/runs/:id/restore` | `{undo?}`. Restores the files from before this run, or with `undo` from before its last restore |
 | `GET /api/events?after=<id>` | Server-sent events for all chats, from `run_events` |
 | `GET`, `PUT /api/settings` | Backup folder, daily backup |
+| `PATCH /api/settings` | `{theme}`: `dark`, `light` or `auto`. `GET /api/status` returns it |
 | `POST /api/backups` | Back up now |
 | `POST /api/backups/restore` | `{backupId}` |
 | `POST /api/lease/takeover` | Take over from another device |
 | `POST /api/lease/keep` | Keep this device's chats when another device's backup is newer |
 
-**Events:** each one is `id: <id>` and `data: {id, chatId, runId, type, payload, createdAt}`, with no `event:` line. `Last-Event-ID` wins over `after`. With neither, start from the newest event. The page loads a chat, then listens from its `latestEventId`. A hidden tab closes its stream and reloads the chat when shown again, because a browser allows only 6 connections to one address.
+**Events:** each one is `id: <id>` and `data: {id, chatId, runId, type, payload, createdAt}`, with no `event:` line. `Last-Event-ID` wins over `after`. With neither, start from the newest event. A `delta` has `id: 0` and no `id:` line, because it is not saved. The page loads a chat, then listens from its `latestEventId`. A hidden tab closes its stream and reloads the chat when shown again, because a browser allows only 6 connections to one address.
 
 | Status | `code` |
 |---|---|
@@ -150,7 +165,7 @@ JSON in and out, with camelCase field names. Errors are `{"error":{"code":"...",
 | 500 | `internal`, `restore_failed`, `backup_failed` |
 | 503 | `starting`, `agent_missing`, `agent_signed_out`, `sandbox_failed` |
 
-Limits: message 200,000 characters, attachment 25 MB, 10 attachments per message, title 200 characters. `model` must match `^[A-Za-z0-9._\[\]-]{1,64}$`; when absent, the CLI chooses. #3 and #11 always leave it out; #4 adds a text field for it.
+Limits: message 200,000 characters, attachment 25 MB, 10 attachments per message, title 200 characters. `model` must match `^[A-Za-z0-9._\[\]-]{1,64}$`; when absent, the CLI chooses. `effort` is `low`, `medium`, `high` or `xhigh`, and for Claude also `max`.
 
 Run `errorCode` values: `interrupted`, `timeout`, `agent_failed`, `bad_output`, `session_missing`, `snapshot_failed`, `sandbox_failed`, `workspace_missing`.
 
@@ -166,7 +181,7 @@ queued → stopped
 3. Take a snapshot, unless this is a review. If it fails, fail the run and do not start the agent.
 4. Start the agent with an argument array, no shell, its own process group, and the prompt on stdin.
    Save its process ID and the start time from `ps -o lstart=`; clear both when it ends.
-5. Save each event before sending it to the page. CLI output arrives in whole items, not single words. **[tested on Codex]**
+5. Save each event before sending it to the page, except `delta`. Claude sends its answer in parts; Codex sends whole items. **[tested]** If a run ends in the middle of an answer, save the part that arrived as `text`.
 6. Take a second snapshot, unless this is a review. The two snapshots give the list of changed files, even after later runs.
 7. Join the run's `text` events with a blank line and save them as one message. If there is no text, save no message. Update `agent_state`, set the final status and release the workspace.
 
@@ -176,7 +191,7 @@ queued → stopped
 
 **Restart:** if Samut was killed, its agent may still be changing files. Before accepting requests, find each saved process ID. If a process with the same ID and start time exists, stop its group and wait until it is gone. If it cannot be stopped, do not start. Then save text from its `run_events` as a `partial` message and mark `queued` and `running` runs as `failed` with `interrupted`. Never rerun them automatically.
 
-**Cleanup:** delete run folders when the run ends. Delete `command` events after 30 days.
+**Cleanup:** delete run folders when the run ends. Delete `command` and `tool` events after 30 days.
 
 **Exit:** a run succeeds only with exit code 0 and the CLI's completion event. Skip unknown event types. A line that is not JSON goes to the local log, not the page.
 
@@ -211,7 +226,9 @@ Each adapter does four things: `check()` (installed, signed in, version), `quota
 | Event | Payload |
 |---|---|
 | `status` | `{status, queuePosition?}` |
+| `delta` | `{at, text}`: more of the text being written, and where it goes. Not saved. The whole text follows as `text` |
 | `text` | `{text}` |
+| `tool` | `{id, name, target}`: a file or web tool, such as `Read` and its path |
 | `command` | `{id, command, exitCode?, output?}`. Sent when it starts and again, with the same `id`, when it ends. Output is cut at 20,000 characters |
 | `notice` | `{code, message}`, such as omitted history or skipped snapshot files |
 | `usage` | `{inputTokens, cachedInputTokens, outputTokens}` |
@@ -229,7 +246,7 @@ codex exec [resume] --json --strict-config --ignore-user-config --ignore-rules
   -c approval_policy="never" -c web_search="cached"
   -c default_permissions="samut" -c permissions.samut.filesystem={...}
   -c permissions.samut.network.enabled=false
-  [-m MODEL] [SESSION_ID] -
+  [-m MODEL] [-c model_reasoning_effort="EFFORT"] [SESSION_ID] -
 ```
 
 Run it with the workspace as the current folder.
@@ -280,7 +297,7 @@ Output is one JSON object per line. Real samples are `experiments/codex-exec.jso
 ```text
 claude -p --safe-mode --strict-mcp-config --setting-sources "" --output-format stream-json --verbose
   --permission-mode acceptEdits --permission-prompts none --tools TOOLS --settings SETTINGS_JSON
-  [--model=MODEL] [--resume=SESSION_ID]
+  --include-partial-messages [--model=MODEL] [--effort=EFFORT] [--resume=SESSION_ID]
 ```
 
 - **File tools** run outside the sandbox. `blockReadsOutsideWorkingDirectories` and `blockWritesOutsideWorkingDirectories` hold them, and `Edit(...)` deny rules protect `.git`, `.codex`, `.claude`, the run folder and attachments. Those rules are patterns, so never put a user's path in them.
@@ -297,12 +314,14 @@ claude -p --safe-mode --strict-mcp-config --setting-sources "" --output-format s
 |---|---|
 | `system`, `init` | Session ID is `session_id` |
 | `assistant` → `text` | `text`, unless the model is `<synthetic>` (the CLI's own error text) |
+| `stream_event` with a `text_delta` | `delta` |
+| `assistant` → other `tool_use` | `tool` |
 | `assistant` → `tool_use` `Bash`, `user` → `tool_result` | `command` |
 | `rate_limit_event` | Quota; a `notice` if usage credits are being spent |
 | `result` | `usage` and completion, or failure if `is_error` |
 | `result` with `resume_target_not_found` | `session_missing` |
 
-Quota is known only after the first answer since Samut started.
+Quota comes only with an answer, so the last windows are kept in `claude-quota.json` in the data folder and shown after a restart, until they reset.
 
 ### Reviews
 
@@ -327,10 +346,14 @@ Any website open in the browser can send requests to `127.0.0.1`, and Samut can 
 1. Listen only on `127.0.0.1`. Reject any `Host` other than `127.0.0.1:<port>`.
 2. At startup, open `/login?t=<token>` with a random 256-bit token, valid once for 60 seconds. Exchange it for an `HttpOnly; SameSite=Strict` cookie and redirect to `/`. Do not log the token. The cookie lasts until Samut stops. Pressing Enter in Samut's terminal opens the page again with a new token, so closing the browser never forces a restart.
 3. `/` and its script and style files are public and contain no user data. Without a session, the page explains how to open Samut again. Every other request needs the cookie. `/login` and `/api/*` send `Cache-Control: no-store`. Every request that changes something also needs the exact `Origin`. Send no CORS headers.
-4. Send `Content-Security-Policy: default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`, plus `X-Content-Type-Options: nosniff` and `Referrer-Policy: no-referrer`.
-5. Show agent text with `textContent`. v1 shows plain text with code blocks, not rendered Markdown. A test must fail if `public/` uses `innerHTML`, `outerHTML`, `insertAdjacentHTML` or `document.write`.
+4. Send `Content-Security-Policy: default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; font-src 'self'; frame-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`, plus `X-Content-Type-Options: nosniff` and `Referrer-Policy: no-referrer`.
+5. Show agent text through `render.js`, which builds nodes and text only. Links go to `http` and `https`, and pictures become links: loading one would tell its server that the chat was read. A test must fail if `public/` uses `innerHTML`, `outerHTML`, `insertAdjacentHTML` or `document.write`.
+6. Files are read with the same rules as snapshots: inside the workspace, never through a symlink, and nothing from a skipped folder. SVG is shown as text, because it can hold script.
+7. A preview runs an agent's HTML. Its own policy, `sandbox allow-scripts; default-src 'none'; ...`, gives it an origin of its own, so it cannot use Samut's API, and no way to load anything. The page shows it only in Samut.app, which also refuses to follow its links; a browser would let a sandboxed page reach further, for example with a DNS lookup.
 
-**Workspace rules:** the user types or pastes a full path; an empty field means the default folder. A browser cannot give a page the real path of a picked folder, so v1 has no folder picker. The folder must already exist. Resolve it with `fs.realpathSync.native`, which also fixes letter case on macOS **[tested]**, and compare folders by device and inode while walking up the parents, not by text.
+**Samut.app:** the server prints `login <url>` to the app through a pipe instead of opening a browser; the app never writes it to the log. The app keeps cookies in memory only and refuses to load any other address. The server also prints `done {chatId, title, status}` when a run ends, and the app shows a notification if the user is in another app. A link in an answer opens in the user's browser only after a dialog that shows the whole address. Its page says `ready` once it has loaded, and can ask for two things through `webkit.messageHandlers.samut`: `pickFolder`, where the user chooses, and `reveal`, which shows a path in Finder and never opens it. Do not add a call that reads, writes or runs files.
+
+**Workspace rules:** the user types or pastes a full path; an empty field means the default folder. A browser cannot give a page the real path of a picked folder, so only Samut.app has a folder picker. A picked path goes through the same checks as a typed one. The folder must already exist. Resolve it with `fs.realpathSync.native`, which also fixes letter case on macOS **[tested]**, and compare folders by device and inode while walking up the parents, not by text.
 
 Reject `/`, the home folder or anything containing it, the default workspaces folder itself, anything containing or inside the Samut data folder, and these folders with everything inside them: `~/Library`, any hidden folder directly under home, and system folders (`/System`, `/Library`, `/usr`, `/bin`, `/sbin`, `/etc`, `/private`, `/Applications`). Folders inside a cloud drive are allowed, although macOS keeps them in `~/Library`: anything below `~/Library/CloudStorage/<drive>/` or `~/Library/Mobile Documents/<app>/`, but not those folders themselves.
 
@@ -359,7 +382,7 @@ The live database never sits in a synced folder. A backup is made with `VACUUM I
 
 Backups hold chats, runs and messages. Remove `run_events` from the copy before saving it. Backups do not hold attachments, workspaces, snapshots or sign-ins. They are not encrypted, and the settings page must say so.
 
-**Lease:** `samut-lease.json` in the backup folder holds `{deviceId, deviceName, heartbeatAt, released}`. Refresh it every 60 seconds and release it on a clean exit after a final backup. With no backup folder, there is no lease.
+**Lease:** `samut-lease.json` in the backup folder holds `{deviceId, deviceName, heartbeatAt, released, term}`. Each takeover raises `term`, so a device ignores a lower one: it is an old heartbeat that arrived late. Refresh it every 60 seconds and release it on a clean exit after a final backup. With no backup folder, there is no lease.
 
 | At startup | Do |
 |---|---|
@@ -388,5 +411,7 @@ Sync can be slow, so the lease is a warning, not a guarantee.
 ## 12. Tests
 
 Test through HTTP, with fake `claude` and `codex` programs first on `PATH`. The fakes save their arguments, environment and stdin, and replay scripted output: success, failure, quota, slow output, ignored SIGINT, broken JSON and unknown events. Use real SQLite and real temporary folders. Two things need a direct test instead: the function that renders message text, using a small stand-in for the DOM, and the escaping of Codex settings.
+
+`test/app.sh` builds Samut.app on a Mac, opens a folder with it, sends a message to a fake agent and quits. CI runs it.
 
 `npm test` must use no quota, no network and no real CLI sign-in. `npm run test:sandbox` is separate: it uses the real CLIs with test files, and a person runs it. Its first part repeats the sandbox check and needs only an installed CLI. Its second part sends one short message through each real agent, checks that a planted config cannot loosen the sandbox, and checks sub-agents. That part needs a sign-in (a free ChatGPT account works for Codex) and uses a little quota.

@@ -51,5 +51,5 @@ export async function stopLeftover(pid: number, started: string, savedAt: number
     if (!signalGroup(pid, 0)) return;
     await sleep(100);
   }
-  throw new Error(`หยุด AI ที่ค้างอยู่ไม่ได้ (process ${pid}) กรุณารีสตาร์ตเครื่องแล้วเปิด Samut ใหม่`);
+  throw new Error(`Could not stop a leftover agent (process ${pid}). Restart the computer, then open Samut again`);
 }

@@ -2,6 +2,9 @@ export type AgentOutput =
   | { type: 'session'; sessionId: string }
   | { type: 'text'; payload: { text: string } }
   | { type: 'command'; payload: { id: string; command: string; exitCode?: number; output?: string } }
+  /** A part of the text that is being written. The whole text follows as `text`. */
+  | { type: 'delta'; text: string }
+  | { type: 'tool'; payload: { id: string; name: string; target: string } }
   | { type: 'notice'; payload: { code: string; message: string } }
   | { type: 'usage'; payload: { inputTokens: number; cachedInputTokens: number; outputTokens: number } }
   | { type: 'completed' }

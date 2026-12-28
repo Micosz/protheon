@@ -67,6 +67,9 @@ CREATE TABLE attachments (
   created_at INTEGER NOT NULL
 ) STRICT;
 CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL) STRICT;
+`, `
+ALTER TABLE runs ADD COLUMN effort TEXT;
+ALTER TABLE chats ADD COLUMN starred INTEGER NOT NULL DEFAULT 0 CHECK (starred IN (0, 1));
 `];
 
 function inTransaction<T>(sql: DatabaseSync, work: () => T): T {
@@ -83,7 +86,7 @@ function inTransaction<T>(sql: DatabaseSync, work: () => T): T {
 
 export function migrate(sql: DatabaseSync) {
   const { user_version: version } = sql.prepare('PRAGMA user_version').get() as { user_version: number };
-  if (version > migrations.length) throw new Error('ข้อมูลนี้มาจาก Samut เวอร์ชันใหม่กว่า กรุณาอัปเดต Samut');
+  if (version > migrations.length) throw new Error('This data is from a newer version of Samut. Update Samut');
   for (let i = version; i < migrations.length; i++) {
     inTransaction(sql, () => {
       sql.exec(migrations[i]!);
@@ -104,7 +107,7 @@ export function openDb(dataDir: string) {
     sql.exec('PRAGMA locking_mode = EXCLUSIVE; PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; BEGIN IMMEDIATE; COMMIT');
   } catch (error) {
     sql.close();
-    if (/locked|busy/i.test(String(error))) throw new Error('Samut เปิดอยู่แล้วในเครื่องนี้');
+    if (/locked|busy/i.test(String(error))) throw new Error('Samut is already open on this computer');
     throw error;
   }
   chmodSync(file, 0o600);
