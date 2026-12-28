@@ -39,6 +39,9 @@ nav header { display: flex; justify-content: space-between; align-items: center;
 #chats button[aria-current] { background: var(--paper); border-color: var(--rule); font-weight: 600; }
 #chats small { display: block; color: var(--faint); font-weight: 400; }
 
+#quota { margin: 0; padding: .7rem .9rem; border-top: 1px solid var(--rule); color: var(--faint); font-size: .85rem; list-style: none; }
+#quota:empty { display: none; }
+.retry { display: flex; flex-wrap: wrap; gap: .5rem; }
 #setup { padding: .9rem; border-top: 1px solid var(--rule); font-size: .9rem; overflow-y: auto; }
 #setup div > div { margin-bottom: .8rem; }
 #setup pre { margin: .4rem 0; background: var(--paper); white-space: pre-wrap; overflow-wrap: anywhere; }

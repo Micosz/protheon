@@ -92,7 +92,7 @@ export async function startServer(options: ServerOptions) {
     agents: (['claude', 'codex'] as AgentName[]).map((name) => {
       const { version, problem } = statuses[name]
         ?? { version: null, problem: { code: 'agent_missing', message: 'Samut เวอร์ชันนี้ยังไม่รองรับ' } };
-      return { name, available: !problem, version, problem: problem ?? null, quota: null };
+      return { name, available: !problem, version, problem: problem ?? null };
     }),
   });
 
@@ -152,6 +152,9 @@ export async function startServer(options: ServerOptions) {
       case 'POST status':
         await checkAgents();
         return reply(200, readStatus());
+      case 'GET quota': // Apart from the status, because reading it can take seconds.
+        return reply(200, Object.fromEntries(await Promise.all(Object.entries(options.agents)
+          .map(async ([name, agent]) => [name, statuses[name as AgentName]?.problem ? null : await agent.quota()]))));
       case 'GET chats':
         return reply(200, {
           chats: db.all<ChatRow & { active: number }>(
@@ -215,18 +218,24 @@ export async function startServer(options: ServerOptions) {
         const chat = findChat(id!);
         if (typeof body.text !== 'string' || !body.text.trim()) throw bad('กรุณาพิมพ์ข้อความ');
         if (body.text.length > 200_000) throw new AppError(413, 'too_large', 'ข้อความยาวเกิน 200,000 ตัวอักษร');
-        const message = { text: body.text, attachmentIds: body.attachmentIds ?? [] };
-        return reply(202, { runId: await runner.send(chat.id, readAgent(body.agent), readModel(body.model), message) });
+        const task = { type: 'message' as const, text: body.text, attachmentIds: body.attachmentIds ?? [] };
+        return reply(202, { runId: await runner.send(chat.id, readAgent(body.agent), readModel(body.model), task) });
       }
       case 'POST chats/:id/review': {
         const body = await readJson(req);
-        return reply(202, { runId: await runner.send(findChat(id!).id, readAgent(body.agent), readModel(body.model)) });
+        return reply(202, { runId: await runner.send(findChat(id!).id, readAgent(body.agent), readModel(body.model), { type: 'review' }) });
       }
       case 'POST chats/:id/attachments':
         return reply(201, { attachment: await attachments.add(findChat(id!).id, req) });
       case 'DELETE attachments/:id':
         attachments.remove(id!);
         return reply(200, {});
+      case 'POST runs/:id/retry': {
+        const body = await readJson(req);
+        const run = db.get<{ chat_id: string }>('SELECT chat_id FROM runs WHERE id = ?', id!);
+        if (!run) throw new AppError(404, 'not_found', 'ไม่พบงานนี้');
+        return reply(202, { runId: await runner.send(run.chat_id, readAgent(body.agent), readModel(body.model), { type: 'retry', runId: id! }) });
+      }
       case 'POST runs/:id/stop':
         if (!db.get('SELECT 1 FROM runs WHERE id = ?', id!)) throw new AppError(404, 'not_found', 'ไม่พบงานนี้');
         runner.stop(id!);

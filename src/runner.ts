@@ -14,11 +14,12 @@ import { overlaps, recheckWorkspace, type WorkspaceRules } from './workspace.ts'
 export type RunEvent = { id: number; chatId: string; runId: string; type: string; payload: unknown; createdAt: number };
 type StopReason = 'stopped' | 'timeout';
 type Result = {
-  status: 'succeeded' | 'failed' | 'stopped';
+  status: 'succeeded' | 'failed' | 'stopped' | 'quota_exhausted';
   code?: string;
   message?: string;
   sessionId?: string | null;
 };
+type Task = { type: 'message'; text: string; attachmentIds: unknown } | { type: 'retry'; runId: string } | { type: 'review' };
 /** One run that is waiting or working. */
 type Job = {
   runId: string;
@@ -102,8 +103,7 @@ export function createRunner(options: {
     events.forEach(options.onEvent);
   }
 
-  /** Without a message, the agent reviews the latest answer. */
-  async function send(chatId: string, agentName: AgentName, model: string | null, message?: { text: string; attachmentIds: unknown }): Promise<string> {
+  async function send(chatId: string, agentName: AgentName, model: string | null, task: Task): Promise<string> {
     const agent = agents[agentName];
     if (!agent) throw new AppError(503, 'agent_missing', 'ยังใช้ AI ตัวนี้ไม่ได้');
     const { problem } = await agent.check();
@@ -117,18 +117,29 @@ export function createRunner(options: {
       throw new AppError(409, 'run_active', 'แชตนี้กำลังทำงานอยู่');
     }
 
-    if (!message && !db.get("SELECT 1 FROM messages WHERE chat_id = ? AND author != 'user' AND kind = 'chat'", chatId)) {
+    if (task.type === 'review' && !db.get("SELECT 1 FROM messages WHERE chat_id = ? AND author != 'user' AND kind = 'chat'", chatId)) {
       throw new AppError(400, 'invalid_input', 'ยังไม่มีคำตอบให้ตรวจ');
     }
 
+    let promptSeq: number | null = null;
+    if (task.type === 'retry') {
+      const last = db.get<{ id: string; kind: string; status: string; prompt_seq: number }>(
+        'SELECT id, kind, status, prompt_seq FROM runs WHERE chat_id = ? ORDER BY rowid DESC', chatId);
+      if (last?.id !== task.runId || last.kind !== 'chat' || last.status === 'succeeded') {
+        throw new AppError(400, 'invalid_input', 'ลองใหม่ได้เฉพาะงานล่าสุดที่ยังไม่สำเร็จ');
+      }
+      promptSeq = last.prompt_seq;
+    }
+
     const runId = randomUUID();
-    const kind = message ? 'chat' : 'review';
+    const kind = task.type === 'review' ? 'review' : 'chat';
     db.transaction(() => {
       const now = Date.now();
-      db.run(`INSERT INTO runs (id, chat_id, agent, model, kind, status, created_at) VALUES (?, ?, ?, ?, ?, 'queued', ?)`, runId, chatId, agentName, model, kind, now);
-      if (message) {
-        db.run('UPDATE runs SET prompt_seq = ? WHERE id = ?', addMessage(chatId, runId, 'user', message.text, false), runId);
-        options.attachments.claim(chatId, message.attachmentIds, runId);
+      db.run(`INSERT INTO runs (id, chat_id, agent, model, kind, status, prompt_seq, created_at) VALUES (?, ?, ?, ?, ?, 'queued', ?, ?)`,
+        runId, chatId, agentName, model, kind, promptSeq, now);
+      if (task.type === 'message') {
+        db.run('UPDATE runs SET prompt_seq = ? WHERE id = ?', addMessage(chatId, runId, 'user', task.text, false), runId);
+        options.attachments.claim(chatId, task.attachmentIds, runId);
       }
       db.run('UPDATE chats SET updated_at = ? WHERE id = ?', now, chatId);
     });
@@ -177,6 +188,15 @@ export function createRunner(options: {
       forgetSession(job);
       if (!job.stopReason) return launch(job);
       result = { status: 'stopped' };
+    }
+    if (result.code === 'agent_failed') {
+      const quota = await job.agent.quota();
+      if (quota?.exhausted) {
+        // Every full window has to pass before the agent works again.
+        const back = Math.max(0, ...quota.windows.filter((window) => window.usedPercent >= 100).map((window) => window.resetsAt ?? 0));
+        const when = back ? ` ใช้ได้อีกครั้ง ${new Date(back).toLocaleString('th-TH', { dateStyle: 'medium', timeStyle: 'short' })}` : '';
+        result = { status: 'quota_exhausted', message: `โควตาของ AI ตัวนี้หมดแล้ว${when}` };
+      }
     }
     if (job.kind === 'chat') await saveChanges(job);
     settle(job, result);

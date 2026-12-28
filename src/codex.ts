@@ -1,10 +1,10 @@
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { join } from 'node:path';
-import type { Agent, AgentStatus, RunAccess } from './agent.ts';
+import type { Agent, AgentStatus, Quota, RunAccess } from './agent.ts';
 import { parseCodex } from './codex-output.ts';
 import { childEnv } from './process-group.ts';
 
@@ -46,6 +46,15 @@ cat "$2"; echo changed > "$2"; echo new > "$2.new"
 for d in .git .codex .claude; do mkdir "$d"; echo x > "$d/planted"; done
 /usr/bin/curl -s -m 2 "http://127.0.0.1:$3/"
 exit 0`;
+
+function readQuota({ rateLimits, ordinaryUsageAllowed }: any): Quota {
+  return {
+    exhausted: ordinaryUsageAllowed === false || Boolean(rateLimits.rateLimitReachedType),
+    windows: [rateLimits.primary, rateLimits.secondary].filter(Boolean).map((window) => ({
+      minutes: Number(window.windowDurationMins), usedPercent: Number(window.usedPercent), resetsAt: window.resetsAt ? window.resetsAt * 1000 : null,
+    })),
+  };
+}
 
 export function createCodex(dataDir: string): Agent {
   const home = join(dataDir, 'codex-home');
@@ -121,8 +130,37 @@ export function createCodex(dataDir: string): Agent {
     }
   }
 
+  function quota(): Promise<Quota | null> {
+    const { promise, resolve } = Promise.withResolvers<Quota | null>();
+    const child = spawn('codex', ['app-server'], { cwd: home, env: { ...childEnv(home), CODEX_HOME: home }, stdio: ['pipe', 'pipe', 'ignore'] });
+    const timer = setTimeout(() => child.kill('SIGKILL'), 10_000);
+    const ask = (message: object) => child.stdin.write(`${JSON.stringify(message)}\n`);
+    child.stdin.on('error', () => {});
+    child.on('error', () => resolve(null));
+    child.on('close', () => { clearTimeout(timer); resolve(null); });
+    let rest = '';
+    child.stdout.setEncoding('utf8').on('data', (chunk: string) => {
+      const lines = (rest + chunk).split('\n');
+      rest = lines.pop()!;
+      for (const line of lines) {
+        let message: any;
+        try { message = JSON.parse(line); } catch { continue; }
+        if (message.id === 1) {
+          ask({ method: 'initialized' });
+          ask({ id: 2, method: 'account/rateLimits/read' });
+        } else if (message.id === 2) {
+          resolve(message.result?.rateLimits ? readQuota(message.result) : null);
+          child.kill('SIGKILL');
+        }
+      }
+    });
+    ask({ id: 1, method: 'initialize', params: { clientInfo: { name: 'samut', title: 'Samut', version: '0.1.0' } } });
+    return promise;
+  }
+
   return {
     check,
+    quota,
     parse: parseCodex,
     command: ({ sessionId, model, ...access }) => ({
       file: 'codex',

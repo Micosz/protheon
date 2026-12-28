@@ -7,11 +7,15 @@ export type AgentProblem = {
   command?: string;
 };
 export type AgentStatus = { version: string | null; problem?: AgentProblem };
+/** Window lengths differ by plan, so they are shown as the CLI reports them. */
+export type Quota = { exhausted: boolean; windows: { minutes: number; usedPercent: number; resetsAt: number | null }[] };
 /** What one run may touch, besides its workspace. */
 export type RunAccess = { runDir: string; network: boolean; attachments: string[]; readOnly: boolean };
 export type Agent = {
   /** Installed, sandboxed and signed in? Runs before every run, so a CLI update cannot weaken the sandbox unnoticed. */
   check(): Promise<AgentStatus>;
+  /** Null when it cannot be read. */
+  quota(): Promise<Quota | null>;
   command(run: RunAccess & { sessionId: string | null; model: string | null }): { file: string; args: string[]; env?: Record<string, string> };
   parse(line: unknown): AgentOutput[];
 };

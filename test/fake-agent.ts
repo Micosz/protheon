@@ -6,6 +6,7 @@ const script = fileURLToPath(new URL('./fake-codex.mjs', import.meta.url));
 
 export const fakeCodex: Agent = {
   check: async () => ({ version: 'fake' }),
+  quota: async () => null,
   command: ({ sessionId }) => ({
     file: process.execPath,
     args: [script, 'exec', ...(sessionId ? ['resume', '--json', sessionId] : ['--json']), '-'],

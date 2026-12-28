@@ -123,7 +123,23 @@ function answerNodes(run, events, messages) {
     for (const message of messages) if (message.author !== 'user') nodes.push(...renderText(message.text, document));
   }
   if (run.status === 'stopped') nodes.push(element('p', { className: 'notice', textContent: 'คุณหยุดงานนี้' }));
-  if (run.status === 'failed') nodes.push(element('p', { className: 'notice', textContent: run.errorMessage }));
+  if (run.errorMessage) nodes.push(element('p', { className: 'notice', textContent: run.errorMessage }));
+  if (run === current.runs.at(-1) && run.kind === 'chat' && ['failed', 'stopped', 'quota_exhausted'].includes(run.status)) {
+    nodes.push(element('div', { className: 'retry' }, ...agents.filter((agent) => agent.available).map(({ name }) => {
+      const again = name === run.agent;
+      const button = element('button', { type: 'button', textContent: again ? 'ลองอีกครั้ง' : `ส่งข้อความเดิมให้ ${names[name]}` });
+      button.addEventListener('click', guard(async () => {
+        const { id } = current.chat;
+        button.disabled = true;
+        try {
+          await api('POST', `runs/${run.id}/retry`, { agent: name, model: again ? run.model ?? '' : '' });
+        } finally {
+          await openChat(id);
+        }
+      }));
+      return button;
+    })));
+  }
   nodes.push(...fileNodes(run, events));
   if (run.status === 'queued') {
     const { queuePosition } = events.findLast((event) => event.type === 'status')?.payload ?? {};
@@ -209,6 +225,7 @@ function listen(after) {
     }
     if (event.type === 'status') {
       $('live').textContent = { queued: 'งานรอคิว', running: 'AI เริ่มทำงาน' }[event.payload.status] ?? 'AI หยุดทำงานแล้ว';
+      if (!['queued', 'running'].includes(event.payload.status)) guard(showQuota)();
       return openChat(event.chatId);
     }
     if (current.events.some((known) => known.id === event.id)) return;
@@ -330,6 +347,17 @@ document.addEventListener('visibilitychange', guard(async () => {
   else if (current) await openChat(current.chat.id);
 }));
 
+const span = (minutes) => (minutes % 1440 ? `${Math.round(minutes / 60)} ชั่วโมง` : `${minutes / 1440} วัน`);
+async function showQuota() {
+  const quota = await api('GET', 'quota');
+  $('quota').replaceChildren(...agents.filter((agent) => agent.available).map(({ name }) => element('li', {
+    textContent: quota[name]?.windows.length
+      ? `${names[name]} ${quota[name].windows.map(({ minutes, usedPercent, resetsAt }) =>
+        `ใช้ไป ${Math.round(usedPercent)}% ของรอบ ${span(minutes)}${resetsAt ? ` เริ่มใหม่ ${new Date(resetsAt).toLocaleString('th-TH', { dateStyle: 'medium', timeStyle: 'short' })}` : ''}`).join(', ')}`
+      : `${names[name]} ไม่ทราบโควตา`,
+  })));
+}
+
 function showAgents(status) {
   agents = status.agents;
   const chosen = $('agent').value;
@@ -349,6 +377,7 @@ $('check-again').addEventListener('click', guard(async () => {
   $('check-again').disabled = true;
   try {
     showAgents(await api('POST', 'status'));
+    guard(showQuota)();
     $('live').textContent = 'ตรวจแล้ว';
     if (current) draw();
   } finally {
@@ -358,6 +387,7 @@ $('check-again').addEventListener('click', guard(async () => {
 
 await guard(async () => {
   const available = showAgents(await api('GET', 'status'));
+  guard(showQuota)();
   $('app').hidden = false;
   const chats = await loadChats();
   const wanted = chats.find((chat) => `#${chat.id}` === location.hash) ?? chats[0];
