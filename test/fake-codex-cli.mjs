@@ -10,7 +10,11 @@ appendFileSync(join(folder, 'calls.jsonl'), `${JSON.stringify({ args, env: proce
 
 if (args[0] === '--version') console.log('codex-cli 9.9.9');
 else if (args[0] === 'login') process.exit(mode === 'signed-out' ? 1 : 0);
-else if (args[0] === 'sandbox') {
+else if (args[0] === 'sandbox' && args.at(-2) === 'zsh') { // The read-only check.
+  console.log(readFileSync('file.txt', 'utf8'));
+  writeFileSync(join(args.at(-1), 'ok'), '');
+  if (mode === 'review-writes') writeFileSync('new.txt', '');
+} else if (args[0] === 'sandbox') {
   const [runDir, outside, port, attachment] = args.slice(-4);
   if (mode !== 'no-attachment') console.log(readFileSync(attachment, 'utf8'));
   if (mode === 'edits-attachment') writeFileSync(attachment, 'x');

@@ -47,9 +47,11 @@
             <label for="model">รุ่น</label>
             <input id="model" maxlength="64" pattern="[A-Za-z0-9._\[\]\-]*" placeholder="ค่าเริ่มต้น" autocomplete="off" spellcheck="false">
             <span id="hint">⌘ Enter เพื่อส่ง</span>
+            <button id="review" type="button" aria-describedby="review-problem"></button>
             <button id="stop" type="button" hidden>หยุด</button>
             <button id="send" type="submit">ส่ง</button>
           </div>
+          <p id="review-problem" class="notice"></p>
         </form>
       </section>
     </main>

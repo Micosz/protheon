@@ -14,7 +14,8 @@ export function buildPrompt(db: Db, run: {
   request: string;
   runDir: string;
 }): { prompt: string; omitted: number } {
-  const seen = run.promptSeq === null ? 0 : db.get<{ seen_seq: number }>(
+  const seen = run.promptSeq === null ? 0 : // A review reads the whole chat.
+    db.get<{ seen_seq: number }>(
     'SELECT seen_seq FROM agent_state WHERE chat_id = ? AND agent = ?', run.chatId, run.agentName)?.seen_seq ?? 0;
   const records = db.all<{ seq: number; author: string; kind: string; partial: number; text: string }>(
     `SELECT m.seq, m.author, m.kind, m.partial, m.text FROM messages m JOIN runs r ON r.id = m.run_id
