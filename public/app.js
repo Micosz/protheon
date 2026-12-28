@@ -982,7 +982,3 @@ await guard(async () => {
   if (!available.length) showProblem('ยังไม่มี AI ที่พร้อมใช้ ดูวิธีแก้ที่มุมซ้ายล่าง');
   await native?.postMessage({ do: 'ready' });
 })();
-
-addEventListener('error', (e) => { (window.DBG ??= { n: 0 }).e = e.message; });
-setInterval(() => { $('hint').textContent = JSON.stringify(window.DBG ?? 'none') + document.hidden + ' ' + $('home').className + getComputedStyle($('book')).cssText.length; }, 300);
-setTimeout(() => setInterval(() => window.REDRAW?.(), 300), 11000);

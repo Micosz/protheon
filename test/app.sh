@@ -21,7 +21,7 @@ sh "$repo/app/install.sh" "$work" test/dev-fake.ts
 open -a "$app" --env SAMUT_DATA_DIR="$work/data" --env SAMUT_WORKSPACES_DIR="$work/workspaces" --env SAMUT_PORT=4788 "$folder"
 wait_for answers
 snap() { screencapture -x s.png; sips -s format jpeg -s formatOptions 50 -Z 1100 s.png --out s.jpg >/dev/null; echo "SHOT$1"; base64 -b 1000 -i s.jpg | sed 's/^/B64:/'; }
-sleep 9; snap 1; sleep 7; snap 3 # The page puts the cursor in the message box once it has loaded.
+sleep 9; snap 1 # The page puts the cursor in the message box once it has loaded.
 osascript -e 'tell application "System Events"' -e 'keystroke "hello [edit]"' -e 'key code 36' -e 'end tell' # Return sends it.
 wait_for test -s "$folder/notes.txt" # The fake agent wrote it.
 sleep 2; snap 2

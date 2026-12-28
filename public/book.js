@@ -84,8 +84,11 @@ function multiply(a, b) {
 
 /** Returns null when WebGL 2 is missing. The page then keeps its still picture. */
 export function createBook(canvas, onPick) {
-  const gl = canvas.getContext('webgl2', { antialias: true, alpha: true, powerPreference: 'low-power' });
+  // The scene is drawn on a canvas of its own and copied: WKWebView on the macOS test machines draws WebGL but never shows its layer.
+  const scene = document.createElement('canvas');
+  const gl = scene.getContext('webgl2', { antialias: true, alpha: true, powerPreference: 'low-power' });
   if (!gl) return null;
+  const picture = canvas.getContext('2d');
   const program = gl.createProgram();
   for (const [type, source] of [[gl.VERTEX_SHADER, vertex], [gl.FRAGMENT_SHADER, fragment]]) {
     const shader = gl.createShader(type);
@@ -212,7 +215,7 @@ export function createBook(canvas, onPick) {
     const scale = Math.min(devicePixelRatio, 2);
     const [w, h] = [Math.round(canvas.clientWidth * scale), Math.round(canvas.clientHeight * scale)];
     if (!w || !h) return;
-    if (canvas.width !== w || canvas.height !== h) Object.assign(canvas, { width: w, height: h });
+    if (canvas.width !== w || canvas.height !== h) for (const each of [canvas, scene]) Object.assign(each, { width: w, height: h });
     gl.viewport(0, 0, w, h);
     gl.clearColor(0, 0, 0, 0);
     gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
@@ -225,9 +228,8 @@ export function createBook(canvas, onPick) {
     gl.uniform1f(at.written, written);
     gl.uniform1f(at.hovered, hovered);
     gl.drawArraysInstanced(gl.TRIANGLES, 0, grid.length / 2, PANELS);
-    let c2 = document.getElementById('dbg'); if (!c2) { c2 = document.createElement('canvas'); c2.id = 'dbg'; c2.width = 300; c2.height = 160; document.body.append(c2); c2.style.cssText = 'position:fixed;right:0;top:0;z-index:99'; } c2.getContext('2d').drawImage(canvas, 0, 0, 300, 160); window.REDRAW = draw;
-    const D = (window.DBG ??= { n: 0 }); D.n++; D.size = [w, h]; D.unf = unfolded; D.wr = written; D.t = Math.round(performance.now());
-    const px = new Uint8Array(4 * 9); for (let i = 0; i < 9; i++) { const one = new Uint8Array(4); gl.readPixels(Math.round(w * .5), Math.round(h * (i + .5) / 9), 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, one); px.set(one, i * 4); } D.px = [...px].join(','); D.err = gl.getError(); D.lost = gl.isContextLost();
+    picture.clearRect(0, 0, w, h);
+    picture.drawImage(scene, 0, 0);
   }
 
   function step(now) {
@@ -281,7 +283,7 @@ export function createBook(canvas, onPick) {
   });
   canvas.addEventListener('pointerleave', () => { hovered = -1; pointer.toX = 0.25; pointer.toY = 0.3; wake(); });
   canvas.addEventListener('click', (event) => { const leaf = leafAt(event); if (leaf >= 0) onPick(chats[leaf].id); });
-  canvas.addEventListener('webglcontextlost', () => { showing = false; canvas.hidden = true; });
+  scene.addEventListener('webglcontextlost', () => { showing = false; canvas.hidden = true; });
   document.addEventListener('visibilitychange', wake);
   new ResizeObserver(() => { if (showing) { draw(); wake(); } }).observe(canvas);
 
@@ -295,7 +297,7 @@ export function createBook(canvas, onPick) {
         write();
         book.ready = true;
       }
-      wake(); (window.DBG ??= { n: 0 }).shown = performance.now() | 0; const e = gl.getExtension('WEBGL_debug_renderer_info'); window.DBG.r = e && gl.getParameter(e.UNMASKED_RENDERER_WEBGL);
+      wake();
     },
     /** Folds the book away. Resolves once it is closed. */
     hide: () => new Promise((resolve) => {
