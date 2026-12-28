@@ -60,6 +60,12 @@ function readTitle(value: unknown): string {
   return value.trim();
 }
 
+function readModel(value: unknown): string | null {
+  if (value === undefined || value === '') return null;
+  if (typeof value !== 'string' || !/^[A-Za-z0-9._\[\]-]{1,64}$/.test(value)) throw bad('ชื่อรุ่นไม่ถูกต้อง');
+  return value;
+}
+
 export async function startServer(options: ServerOptions) {
   const db = openDb(options.dataDir);
   const rules: WorkspaceRules = {
@@ -205,7 +211,9 @@ export async function startServer(options: ServerOptions) {
         if (body.agent !== 'claude' && body.agent !== 'codex') throw bad('กรุณาเลือก AI');
         if (typeof body.text !== 'string' || !body.text.trim()) throw bad('กรุณาพิมพ์ข้อความ');
         if (body.text.length > 200_000) throw new AppError(413, 'too_large', 'ข้อความยาวเกิน 200,000 ตัวอักษร');
-        return reply(202, { runId: await runner.send(chat.id, body.agent, body.text, body.attachmentIds ?? []) });
+        return reply(202, {
+          runId: await runner.send(chat.id, body.agent, { text: body.text, attachmentIds: body.attachmentIds ?? [], model: readModel(body.model) }),
+        });
       }
       case 'POST chats/:id/attachments':
         return reply(201, { attachment: await attachments.add(findChat(id!).id, req) });

@@ -19,7 +19,7 @@ export const testOptions = (root: string): ServerOptions => ({
   dataDir: join(root, 'data'),
   workspacesDir: join(root, 'workspaces'),
   port: 0,
-  agents: { codex: fakeCodex },
+  agents: { claude: fakeCodex, codex: fakeCodex },
   forbidden: [],
   stopDelayMs: 50,
 });

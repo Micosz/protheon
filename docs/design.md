@@ -200,7 +200,7 @@ Current user message:
 
 JSON encoding is required so a message cannot fake the end of the records. Leave the header out when there are no unseen messages.
 
-**Long history:** the records may use up to 100,000 characters. If they do not fit, keep the first user message and as many recent whole messages as fit. Write the complete records to `history.jsonl` in the run folder, which the agent may read, and name that file in the prompt. Show in the chat how many messages were left out. No extra model call is made. If the newest record alone is too long, put it only in the file.
+**Long history:** the records may use up to 100,000 characters. If they do not fit, keep the first unseen user message and as many recent whole messages as fit. Write the complete records to `history.jsonl` in the run folder, which the agent may read, and name that file in the prompt. Show in the chat how many messages were left out. No extra model call is made. If the newest record alone is too long, put it only in the file.
 
 ## 7. Agent adapters
 

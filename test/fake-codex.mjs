@@ -14,23 +14,24 @@ if (process.argv[2] === 'heartbeat') {
 } else {
   let prompt = '';
   for await (const chunk of process.stdin) prompt += chunk;
+  const request = prompt.split('\nCurrent user message:\n').at(-1);
   const at = process.argv.indexOf('resume');
   say({ type: 'thread.started', thread_id: at > 0 ? process.argv.at(-2) : randomUUID() });
   say({ type: 'turn.started' });
 
-  if (prompt.includes('[inspect]')) text(JSON.stringify({ args: process.argv.slice(2), env: process.env, cwd: process.cwd(), prompt }));
-  else if (prompt.includes('[edit]')) {
+  if (request.includes('[inspect]')) text(JSON.stringify({ args: process.argv.slice(2), env: process.env, cwd: process.cwd(), prompt }));
+  else if (request.includes('[edit]')) {
     appendFileSync('notes.txt', 'แก้โดย AI จำลอง\n');
     text('แก้ notes.txt แล้ว');
-  } else if (prompt.includes('[run]')) {
-    execFileSync('/bin/sh', ['-c', prompt.split('[run]')[1]]);
+  } else if (request.includes('[run]')) {
+    execFileSync('/bin/sh', ['-c', request.split('[run]')[1]]);
     text('done');
-  } else if (prompt.includes('[fail]')) {
+  } else if (request.includes('[fail]')) {
     say({ type: 'error', message: 'fake failure' });
     say({ type: 'turn.failed', error: { message: 'fake failure' } });
     process.exit(1);
-  } else if (prompt.includes('[silent]')) process.exit(0);
-  else if (prompt.includes('[stubborn]')) {
+  } else if (request.includes('[silent]')) process.exit(0);
+  else if (request.includes('[stubborn]')) {
     process.on('SIGINT', () => {}).on('SIGTERM', () => {});
     spawn(process.execPath, [process.argv[1], 'heartbeat'], { stdio: 'inherit' });
     text('partial answer');
@@ -39,7 +40,7 @@ if (process.argv[2] === 'heartbeat') {
     const command = { id: 'item_1', type: 'command_execution', command: "/bin/zsh -lc 'ls'" };
     text(`รับข้อความแล้ว: ${prompt}`);
     say({ type: 'item.started', item: { ...command, aggregated_output: '', exit_code: null, status: 'in_progress' } });
-    if (prompt.includes('[slow]')) await sleep(5000);
+    if (request.includes('[slow]')) await sleep(5000);
     process.stdout.write('this line is not JSON\n');
     say({ type: 'something.new' });
     say({ type: 'item.completed', item: { ...command, aggregated_output: 'notes.txt\n', exit_code: 0, status: 'completed' } });

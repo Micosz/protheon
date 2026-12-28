@@ -6,6 +6,7 @@ import type { Agent, AgentName, Agents } from './agent.ts';
 import type { Attachments } from './attachments.ts';
 import type { Db } from './db.ts';
 import { AppError } from './errors.ts';
+import { buildPrompt } from './history.ts';
 import { childEnv, signalGroup, startTime, stopLeftover } from './process-group.ts';
 import type { Snapshots } from './snapshot.ts';
 import { overlaps, recheckWorkspace, type WorkspaceRules } from './workspace.ts';
@@ -25,7 +26,8 @@ type Job = {
   agentName: AgentName;
   agent: Agent;
   workspace: string;
-  text: string;
+  model: string | null;
+  rebuilt: boolean;
   started: boolean;
   launched: boolean;
   position?: number;
@@ -98,7 +100,7 @@ export function createRunner(options: {
     events.forEach(options.onEvent);
   }
 
-  async function send(chatId: string, agentName: AgentName, text: string, attachmentIds: unknown): Promise<string> {
+  async function send(chatId: string, agentName: AgentName, message: { text: string; attachmentIds: unknown; model: string | null }): Promise<string> {
     const agent = agents[agentName];
     if (!agent) throw new AppError(503, 'agent_missing', 'ยังใช้ AI ตัวนี้ไม่ได้');
     const { problem } = await agent.check();
@@ -115,13 +117,13 @@ export function createRunner(options: {
     const runId = randomUUID();
     db.transaction(() => {
       const now = Date.now();
-      db.run(`INSERT INTO runs (id, chat_id, agent, kind, status, created_at) VALUES (?, ?, ?, 'chat', 'queued', ?)`, runId, chatId, agentName, now);
-      db.run('UPDATE runs SET prompt_seq = ? WHERE id = ?', addMessage(chatId, runId, 'user', text, false), runId);
-      options.attachments.claim(chatId, attachmentIds, runId);
+      db.run(`INSERT INTO runs (id, chat_id, agent, model, kind, status, created_at) VALUES (?, ?, ?, ?, 'chat', 'queued', ?)`, runId, chatId, agentName, message.model, now);
+      db.run('UPDATE runs SET prompt_seq = ? WHERE id = ?', addMessage(chatId, runId, 'user', message.text, false), runId);
+      options.attachments.claim(chatId, message.attachmentIds, runId);
       db.run('UPDATE chats SET updated_at = ? WHERE id = ?', now, chatId);
     });
     jobs.set(runId, {
-      runId, chatId, agentName, agent, text, workspace: row.workspace, started: false, launched: false, done: Promise.withResolvers(),
+      runId, chatId, agentName, agent, model: message.model, workspace: row.workspace, rebuilt: false, started: false, launched: false, done: Promise.withResolvers(),
     });
     schedule();
     return runId;
@@ -158,7 +160,31 @@ export function createRunner(options: {
     }
   }
 
-  const complete = (job: Job, result: Result) => void saveChanges(job).then(() => settle(job, result));
+  async function complete(job: Job, result: Result) {
+    job.interrupt = undefined;
+    if (result.code === 'session_missing' && !job.rebuilt && !job.stopReason && await isUntouched(job)) {
+      job.rebuilt = true;
+      forgetSession(job);
+      if (!job.stopReason) return launch(job);
+      result = { status: 'stopped' };
+    }
+    await saveChanges(job);
+    settle(job, result);
+  }
+
+  const forgetSession = ({ chatId, agentName }: Job) =>
+    db.run('UPDATE agent_state SET session_id = NULL, seen_seq = 0 WHERE chat_id = ? AND agent = ?', chatId, agentName);
+
+  async function isUntouched({ runId, workspace }: Job) {
+    try {
+      const { before_snapshot: before } = db.get<{ before_snapshot: string }>('SELECT before_snapshot FROM runs WHERE id = ?', runId)!;
+      const { added, changed, deleted } = await snapshots.changes(workspace, before, (await snapshots.take(workspace)).id);
+      return !added.length && !changed.length && !deleted.length;
+    } catch (error) {
+      console.error(error);
+      return false;
+    }
+  }
 
   function settle(job: Job, result: Result) {
     finish(job.chatId, job.runId, job.agentName, result, job.launched);
@@ -210,11 +236,25 @@ export function createRunner(options: {
       'SELECT session_id FROM agent_state WHERE chat_id = ? AND agent = ?', chatId, agentName)?.session_id ?? null;
     const { prompt_seq } = db.get<{ prompt_seq: number }>('SELECT prompt_seq FROM runs WHERE id = ?', runId)!;
     const attachments = options.attachments.paths(chatId, prompt_seq);
-    const { file, args, env } = agent.command({ sessionId: resumed, runDir, network: Boolean(readChat(chatId)!.network), attachments });
+    const { file, args, env } = agent.command({ sessionId: resumed, runDir, network: Boolean(readChat(chatId)!.network), attachments, model: job.model });
+    const { text } = db.get<{ text: string }>('SELECT text FROM messages WHERE chat_id = ? AND seq = ?', chatId, prompt_seq)!;
+    const { prompt, omitted } = buildPrompt(db, {
+      chatId, agentName, runDir, promptSeq: prompt_seq,
+      request: attachments.length
+        ? `${text}\n\nFiles attached to this message (read-only):\n${attachments.map((path) => `- ${path}`).join('\n')}`
+        : text,
+    });
 
-    db.run("UPDATE runs SET status = 'running', started_at = ? WHERE id = ?", Date.now(), runId);
-    options.onEvent(saveEvent(chatId, runId, 'status', { status: 'running' }));
-    job.launched = true;
+    if (!job.launched) {
+      db.run("UPDATE runs SET status = 'running', started_at = ? WHERE id = ?", Date.now(), runId);
+      options.onEvent(saveEvent(chatId, runId, 'status', { status: 'running' }));
+      job.launched = true;
+    }
+    if (omitted) {
+      options.onEvent(saveEvent(chatId, runId, 'notice', {
+        code: 'history_omitted', message: `ประวัติยาวเกินไป จึงย่อให้ AI โดยเว้น ${omitted} ข้อความ แต่ AI เปิดอ่านฉบับเต็มได้`,
+      }));
+    }
     const child = spawn(file, args, { cwd: job.workspace, env: { ...childEnv(runDir), ...env }, detached: true, stdio: ['pipe', 'pipe', 'pipe'] });
     const { pid } = child;
     // The prompt is sent only after the ID is saved, so an agent that Samut cannot find later never got work.
@@ -223,6 +263,7 @@ export function createRunner(options: {
     let sessionId: string | null = null;
     let completed = false;
     let failure: string | undefined;
+    let heard = false;
     let stderr = '';
     let ended = false;
     const timers: NodeJS.Timeout[] = [];
@@ -245,6 +286,7 @@ export function createRunner(options: {
         return;
       }
       for (const output of agent.parse(parsed)) {
+        heard = true;
         if (output.type === 'session') sessionId = output.sessionId;
         else if (output.type === 'completed') completed = true;
         else if (output.type === 'failed') failure = output.message;
@@ -269,12 +311,12 @@ export function createRunner(options: {
       ended = true;
       timers.forEach(clearTimeout);
       readLine(rest);
-      if (job.stopReason === 'stopped') complete(job, { status: 'stopped' });
-      else if (job.stopReason === 'timeout') complete(job, { status: 'failed', code: 'timeout', message: 'งานใช้เวลานานเกินกำหนด จึงถูกหยุด' });
-      else if (resumed && !sessionId && exitCode !== 0) complete(job, { status: 'failed', code: 'session_missing', message: 'AI เปิดบทสนทนาเดิมไม่ได้ ส่งข้อความอีกครั้งเพื่อเริ่มบทสนทนาใหม่' });
-      else if (failure !== undefined || exitCode !== 0) complete(job, { status: 'failed', code: 'agent_failed', message: failure || stderr.trim().split('\n').at(-1) || 'AI หยุดทำงานก่อนเสร็จ' });
-      else if (!completed) complete(job, { status: 'failed', code: 'bad_output', message: 'อ่านคำตอบจาก AI ไม่ได้' });
-      else complete(job, { status: 'succeeded', sessionId });
+      if (job.stopReason === 'stopped') void complete(job, { status: 'stopped' });
+      else if (job.stopReason === 'timeout') void complete(job, { status: 'failed', code: 'timeout', message: 'งานใช้เวลานานเกินกำหนด จึงถูกหยุด' });
+      else if (resumed && !heard && exitCode !== 0) void complete(job, { status: 'failed', code: 'session_missing', message: 'AI เปิดบทสนทนาเดิมไม่ได้ ส่งข้อความอีกครั้งเพื่อเริ่มบทสนทนาใหม่' });
+      else if (failure !== undefined || exitCode !== 0) void complete(job, { status: 'failed', code: 'agent_failed', message: failure || stderr.trim().split('\n').at(-1) || 'AI หยุดทำงานก่อนเสร็จ' });
+      else if (!completed) void complete(job, { status: 'failed', code: 'bad_output', message: 'อ่านคำตอบจาก AI ไม่ได้' });
+      else void complete(job, { status: 'succeeded', sessionId });
     };
     child.on('error', (error) => {
       console.error(`[${agentName}]`, error.message);
@@ -286,9 +328,7 @@ export function createRunner(options: {
       timers.push(setTimeout(() => { child.stdout.destroy(); child.stderr.destroy(); }, 1000));
     });
     child.on('close', end);
-    child.stdin.end(attachments.length
-      ? `${job.text}\n\nFiles attached to this message (read-only):\n${attachments.map((path) => `- ${path}`).join('\n')}`
-      : job.text);
+    child.stdin.end(prompt);
   }
 
   async function recover() {

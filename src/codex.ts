@@ -110,14 +110,14 @@ export function createCodex(dataDir: string): Agent {
   return {
     check,
     parse: parseCodex,
-    command: ({ sessionId, ...access }) => ({
+    command: ({ sessionId, model, ...access }) => ({
       file: 'codex',
       args: [
         'exec', ...(sessionId ? ['resume'] : []),
         ...access.attachments.filter((path) => /\.(png|jpe?g|gif|webp)$/i.test(path)).map((path) => `--image=${path}`),
         '--json', '--strict-config', '--ignore-user-config', '--ignore-rules', '--skip-git-repo-check', ...disabled,
         '-c', 'approval_policy="never"', '-c', 'web_search="cached"', ...permissionArgs(access),
-        ...(sessionId ? [sessionId] : []), '-',
+        ...(model ? [`--model=${model}`] : []), ...(sessionId ? [sessionId] : []), '-',
       ],
       env: { CODEX_HOME: home },
     }),

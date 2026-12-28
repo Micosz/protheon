@@ -12,7 +12,7 @@ export type RunAccess = { runDir: string; network: boolean; attachments: string[
 export type Agent = {
   /** Installed, sandboxed and signed in? Runs before every run, so a CLI update cannot weaken the sandbox unnoticed. */
   check(): Promise<AgentStatus>;
-  command(run: RunAccess & { sessionId: string | null }): { file: string; args: string[]; env?: Record<string, string> };
+  command(run: RunAccess & { sessionId: string | null; model: string | null }): { file: string; args: string[]; env?: Record<string, string> };
   parse(line: unknown): AgentOutput[];
 };
 export type Agents = Partial<Record<AgentName, Agent>>;
