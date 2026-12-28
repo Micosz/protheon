@@ -96,6 +96,13 @@ test('CLI failures are readable', async (t) => {
   assert.deepEqual([failed.errorCode, failed.errorMessage], ['agent_failed', 'Error: invalid permission profile']);
 });
 
+test('the models come from the CLI, with their versions', async (t) => {
+  const app = await startCodex(t);
+  const { codex } = (await app.request('GET', 'models')).body;
+  assert.deepEqual(codex[0], { id: 'gpt-6.3-astra', family: 'Astra', version: '6.3', about: 'Most capable', efforts: ['low', 'max'], standard: true });
+  assert.deepEqual(codex.slice(1).map((model: any) => [model.id, model.family, model.version]), [['gpt-5.5', 'GPT', '5.5'], ['odd', 'Odd', '']]);
+});
+
 test('running out of quota has its own status, and the message can go to the other agent', async (t) => {
   const app = await startCodex(t);
   const chat = await app.createChat();

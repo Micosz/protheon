@@ -3,8 +3,9 @@ import { createWater } from './water.js';
 
 const $ = (id) => document.getElementById(id);
 const names = { user: 'You', claude: 'Claude', codex: 'Codex' };
-const models = { claude: [['opus', 'Opus'], ['sonnet', 'Sonnet'], ['haiku', 'Haiku'], ['fable', 'Fable']], codex: [] };
-const efforts = { low: 'Low effort', medium: 'Medium effort', high: 'High effort', xhigh: 'Extra effort', max: 'Max effort' };
+let models = {}; // What each agent offers. Empty until its CLI has answered.
+const chosen = { claude: { model: '', effort: '' }, codex: { model: '', effort: '' } };
+const efforts = { low: 'Low', medium: 'Medium', high: 'High', xhigh: 'Extra', max: 'Max' };
 const tools = {
   Read: ['Reading', 'Read'], Glob: ['Finding files', 'Found files'], Grep: ['Searching in files', 'Searched files for'], WebSearch: ['Searching the web', 'Searched the web for'],
   Edit: ['Editing', 'Edited'], Write: ['Writing a file', 'Wrote'], NotebookEdit: ['Editing', 'Edited'],
@@ -297,7 +298,7 @@ const atEnd = () => $('log').scrollHeight - $('log').scrollTop - $('log').client
 function runNode(run) {
   const { messages, events, attachments } = current;
   const mine = messages.filter((message) => message.runId === run.id);
-  const label = [run.kind === 'review' && 'Review', run.model, efforts[run.effort]].filter(Boolean).join(' · ');
+  const label = [run.kind === 'review' && 'Review', run.model && modelName(run.model), run.effort && `${efforts[run.effort]} effort`].filter(Boolean).join(' · ');
   const asked = mine.find((message) => message.author === 'user');
   return element('section', { className: 'turn' },
     element('p', { className: 'time' }, element('time', { textContent: when(run.createdAt) })),
@@ -402,16 +403,56 @@ function drawPickers() {
     input.addEventListener('change', () => { agent = name; drawPickers(); });
     return element('label', { className: name, title: problem?.message ?? '' }, input, names[name]);
   }));
-  $('model').replaceChildren(...[['', 'Model'], ...models[agent], ['other', 'Other model…']].map(([value, textContent]) => element('option', { value, textContent })));
-  $('effort').replaceChildren(...[['', 'Effort'], ...Object.entries(efforts).filter(([value]) => value !== 'max' || agent === 'claude')]
-    .map(([value, textContent]) => element('option', { value, textContent })));
-  $('model-name').hidden = true;
-  $('model-name').value = '';
+  drawTuner();
 }
-$('model').addEventListener('change', () => {
-  $('model-name').hidden = $('model').value !== 'other';
-  if ($('model').value === 'other') $('model-name').focus();
-});
+
+/* The model and effort of the next message */
+
+const nameOf = ({ family, version }) => `${family} ${version}`.trim();
+const modelName = (id) => {
+  const known = Object.values(models).flat().find((model) => model.id === id);
+  return known ? nameOf(known) : id;
+};
+function drawTuner() {
+  const mine = chosen[agent];
+  const offered = models[agent] ?? [];
+  const standard = offered.find((model) => model.standard);
+  const other = mine.model && !offered.some((model) => model.id === mine.model);
+  const using = offered.find((model) => model.id === mine.model) ?? (mine.model ? null : standard);
+  const levels = Object.keys(efforts).filter((level) => !using || using.efforts.includes(level));
+  if (!levels.includes(mine.effort)) mine.effort = '';
+
+  const focused = $('tuner').contains(document.activeElement) && document.activeElement.id;
+  const option = (kind, value, label) => {
+    const input = element('input', { type: 'radio', name: `next-${kind}`, id: `${kind}-${value || 'standard'}`, value, className: 'unseen', checked: value === mine[kind] });
+    input.addEventListener('change', () => { mine[kind] = value; drawTuner(); });
+    return element('label', {}, input, label);
+  };
+  const row = (name, about, ...options) => element('div', { className: 'family' }, element('p', {}, element('b', { textContent: name }), element('small', { textContent: about })), element('div', {}, ...options));
+  const custom = element('input', { id: 'model-name', ariaLabel: 'Name of another model', maxLength: 64, placeholder: 'Another model by its full name', autocomplete: 'off', spellcheck: false, value: other ? mine.model : '' });
+  custom.addEventListener('change', () => { mine.model = custom.value.trim(); drawTuner(); });
+  $('models').replaceChildren($('models').querySelector('legend'),
+    row('Default', standard ? `Now ${nameOf(standard)}` : `Chosen by ${names[agent]}`, option('model', '', 'Auto')),
+    ...[...new Set(offered.map((model) => model.family))].map((family) => {
+      const versions = offered.filter((model) => model.family === family);
+      return row(family, versions[0].about, ...versions.map(({ id, version }) => option('model', id, version || 'Latest')));
+    }), custom);
+  $('efforts').hidden = !levels.length;
+  $('efforts').replaceChildren($('efforts').querySelector('legend'), ...['', ...levels].map((level) => option('effort', level, efforts[level] ?? 'Auto')));
+  if (focused) $(focused)?.focus();
+  $('tuned').textContent = [mine.model ? modelName(mine.model) : standard ? nameOf(standard) : 'Model', efforts[mine.effort]].filter(Boolean).join(' · ');
+}
+/** Opens upward from its button, inside the window. */
+function placeTuner() {
+  const [button, bar] = [$('tune').getBoundingClientRect(), $('desk').getBoundingClientRect()];
+  const width = Math.min(400, bar.width - 24);
+  Object.assign($('tuner').style, {
+    width: `${width}px`, bottom: `${innerHeight - button.top + 10}px`, maxHeight: `${button.top - 48}px`,
+    left: `${Math.max(bar.left + 12, Math.min(button.right - width, bar.right - 12 - width))}px`,
+  });
+}
+$('tuner').addEventListener('beforetoggle', (event) => { if (event.newState === 'open') placeTuner(); });
+addEventListener('resize', () => { if ($('tuner').matches(':popover-open')) placeTuner(); });
 
 /** A folder that Samut made is named by an ID, which says nothing. */
 const ownFolder = (path) => /\/[0-9a-f-]{36}$/.test(path);
@@ -463,7 +504,6 @@ function openApp() {
   let [ready, shown, hurry, last] = [0, 0, false, performance.now()];
   const hasten = () => { hurry = true; };
   document.body.classList.add('entering', 'wide');
-  document.documentElement.style.setProperty('--desk', `${$('desk').offsetLeft}px`);
   water = createWater($('water'));
   if (water) $('home').classList.add('drawn');
   for (const type of ['pointerdown', 'keydown']) addEventListener(type, hasten);
@@ -789,7 +829,7 @@ $('composer').addEventListener('submit', guard(async (event) => {
   const text = $('text').value;
   if (!text.trim() || sending || $('send').disabled) return;
   if (!agents.some((item) => item.name === agent && item.available)) throw new Error('No agent is ready yet. The bottom of the sidebar says what to do');
-  const choice = { agent, model: $('model').value === 'other' ? $('model-name').value.trim() : $('model').value, effort: $('effort').value };
+  const choice = { agent, ...chosen[agent] };
   sending = true;
   drawComposer();
   let id = current?.chat.id;
@@ -903,7 +943,22 @@ $('search').addEventListener('input', () => {
 });
 $('search').addEventListener('keydown', (event) => { if (event.key === 'Escape') closeSearch(); });
 $('search').addEventListener('blur', () => { if (!$('search').value) closeSearch(); });
-const toggleNav = () => document.body.classList.toggle(innerWidth <= 860 ? 'nav-open' : 'nav-closed');
+const narrow = matchMedia('(max-width: 860px)');
+function toggleNav() {
+  document.body.classList.remove('nav-peek');
+  document.body.classList.toggle(narrow.matches ? 'nav-open' : 'nav-closed');
+  if (!narrow.matches) guardQuietly(() => api('PATCH', 'settings', { sidebar: document.body.classList.contains('nav-closed') ? 'closed' : 'open' }))();
+}
+/** A closed side bar comes out over the page while the mouse is on it. */
+let hiding;
+for (const id of ['edge', 'nav']) {
+  $(id).addEventListener('pointerenter', (event) => {
+    clearTimeout(hiding);
+    if (id === 'edge' && event.pointerType === 'mouse' && !event.buttons) document.body.classList.add('nav-peek');
+  });
+  $(id).addEventListener('pointerleave', () => { hiding = setTimeout(() => document.body.classList.remove('nav-peek'), 220); }); // A hand can slip.
+}
+$('desk').addEventListener('pointerdown', () => document.body.classList.remove('nav-open'));
 $('toggle-nav').addEventListener('click', toggleNav);
 $('show-nav').addEventListener('click', toggleNav);
 /** Samut.app has these in its menu. */
@@ -918,6 +973,11 @@ document.addEventListener('keydown', (event) => {
 /* Quota, devices and settings */
 
 const span = (minutes) => (minutes % 1440 ? `${Math.round(minutes / 60)} h` : `${minutes / 1440} d`);
+async function loadModels() {
+  models = await api('GET', 'models');
+  drawTuner();
+  if (current) draw();
+}
 async function showQuota() {
   const quota = await api('GET', 'quota');
   $('quota').replaceChildren(...agents.filter((item) => item.available).map(({ name }) => {
@@ -1077,8 +1137,10 @@ await guard(async () => {
     opening?.step(0.1, 'Checking Claude and Codex');
     const status = await whenReady();
     setTheme(status.theme);
+    document.body.classList.toggle('nav-closed', status.sidebar === 'closed');
     available = showAgents(status);
     guard(showQuota)();
+    guardQuietly(loadModels)();
     opening?.step(0.85, 'Fetching your chats');
     await loadChats();
     await opening?.step(1, 'Ready');

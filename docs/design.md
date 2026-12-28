@@ -128,6 +128,7 @@ JSON in and out, with camelCase field names. Errors are `{"error":{"code":"...",
 |---|---|
 | `GET /api/status` | Agents (installed, signed in, sandbox check), lease and backup state |
 | `GET /api/quota` | Quota of each agent, or null. Separate because reading it can take seconds |
+| `GET /api/models` | The models each agent offers, each with its family, version and effort levels. Empty when its CLI does not say |
 | `POST /api/status` | Checks the agents again, then returns the same as `GET` |
 | `GET /api/chats?q=` | List, newest activity first. `q` searches titles and messages |
 | `POST /api/chats` | `{title?, workspace?}` |
@@ -147,7 +148,7 @@ JSON in and out, with camelCase field names. Errors are `{"error":{"code":"...",
 | `POST /api/runs/:id/restore` | `{undo?}`. Restores the files from before this run, or with `undo` from before its last restore |
 | `GET /api/events?after=<id>` | Server-sent events for all chats, from `run_events` |
 | `GET`, `PUT /api/settings` | Backup folder, daily backup |
-| `PATCH /api/settings` | `{theme}`: `dark`, `light` or `auto`. `GET /api/status` returns it |
+| `PATCH /api/settings` | `{theme?, sidebar?}`: `dark`, `light` or `auto`, and `open` or `closed`. `GET /api/status` returns both |
 | `POST /api/backups` | Back up now |
 | `POST /api/backups/restore` | `{backupId}` |
 | `POST /api/lease/takeover` | Take over from another device |
@@ -165,7 +166,7 @@ JSON in and out, with camelCase field names. Errors are `{"error":{"code":"...",
 | 500 | `internal`, `restore_failed`, `backup_failed` |
 | 503 | `starting`, `agent_missing`, `agent_signed_out`, `sandbox_failed` |
 
-Limits: message 200,000 characters, attachment 25 MB, 10 attachments per message, title 200 characters. `model` must match `^[A-Za-z0-9._\[\]-]{1,64}$`; when absent, the CLI chooses. `effort` is `low`, `medium`, `high` or `xhigh`, and for Claude also `max`.
+Limits: message 200,000 characters, attachment 25 MB, 10 attachments per message, title 200 characters. `model` must match `^[A-Za-z0-9._\[\]-]{1,64}$`; when absent, the CLI chooses. `effort` is `low`, `medium`, `high`, `xhigh` or `max`; the page offers the levels that the model has.
 
 Run `errorCode` values: `interrupted`, `timeout`, `agent_failed`, `bad_output`, `session_missing`, `snapshot_failed`, `sandbox_failed`, `workspace_missing`.
 
@@ -221,7 +222,7 @@ JSON encoding is required so a message cannot fake the end of the records. Leave
 
 ## 7. Agent adapters
 
-Each adapter does four things: `check()` (installed, signed in, version), `quota()`, `start(run)` and turning CLI output into these events:
+Each adapter does five things: `check()` (installed, signed in, version), `quota()`, `models()` (`model/list` of Codex's app server; for Claude the `initialize` control request, which names the newest version of each family, plus older versions listed in `src/claude.ts`), `start(run)` and turning CLI output into these events:
 
 | Event | Payload |
 |---|---|

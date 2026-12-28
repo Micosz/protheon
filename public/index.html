@@ -36,6 +36,7 @@
       <button id="open-settings" type="button"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 6h7M14 6h3M3 14h3M10 14h7M12 4v4M8 12v4"/></svg>Settings</button>
     </nav>
 
+    <div id="edge"></div>
     <main id="desk">
       <header id="bar">
         <button id="show-nav" class="icon" type="button" aria-label="Show the sidebar"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3.5 4.5h13v11h-13zM8 4.5v11"/></svg></button>
@@ -85,15 +86,15 @@
           <label class="chip" title="Let commands that the agent runs use the internet"><input id="network" class="unseen" type="checkbox"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 17a7 7 0 1 0 0-14 7 7 0 0 0 0 14zM3 10h14M10 3c4.500 4.500 4.500 9.500 0 14M10 3c-4.500 4.500-4.500 9.500 0 14"/></svg>Internet</label>
           <span class="space"></span>
           <fieldset id="agents"><legend class="unseen">Send to</legend></fieldset>
-          <label class="unseen" for="model">Model</label>
-          <select id="model"></select>
-          <input id="model-name" aria-label="Model name" maxlength="64" pattern="[A-Za-z0-9._\[\]\-]*" placeholder="Model name" autocomplete="off" spellcheck="false" hidden>
-          <label class="unseen" for="effort">Effort</label>
-          <select id="effort"></select>
+          <button id="tune" class="chip" type="button" popovertarget="tuner" title="Model and effort"><span id="tuned"></span><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M6 11.500l4-4 4 4"/></svg></button>
           <button id="stop" class="round" type="button" aria-label="Stop" title="Stop" hidden><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M6 6h8v8H6z" fill="currentColor"/></svg></button>
           <button id="send" class="round" type="submit" aria-label="Send" title="Send"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 16V4.500M5 9.500l5-5 5 5"/></svg></button>
         </div>
       </form>
+      <div id="tuner" popover role="dialog" aria-label="Model and effort">
+        <fieldset id="models"><legend>Model</legend></fieldset>
+        <fieldset id="efforts"><legend>Effort</legend></fieldset>
+      </div>
       <p id="hint">Enter sends, Shift Enter adds a line. Agents can make mistakes, so check their work.</p>
     </main>
 

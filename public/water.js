@@ -205,6 +205,7 @@ export function createWater(canvas) {
     return null;
   }
   gl.useProgram(program);
+  gl.enable(gl.SCISSOR_TEST);
   const at = (name) => gl.getUniformLocation(program, name);
   const places = Object.fromEntries(['size', 'pointer', 'time', 'open', 'night', 'origin', 'ring', 'ripples', 'sheets', 'turns', 'leaves', 'fish', 'wordAt'].map((name) => [name, at(name)]));
 
@@ -216,7 +217,7 @@ export function createWater(canvas) {
   const fish = Array.from({ length: FISH }, (_, i) => ({ x: i ? 0.8 : 0.2, y: 0.4, heading: i ? 3 : 0.3, stroke: i, speed: 0.05, toX: 0.5, toY: 0.5, until: 0 }));
   let sheets = [];
   let [wide, high] = [1, 1];
-  let left = 0; // How far the canvas reaches under the side bar while Samut opens.
+  let left = 0; // How far the canvas reaches under the side bar.
   let showing = false;
   let ready = false;
   let frame = 0;
@@ -322,6 +323,7 @@ export function createWater(canvas) {
     }
     const half = Math.min(span * 0.4, 0.62);
     gl.viewport(0, 0, w, h);
+    gl.scissor(open === 1 ? Math.max(0, left - 80) * scale : 0, 0, w, h); // Nothing shows under the side bar. It moves up to 80 points in a frame.
     gl.uniform2f(places.size, w, h);
     gl.uniform2f(places.pointer, pointer.x, pointer.y);
     gl.uniform1f(places.time, clock);
@@ -378,7 +380,14 @@ export function createWater(canvas) {
   });
   scene.addEventListener('webglcontextlost', () => { showing = false; canvas.hidden = true; });
   document.addEventListener('visibilitychange', wake);
-  new ResizeObserver(() => { if (showing) { measure(); wake(); draw(sharpness); } }).observe(canvas);
+  let size = 0;
+  new ResizeObserver(() => {
+    if (!showing) return;
+    measure();
+    wake();
+    // A new size empties the canvas. When only the side bar moves, the next frame is soon enough.
+    if (size !== (size = canvas.clientWidth * canvas.clientHeight) || still.matches) draw(sharpness);
+  }).observe(canvas.parentElement);
 
   async function begin() {
     if (!ready) {

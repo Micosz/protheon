@@ -5,11 +5,14 @@ import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { userInfo } from 'node:os';
 import { basename, dirname, join } from 'node:path';
-import type { Agent, AgentStatus, RunAccess } from './agent.ts';
+import type { Agent, AgentModel, AgentStatus, RunAccess } from './agent.ts';
 import { runToolCalls } from './claude-check.ts';
 import { createClaudeParser } from './claude-output.ts';
 import { AppError } from './errors.ts';
 import { childEnv } from './process-group.ts';
+
+// shortcut: the CLI lists only the newest version of each family. Add a version here when a newer one replaces it.
+const olderVersions: Record<string, string[]> = { Opus: ['5.5', '5', '4.8', '4.7'], Fable: ['5.1', '5'], Sonnet: ['5.5', '5'], Haiku: ['4.5'] };
 
 const kept = ['.git', '.codex', '.claude'];
 
@@ -64,9 +67,9 @@ const quote = (text: string) => `'${text.replaceAll("'", `'\\''`)}'`;
 export function createClaude(dataDir: string): Agent {
   const { parse, quota } = createClaudeParser(join(dataDir, 'claude-quota.json'));
 
-  const claude = (args: string[], env: Record<string, string>, cwd: string) => new Promise<{ missing: boolean; output: string }>((resolve) => {
+  const claude = (args: string[], env: Record<string, string>, cwd: string, input = 'check') => new Promise<{ missing: boolean; output: string }>((resolve) => {
     execFile('claude', args, { cwd, env: { ...childEnv(cwd), ...env }, timeout: 20_000, killSignal: 'SIGKILL', maxBuffer: 10_000_000 },
-      (error, stdout) => resolve({ missing: error?.code === 'ENOENT', output: stdout.trim() })).stdin?.end('check');
+      (error, stdout) => resolve({ missing: error?.code === 'ENOENT', output: stdout.trim() })).stdin?.end(input);
   });
 
   /** Tries everything a run must not do. What happened is read from the files and the tool results, not from exit codes. */
@@ -141,9 +144,33 @@ for d in ${kept.join(' ')}; do mkdir $d; echo x > $d/planted; done
     }
   }
 
+  /** The question the Agent SDK asks for its supportedModels(). It uses no quota. */
+  async function models(): Promise<AgentModel[] | null> {
+    const { output } = await claude(['-p', '--safe-mode', '--strict-mcp-config', '--setting-sources', '', '--tools', '', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose'],
+      {}, dataDir, `${JSON.stringify({ type: 'control_request', request_id: 'models', request: { subtype: 'initialize' } })}\n`);
+    try {
+      const answer = output.split('\n').map((line) => JSON.parse(line)).find((line) => line.type === 'control_response').response.response;
+      const standard = answer.models.find((model: any) => model.value === 'default')?.resolvedModel;
+      return answer.models.filter((model: any) => model.value !== 'default').flatMap((model: any) => {
+        const id = String(model.resolvedModel ?? model.value);
+        const family = String(model.displayName);
+        const version = /-(\d+(?:-\d{1,2})?)(?!\d)/.exec(id)?.[1]?.replace('-', '.') ?? '';
+        // "Fable 5.2 · For your toughest challenges · $8/$40 per Mtok": the version and the price are shown elsewhere or not charged.
+        const about = String(model.description ?? '').split(' · ').slice(1).filter((part) => !part.includes('$')).join(' · ');
+        const newest = { id, family, version, about, efforts: model.supportedEffortLevels ?? [], standard: id === standard };
+        return [newest, ...(olderVersions[family] ?? []).filter((older) => Number(older) < Number(version)).map((older) => ({
+          ...newest, id: `claude-${family.toLowerCase()}-${older.replace('.', '-')}`, version: older, standard: false, efforts: family === 'Haiku' ? [] : newest.efforts,
+        }))];
+      });
+    } catch {
+      return null;
+    }
+  }
+
   return {
     check,
     quota: async () => quota(),
+    models,
     parse,
     command: ({ sessionId, model, effort, ...access }) => {
       // Claude stops protecting files outside a folder with one of these in its path, so it refuses every command there.

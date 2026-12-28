@@ -210,9 +210,12 @@ test('chats can be searched, starred and sent with a thinking level', async (t) 
 
   assert.equal((await app.request('PATCH', `chats/${first.id}`, { starred: true })).body.chat.starred, true);
   assert.equal((await app.request('PATCH', `chats/${first.id}`, { title: 'ใหม่' })).body.chat.starred, true);
-  assert.equal((await app.send(first.id, 'x', { effort: 'max' })).status, 400); // Only Claude has it.
+  assert.equal((await app.send(first.id, 'x', { effort: 'huge' })).status, 400);
 
   assert.equal((await app.request('GET', 'status')).body.theme, 'light');
   assert.equal((await app.request('PATCH', 'settings', { theme: 'dark' })).body.theme, 'dark');
   assert.equal((await app.request('PATCH', 'settings', { theme: 'pink' })).status, 400);
+  assert.equal((await app.request('PATCH', 'settings', { sidebar: 'closed' })).body.sidebar, 'closed');
+  assert.deepEqual((({ theme, sidebar }) => [theme, sidebar])((await app.request('GET', 'status')).body), ['dark', 'closed']);
+  assert.equal((await app.request('PATCH', 'settings', { backupDir: '/' })).status, 400);
 });
