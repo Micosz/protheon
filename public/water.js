@@ -346,9 +346,9 @@ export function createWater(canvas) {
     const [x, y] = [(event.clientX - box.left) / high, (event.clientY - box.top) / high];
     pointer.toX = (x / (wide / high)) * 2 - 1;
     pointer.toY = y * 2 - 1;
-    if (Math.hypot(x - dropped[0], y - dropped[1]) > 0.07) {
+    if (Math.hypot(x - dropped[0], y - dropped[1]) > 0.12) {
       dropped = [x, y];
-      drop(x, y, 0.4);
+      drop(x, y, 0.09); // Many of these overlap in one quick stroke.
     }
     wake();
   });
@@ -385,7 +385,7 @@ export function createWater(canvas) {
     nudge() {
       if (still.matches) return;
       const span = wide / high;
-      drop(span * (0.3 + Math.random() * 0.4), 0.74, 0.9);
+      drop(span * (0.3 + Math.random() * 0.4), 0.74, 0.12);
       fish.forEach((one, i) => Object.assign(one, { toX: span * (i ? 0.62 : 0.38), toY: 0.52, until: clock + 4 }));
       wake();
     },
