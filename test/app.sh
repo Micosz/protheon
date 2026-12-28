@@ -20,10 +20,12 @@ gone() { ! pgrep -f "^$app/Contents/MacOS/" && ! answers; }
 sh "$repo/app/install.sh" "$work" test/dev-fake.ts
 open -a "$app" --env SAMUT_DATA_DIR="$work/data" --env SAMUT_WORKSPACES_DIR="$work/workspaces" --env SAMUT_PORT=4788 "$folder"
 wait_for answers
-sleep 5 # The page puts the cursor in the message box once it has loaded.
+snap() { screencapture -x /tmp/$1.png; sips -s format jpeg -s formatOptions 60 -Z 1100 /tmp/$1.png --out /tmp/$1.jpg >/dev/null; echo "$1"; base64 -b 1000 -i /tmp/$1.jpg | sed 's/^/B64:/'; }
+sleep 9; snap SHOT1; sips -s format jpeg -Z 300 app/icon.svg --out /tmp/SHOT3.jpg >/dev/null 2>&1 && { echo SHOT3; base64 -b 1000 -i /tmp/SHOT3.jpg | sed 's/^/B64:/'; }
+sleep 1 # The page puts the cursor in the message box once it has loaded.
 osascript -e 'tell application "System Events"' -e 'keystroke "hello [edit]"' -e 'key code 36' -e 'end tell' # Return sends it.
 wait_for test -s "$folder/notes.txt" # The fake agent wrote it.
-sleep 2
+sleep 2; snap SHOT2
 osascript -e 'tell application id "io.github.micosz.samut" to quit'
 wait_for gone
 

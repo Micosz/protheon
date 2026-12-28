@@ -49,10 +49,10 @@ export function createClaudeParser(file: string) {
         try {
           if (limits.unifiedWindows) writeFileSync(file, JSON.stringify(limits.unifiedWindows), { mode: 0o600 });
         } catch (error) {
-          console.error('จำโควตาของ Claude ไม่ได้', error);
+          console.error("Could not save Claude's usage", error);
         }
         return limits.isUsingOverage
-          ? [{ type: 'notice', payload: { code: 'extra_usage', message: 'โควตาแพ็กเกจหมดแล้ว Claude กำลังใช้ usage credit ซึ่งคิดเงินเพิ่ม' } }]
+          ? [{ type: 'notice', payload: { code: 'extra_usage', message: "Your plan's limit is used up. Claude is now using usage credits, which cost extra" } }]
           : [];
       case 'result': {
         if (line.startup_failure_reason === 'resume_target_not_found') return []; // Saying nothing means a missing session.

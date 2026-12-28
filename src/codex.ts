@@ -118,10 +118,10 @@ export function createCodex(dataDir: string): Agent {
       ]);
       const problem = (code: NonNullable<AgentStatus['problem']>['code'], message: string, command?: string) =>
         ({ version: version.output || null, problem: { code, message, command } });
-      if (version.missing) return problem('agent_missing', 'ยังไม่ได้ติดตั้ง Codex ติดตั้งด้วยคำสั่งนี้', 'npm install -g @openai/codex');
-      if (!safe || !readOnly) return problem('sandbox_failed', 'Codex เวอร์ชันนี้กันไฟล์นอกโฟลเดอร์งานไม่ได้ครบ จึงปิดไว้');
+      if (version.missing) return problem('agent_missing', 'Codex is not installed. Install it with this command', 'npm install -g @openai/codex');
+      if (!safe || !readOnly) return problem('sandbox_failed', "This version of Codex can't fully protect files outside the chat's folder, so it is turned off");
       if (!login.ok) {
-        return problem('agent_signed_out', 'ยังไม่ได้ล็อกอิน Codex สำหรับ Samut รันคำสั่งนี้ใน Terminal',
+        return problem('agent_signed_out', 'Codex is not signed in for Samut. Run this in Terminal',
           `CODEX_HOME='${home.replaceAll("'", `'\\''`)}' codex login`);
       }
       return { version: version.output };

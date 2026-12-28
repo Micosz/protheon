@@ -86,7 +86,7 @@ export function createLease(backups: Backups, everyMs = 60_000) {
       else if (isOurs(lease) || (lease!.released && !holding && current.state !== 'locked')) await acquire(folder);
       else current = { state: 'locked', deviceName: lease!.deviceName, lastSeen: lease!.heartbeatAt, released: lease!.released };
     } catch (error) {
-      console.error('ใช้โฟลเดอร์สำรองไม่ได้', error);
+      console.error('Could not use the backup folder', error);
       if (current.state === 'none') current = { state: 'offline' };
     }
   }
@@ -101,7 +101,7 @@ export function createLease(backups: Backups, everyMs = 60_000) {
       if (current.state === 'held' && backups.hasChanged()) await backups.backUp();
       await write(path, true);
     } catch (error) {
-      console.error('ปล่อยสิทธิ์ให้เครื่องอื่นไม่สำเร็จ', error);
+      console.error('Could not release Samut for other computers', error);
     }
   }
 
@@ -118,16 +118,16 @@ export function createLease(backups: Backups, everyMs = 60_000) {
     },
     /** Throws when this device may not change anything now. */
     assertWritable() {
-      if (current.state === 'locked') throw new AppError(409, 'device_locked', `${current.deviceName} กำลังใช้งานอยู่`);
-      if (current.state === 'choose') throw new AppError(409, 'backup_conflict', 'เลือกก่อนว่าจะใช้ข้อมูลชุดไหน');
+      if (current.state === 'locked') throw new AppError(409, 'device_locked', `Samut is in use on ${current.deviceName}`);
+      if (current.state === 'choose') throw new AppError(409, 'backup_conflict', 'First choose which chats to keep');
     },
     takeOver: () => inTurn(async () => {
-      if (current.state !== 'locked' || !folder) throw new AppError(400, 'invalid_input', 'เครื่องนี้ใช้งานได้อยู่แล้ว');
+      if (current.state !== 'locked' || !folder) throw new AppError(400, 'invalid_input', 'This computer can already use Samut');
       await acquire(folder);
     }),
     /** Keeps this device's chats. The other backup stays in the folder. */
     keepLocal: () => inTurn(async () => {
-      if (current.state !== 'choose') throw new AppError(400, 'invalid_input', 'ไม่มีข้อมูลให้เลือก');
+      if (current.state !== 'choose') throw new AppError(400, 'invalid_input', 'There is nothing to choose');
       await backups.backUp();
       current = { state: 'held' };
     }),

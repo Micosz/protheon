@@ -8,16 +8,16 @@ entry="${2:-src/main.ts}"
 id=io.github.micosz.samut
 node=$(command -v node)
 if ! xcrun --find swiftc >/dev/null 2>&1; then
-  echo 'ต้องมี Command Line Tools ของ Apple ก่อน รัน xcode-select --install แล้วลองใหม่' >&2
+  echo "Apple's Command Line Tools are needed. Run xcode-select --install, then try again" >&2
   exit 1
 fi
 
 if [ -e "$target" ] && [ "$(defaults read "$target/Contents/Info" CFBundleIdentifier 2>/dev/null)" != "$id" ]; then
-  echo "มี $target อยู่แล้ว และไม่ใช่แอปนี้ จึงไม่เขียนทับ" >&2
+  echo "$target already exists and is not this app, so it was left alone" >&2
   exit 1
 fi
 if pgrep -qf "^$target/Contents/MacOS/"; then
-  echo 'ปิด Samut ก่อน แล้วรันใหม่' >&2
+  echo 'Quit Samut first, then run this again' >&2
   exit 1
 fi
 
@@ -50,4 +50,4 @@ codesign --verify --strict "$app"
 
 if [ -e "$target" ]; then rm -rf "${target:?}"; fi
 ditto "$app" "$target"
-echo "ติดตั้งแล้ว: $target"
+echo "Installed: $target"

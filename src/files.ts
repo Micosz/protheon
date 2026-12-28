@@ -10,7 +10,7 @@ const MAX_ENTRIES = 1000;
 /** Not SVG: opened by itself, it could run script. */
 export const images: Record<string, string> = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp' };
 
-const missing = () => new AppError(404, 'not_found', 'เปิดไฟล์นี้ไม่ได้ อาจถูกย้ายหรือลบไปแล้ว');
+const missing = () => new AppError(404, 'not_found', "This file can't be opened. It may have been moved or deleted");
 
 /** A path inside the workspace, as text. Symlinks are refused when it is opened. */
 function inside(path: string | null): string {
@@ -46,7 +46,7 @@ export async function readFileInside(workspace: string, path: string | null) {
   try {
     const info = await file.stat();
     if (!info.isFile()) throw missing();
-    if (info.size > (type ? MAX_IMAGE : MAX_TEXT)) throw new AppError(413, 'too_large', 'ไฟล์ใหญ่เกินกว่าจะแสดงที่นี่ เปิดจาก Finder แทน');
+    if (info.size > (type ? MAX_IMAGE : MAX_TEXT)) throw new AppError(413, 'too_large', 'This file is too large to show here. Open it in Finder');
     return { type, data: await file.readFile() };
   } finally {
     await file.close();

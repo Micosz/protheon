@@ -49,7 +49,7 @@ function reader(stream: Readable) {
 
 // Samut has no sandbox of its own, so a symlink must never lead it outside.
 const inPlace = (folder: string) => {
-  if (realpathSync.native(folder) !== folder) throw new Error(`${folder} ถูกเปลี่ยนไปชี้ที่อื่น`);
+  if (realpathSync.native(folder) !== folder) throw new Error(`${folder} now points somewhere else`);
 };
 
 /**
@@ -251,7 +251,7 @@ export function createSnapshots(folder: string, maxFileSize = 50 * 1024 * 1024) 
         await git(repo, ['update-ref', '--stdin'], old.map(([name]) => `delete ${name}\n`).join(''));
         await git(repo, ['gc', '--quiet', '--prune=now']);
       } catch (error) {
-        console.error('ลบจุดย้อนกลับเก่าไม่สำเร็จ', error);
+        console.error('Could not delete old restore points', error);
       }
     }
   }

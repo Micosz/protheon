@@ -33,7 +33,7 @@ final class App: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDele
     web = WKWebView(frame: .zero, configuration: settings)
     web.navigationDelegate = self
     web.uiDelegate = self
-    web.loadHTMLString("<body style='background:#0b0a09;color:#d8b25c'><p style='font:16px system-ui;text-align:center;margin-top:45vh'>กำลังเปิด Samut", baseURL: nil)
+    web.loadHTMLString("<body style='background:#e4f5ec;color:#0e1512'><p style='font:16px system-ui;text-align:center;margin-top:45vh'>Opening Samut", baseURL: nil)
 
     window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1240, height: 820),
                       styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView], backing: .buffered, defer: false)
@@ -42,7 +42,7 @@ final class App: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDele
     window.isReleasedWhenClosed = false // Closing the window keeps the runs going.
     window.titlebarAppearsTransparent = true
     window.titleVisibility = .hidden
-    window.backgroundColor = NSColor(red: 0.043, green: 0.039, blue: 0.035, alpha: 1)
+    window.backgroundColor = NSColor(red: 0.894, green: 0.961, blue: 0.925, alpha: 1)
     let content = NSView(frame: NSRect(x: 0, y: 0, width: 1240, height: 820))
     web.frame = content.bounds
     web.autoresizingMask = [.width, .height]
@@ -114,7 +114,7 @@ final class App: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDele
     NSApp.requestUserAttention(.informationalRequest)
     let content = UNMutableNotificationContent()
     content.title = run["title"] ?? "Samut"
-    content.body = ["succeeded": "ทำเสร็จแล้ว", "quota_exhausted": "โควตาหมด ยังทำไม่เสร็จ"][status] ?? "ทำไม่สำเร็จ"
+    content.body = ["succeeded": "Finished", "quota_exhausted": "Limit reached before it finished"][status] ?? "It did not finish"
     content.sound = .default
     content.userInfo = ["chat": chat]
     let center = UNUserNotificationCenter.current()
@@ -142,8 +142,8 @@ final class App: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDele
 
   func fail(_ reason: String) {
     let alert = NSAlert()
-    alert.messageText = "Samut หยุดทำงาน"
-    alert.informativeText = "\(reason)\n\nดูทั้งหมดได้ที่ ~/Library/Logs/Samut.log"
+    alert.messageText = "Samut stopped"
+    alert.informativeText = "\(reason)\n\nThe full log is at ~/Library/Logs/Samut.log"
     alert.runModal()
     NSApp.terminate(nil)
   }
@@ -170,10 +170,10 @@ final class App: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDele
     // A preview is a page made by an agent, so only the main page may ask to open a link.
     guard !ours, let url, ["http", "https"].contains(url.scheme), action.navigationType == .linkActivated, action.sourceFrame.isMainFrame else { return }
     let alert = NSAlert()
-    alert.messageText = "เปิดลิงก์นี้ในเบราว์เซอร์ไหม"
+    alert.messageText = "Open this link in your browser?"
     alert.informativeText = url.absoluteString
-    alert.addButton(withTitle: "เปิด")
-    alert.addButton(withTitle: "ยกเลิก")
+    alert.addButton(withTitle: "Open")
+    alert.addButton(withTitle: "Cancel")
     alert.beginSheetModal(for: window) { if $0 == .alertFirstButtonReturn { NSWorkspace.shared.open(url) } }
   }
 
@@ -204,8 +204,8 @@ final class App: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDele
     panel.canChooseFiles = false
     panel.canChooseDirectories = true
     panel.canCreateDirectories = true
-    panel.prompt = "เลือก"
-    panel.message = "AI จะอ่านและแก้ไฟล์ได้เฉพาะในโฟลเดอร์งาน"
+    panel.prompt = "Choose"
+    panel.message = "The agent can only change files inside the folder you choose"
     panel.beginSheetModal(for: window) { done($0 == .OK ? panel.url?.path : nil) }
   }
 
@@ -236,7 +236,7 @@ final class App: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDele
                completionHandler: @escaping ([URL]?) -> Void) {
     let panel = NSOpenPanel()
     panel.allowsMultipleSelection = parameters.allowsMultipleSelection
-    panel.prompt = "แนบ"
+    panel.prompt = "Attach"
     panel.beginSheetModal(for: window) { completionHandler($0 == .OK ? panel.urls : nil) }
   }
 
@@ -244,8 +244,8 @@ final class App: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDele
                completionHandler: @escaping (Bool) -> Void) {
     let alert = NSAlert()
     alert.messageText = message
-    alert.addButton(withTitle: "ตกลง")
-    alert.addButton(withTitle: "ยกเลิก")
+    alert.addButton(withTitle: "OK")
+    alert.addButton(withTitle: "Cancel")
     alert.beginSheetModal(for: window) { completionHandler($0 == .alertFirstButtonReturn) }
   }
 
@@ -285,32 +285,32 @@ final class App: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDele
       return item
     }
     add("Samut", [
-      item("เกี่ยวกับ Samut", #selector(NSApplication.orderFrontStandardAboutPanel(_:)), ""), .separator(),
-      item("ตั้งค่า…", #selector(openSettings), ","), .separator(),
-      item("ซ่อน Samut", #selector(NSApplication.hide(_:)), "h"),
-      item("ออกจาก Samut", #selector(NSApplication.terminate(_:)), "q"),
+      item("About Samut", #selector(NSApplication.orderFrontStandardAboutPanel(_:)), ""), .separator(),
+      item("Settings…", #selector(openSettings), ","), .separator(),
+      item("Hide Samut", #selector(NSApplication.hide(_:)), "h"),
+      item("Quit Samut", #selector(NSApplication.terminate(_:)), "q"),
     ])
-    add("ไฟล์", [
-      item("แชตใหม่", #selector(newChat), "n"),
-      item("เปิดโฟลเดอร์…", #selector(openFolder), "o"), .separator(),
-      item("ปิดหน้าต่าง", #selector(NSWindow.performClose(_:)), "w"),
+    add("File", [
+      item("New Chat", #selector(newChat), "n"),
+      item("Open Folder…", #selector(openFolder), "o"), .separator(),
+      item("Close Window", #selector(NSWindow.performClose(_:)), "w"),
     ])
     // Without these items the usual shortcuts do nothing in the page.
-    add("แก้ไข", [
-      item("เลิกทำ", Selector(("undo:")), "z"), item("ทำซ้ำ", Selector(("redo:")), "z", [.command, .shift]), .separator(),
-      item("ตัด", #selector(NSText.cut(_:)), "x"), item("คัดลอก", #selector(NSText.copy(_:)), "c"),
-      item("วาง", #selector(NSText.paste(_:)), "v"), item("เลือกทั้งหมด", #selector(NSText.selectAll(_:)), "a"),
+    add("Edit", [
+      item("Undo", Selector(("undo:")), "z"), item("Redo", Selector(("redo:")), "z", [.command, .shift]), .separator(),
+      item("Cut", #selector(NSText.cut(_:)), "x"), item("Copy", #selector(NSText.copy(_:)), "c"),
+      item("Paste", #selector(NSText.paste(_:)), "v"), item("Select All", #selector(NSText.selectAll(_:)), "a"),
     ])
-    add("มุมมอง", [
-      item("ค้นหาแชต", #selector(search), "k"),
-      item("แถบแชต", #selector(toggleSidebar), "\\"),
-      item("ไฟล์งาน", #selector(toggleFiles), "j"), .separator(),
-      item("ขยาย", #selector(larger), "+"), item("ย่อขนาด", #selector(smaller), "-"), item("ขนาดปกติ", #selector(normalSize), "0"),
+    add("View", [
+      item("Search Chats", #selector(search), "k"),
+      item("Sidebar", #selector(toggleSidebar), "\\"),
+      item("Files", #selector(toggleFiles), "j"), .separator(),
+      item("Zoom In", #selector(larger), "+"), item("Zoom Out", #selector(smaller), "-"), item("Actual Size", #selector(normalSize), "0"),
     ])
-    add("หน้าต่าง", [
-      item("ย่อ", #selector(NSWindow.performMiniaturize(_:)), "m"),
-      item("เต็มจอ", #selector(NSWindow.toggleFullScreen(_:)), "f", [.command, .control]),
-      item("โหลดใหม่", #selector(reload), "r"),
+    add("Window", [
+      item("Minimize", #selector(NSWindow.performMiniaturize(_:)), "m"),
+      item("Full Screen", #selector(NSWindow.toggleFullScreen(_:)), "f", [.command, .control]),
+      item("Reload", #selector(reload), "r"),
     ])
     return bar
   }

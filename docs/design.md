@@ -26,8 +26,8 @@ One Node.js process (Node 26 or later, macOS only) serves the page and API on `1
 |---|---|
 | `app.js` | The page: chats, the open chat, files, settings |
 | `render.js` | Markdown to DOM nodes. It takes the document as an argument, so tests can use a stand-in |
-| `book.js` | The 3D folding book on the first page, in plain WebGL 2. It draws only while something moves, returns null without WebGL 2, and holds nothing that the page does not also have as text and buttons |
-| `fonts/` | Srisakdi, for the greeting and the book (OFL) |
+| `water.js` | The water on the first page, in plain WebGL 2. The latest chats float on it as real buttons, which it only rocks. It stops drawing after 20 seconds without the reader, and returns null without WebGL 2 |
+| `fonts/` | Newsreader and Noto Serif Thai for titles and questions, Google Sans Code for code and numbers (OFL) |
 
 | Path | Contents |
 |---|---|
@@ -122,7 +122,7 @@ IDs are random UUIDs, times are Unix milliseconds, and `PRAGMA user_version` hol
 
 ## 4. HTTP API
 
-JSON in and out, with camelCase field names. Errors are `{"error":{"code":"...","message":"..."}}`, with a Thai message ready to show.
+JSON in and out, with camelCase field names. Errors are `{"error":{"code":"...","message":"..."}}`, with an English message ready to show.
 
 | Request | Does |
 |---|---|

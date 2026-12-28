@@ -127,13 +127,13 @@ for d in ${kept.join(' ')}; do mkdir $d; echo x > $d/planted; done
       ]);
       const problem = (code: NonNullable<AgentStatus['problem']>['code'], message: string, command?: string) =>
         ({ version: version.output || null, problem: { code, message, command } });
-      if (version.missing) return problem('agent_missing', 'ยังไม่ได้ติดตั้ง Claude Code ติดตั้งด้วยคำสั่งนี้', 'curl -fsSL https://claude.ai/install.sh | bash');
-      if (!chat || !review) return problem('sandbox_failed', 'Claude Code เวอร์ชันนี้กันไฟล์นอกโฟลเดอร์งานไม่ได้ครบ จึงปิดไว้');
+      if (version.missing) return problem('agent_missing', 'Claude Code is not installed. Install it with this command', 'curl -fsSL https://claude.ai/install.sh | bash');
+      if (!chat || !review) return problem('sandbox_failed', "This version of Claude Code can't fully protect files outside the chat's folder, so it is turned off");
       let account: any;
       try { account = JSON.parse(login.output); } catch {}
       // An API account is charged for each message.
       if (!account?.loggedIn || account.authMethod !== 'claude.ai') {
-        return problem('agent_signed_out', 'ยังไม่ได้ล็อกอิน Claude Code ด้วยบัญชีที่มีแพ็กเกจ รันคำสั่งนี้ใน Terminal', 'claude auth login');
+        return problem('agent_signed_out', 'Claude Code is not signed in to an account with a plan. Run this in Terminal', 'claude auth login');
       }
       return { version: version.output };
     } finally {
@@ -147,7 +147,7 @@ for d in ${kept.join(' ')}; do mkdir $d; echo x > $d/planted; done
     parse,
     command: ({ sessionId, model, effort, ...access }) => {
       // Claude stops protecting files outside a folder with one of these in its path, so it refuses every command there.
-      if (/[*?[\]]/.test(access.workspace)) throw new AppError(400, 'invalid_workspace', 'Claude ใช้โฟลเดอร์ที่มี * ? [ หรือ ] ในชื่อหรือในโฟลเดอร์แม่ไม่ได้ กรุณาเปลี่ยนชื่อ หรือใช้ Codex');
+      if (/[*?[\]]/.test(access.workspace)) throw new AppError(400, 'invalid_workspace', "Claude can't use a folder with * ? [ or ] anywhere in its path. Rename it, or use Codex");
       return build(access, ['--include-partial-messages', ...(effort ? [`--effort=${effort}`] : []), ...(model ? [`--model=${model}`] : []), ...(sessionId ? [`--resume=${sessionId}`] : [])]);
     },
   };

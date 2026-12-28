@@ -106,7 +106,7 @@ test('running out of quota has its own status, and the message can go to the oth
   const { body: { runId } } = await app.send(chat.id, 'hello');
   const out = await app.finished(chat.id);
   assert.deepEqual([out.runs[0].status, out.runs.length], ['quota_exhausted', 1]);
-  assert.match(out.runs[0].errorMessage, /หมดแล้ว ใช้ได้อีกครั้ง .*2573/);
+  assert.match(out.runs[0].errorMessage, /reached its limit\. It is back on .*2030/);
 
   assert.equal((await app.request('POST', `runs/${runId}/retry`, { agent: 'claude' })).status, 202);
   const data = await app.finished(chat.id);

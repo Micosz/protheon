@@ -1,12 +1,13 @@
-import { createBook } from './book.js';
 import { renderText } from './render.js';
+import { createWater } from './water.js';
 
 const $ = (id) => document.getElementById(id);
-const names = { user: 'คุณ', claude: 'Claude', codex: 'Codex' };
+const names = { user: 'You', claude: 'Claude', codex: 'Codex' };
 const models = { claude: [['opus', 'Opus'], ['sonnet', 'Sonnet'], ['haiku', 'Haiku'], ['fable', 'Fable']], codex: [] };
-const efforts = { low: 'คิดเร็ว', medium: 'คิดปานกลาง', high: 'คิดละเอียด', xhigh: 'คิดละเอียดมาก', max: 'คิดสุดกำลัง' };
+const efforts = { low: 'Low effort', medium: 'Medium effort', high: 'High effort', xhigh: 'Extra effort', max: 'Max effort' };
 const tools = {
-  Read: 'อ่าน', Glob: 'หาไฟล์', Grep: 'ค้นในไฟล์', WebSearch: 'ค้นเว็บ', Edit: 'แก้', Write: 'เขียน', NotebookEdit: 'แก้',
+  Read: ['Reading', 'Read'], Glob: ['Finding files', 'Found files'], Grep: ['Searching in files', 'Searched files for'], WebSearch: ['Searching the web', 'Searched the web for'],
+  Edit: ['Editing', 'Edited'], Write: ['Writing a file', 'Wrote'], NotebookEdit: ['Editing', 'Edited'],
 };
 const native = window.webkit?.messageHandlers?.samut; // Only inside Samut.app.
 const active = (run) => run?.status === 'running' || run?.status === 'queued';
@@ -38,7 +39,7 @@ async function api(method, path, body, headers) {
   try {
     response = await fetch(`/api/${path}`, { method, headers, body: body instanceof Blob ? body : body && JSON.stringify(body) });
   } catch {
-    throw new Error('ติดต่อ Samut ไม่ได้ ตรวจว่ายังเปิดอยู่');
+    throw new Error("Can't reach Samut. Check that it is still open");
   }
   const data = await response.json();
   if (response.status === 401) {
@@ -75,14 +76,14 @@ async function copy(text) {
     document.execCommand('copy');
     area.remove();
   }
-  $('live').textContent = 'คัดลอกแล้ว';
+  $('live').textContent = 'Copied';
 }
 
-function copyButton(read, label = 'คัดลอก') {
+function copyButton(read, label = 'Copy') {
   const button = element('button', { type: 'button', className: 'quiet', textContent: label });
   button.addEventListener('click', guard(async () => {
     await copy(read());
-    button.textContent = 'คัดลอกแล้ว';
+    button.textContent = 'Copied';
     setTimeout(() => { button.textContent = label; }, 1500);
   }));
   return button;
@@ -90,9 +91,9 @@ function copyButton(read, label = 'คัดลอก') {
 
 /* The list of chats */
 
-const ages = [[0, 'วันนี้'], [1, 'เมื่อวาน'], [7, '7 วันที่ผ่านมา'], [30, '30 วันที่ผ่านมา'], [Infinity, 'เก่ากว่านั้น']];
+const ages = [[0, 'Today'], [1, 'Yesterday'], [7, 'Last 7 days'], [30, 'Last 30 days'], [Infinity, 'Older']];
 function groupOf(chat) {
-  if (chat.starred) return 'ติดดาว';
+  if (chat.starred) return 'Starred';
   const days = Math.round((new Date().setHours(0, 0, 0, 0) - new Date(chat.updatedAt).setHours(0, 0, 0, 0)) / 86_400_000);
   return ages.find(([limit]) => days <= limit)[1];
 }
@@ -108,21 +109,21 @@ async function loadChats() {
   for (const chat of [...found.filter((item) => item.starred), ...found.filter((item) => !item.starred)]) {
     const button = element('button', { type: 'button' }, element('span', { textContent: chat.title }));
     if (chat.id === current?.chat.id) button.setAttribute('aria-current', 'true');
-    if (chat.active) button.append(element('i', { className: 'fold', title: 'กำลังทำงาน', role: 'img', ariaLabel: 'กำลังทำงาน' }));
+    if (chat.active) button.append(element('i', { className: 'zero', title: 'Working', role: 'img', ariaLabel: 'Working' }));
     button.addEventListener('click', guard(() => openChat(chat.id)));
     const name = groupOf(chat);
     groups.set(name, [...groups.get(name) ?? [], element('li', {}, button)]);
   }
   $('chats').replaceChildren(...[...groups].map(([name, items]) => element('section', {}, element('h2', { textContent: name }), element('ul', {}, ...items))));
-  if (!found.length) $('chats').append(element('p', { className: 'notice', textContent: query ? 'ไม่พบแชตที่มีคำนี้' : 'ยังไม่มีแชต' }));
+  if (!found.length) $('chats').append(element('p', { className: 'notice', textContent: query ? 'No chat has these words' : 'No chats yet' }));
 }
 
 /* One answer */
 
 function commandNode({ command, exitCode, output }) {
-  const state = exitCode === undefined ? 'กำลังรัน' : exitCode === 0 ? 'สำเร็จ' : `ไม่สำเร็จ (${exitCode})`;
+  const state = exitCode === undefined ? 'Running' : exitCode === 0 ? 'Done' : `Failed (${exitCode})`;
   const summary = element('summary', {}, element('code', { textContent: command }), element('span', { textContent: state }));
-  return element('details', {}, summary, element('pre', { textContent: output || 'ไม่มีผลลัพธ์' }));
+  return element('details', {}, summary, element('pre', { textContent: output || 'No output' }));
 }
 
 /** Paths are shown as seen from the folder the chat works in. */
@@ -135,7 +136,7 @@ function textNodes(text) {
     const code = pre.textContent;
     const box = element('div', { className: 'code' });
     pre.replaceWith(box);
-    box.append(element('header', {}, element('span', { textContent: pre.title || 'โค้ด' }), copyButton(() => code)), pre);
+    box.append(element('header', {}, element('span', { textContent: pre.title || 'Code' }), copyButton(() => code)), pre);
     pre.tabIndex = 0;
     if (nodes.includes(pre)) nodes[nodes.indexOf(pre)] = box;
   }
@@ -161,14 +162,14 @@ function fileNodes(run, events) {
   const open = (path) => guard(() => openFile(path));
   const fill = ({ added, changed, deleted }) => {
     const follow = cards.isConnected && atEnd();
-    list.replaceChildren(...[['เพิ่ม', added], ['แก้', changed], ['ลบ', deleted]].flatMap(([label, paths]) => paths.map((path) => {
+    list.replaceChildren(...[['Added', added], ['Changed', changed], ['Deleted', deleted]].flatMap(([label, paths]) => paths.map((path) => {
       if (paths === deleted) return element('li', { textContent: `${label} ${path}` });
       const button = element('button', { type: 'button', className: 'quiet', textContent: path });
       button.addEventListener('click', open(path));
       return element('li', {}, `${label} `, button);
     })));
     cards.replaceChildren(...[...added, ...changed].filter(canPreview).slice(0, 4).map((path) => {
-      const button = element('button', { type: 'button', className: 'card' }, element('strong', { textContent: path.split('/').at(-1) }), element('span', { textContent: 'กดเพื่อดู' }));
+      const button = element('button', { type: 'button', className: 'card' }, element('strong', { textContent: path.split('/').at(-1) }), element('span', { textContent: 'Open' }));
       button.addEventListener('click', open(path));
       return button;
     }));
@@ -177,7 +178,7 @@ function fileNodes(run, events) {
   if (changes.has(run.id)) fill(changes.get(run.id));
   else if (run === current.runs.at(-1) && !active(run)) loadChanges(run).then(fill, () => {});
   const details = element('details', {},
-    element('summary', { textContent: `ไฟล์ที่เปลี่ยน: เพิ่ม ${counts.added} แก้ ${counts.changed} ลบ ${counts.deleted}` }), list);
+    element('summary', { textContent: `Files: ${counts.added} added, ${counts.changed} changed, ${counts.deleted} deleted` }), list);
   details.addEventListener('toggle', guard(async () => { if (details.open && !changes.has(run.id)) fill(await loadChanges(run)); }));
   const button = (label, undo, question) => {
     const node = element('button', { type: 'button', textContent: label });
@@ -186,7 +187,7 @@ function fileNodes(run, events) {
       node.disabled = true;
       try {
         await api('POST', `runs/${run.id}/restore`, { undo });
-        $('live').textContent = 'ย้อนไฟล์แล้ว';
+        $('live').textContent = 'Files restored';
       } finally {
         await openChat(current.chat.id);
       }
@@ -196,21 +197,27 @@ function fileNodes(run, events) {
   const last = events.findLast((event) => event.type === 'restore')?.payload;
   return [cards, element('div', { className: 'files' }, details,
     last && !last.undo
-      ? button('เลิกย้อน', true, 'นำไฟล์กลับไปเป็นแบบก่อนกดย้อน? สิ่งที่แก้หลังจากนั้นจะถูกแทนที่')
-      : button('ย้อนไฟล์', false, 'นำไฟล์ทั้งโฟลเดอร์กลับไปเป็นแบบก่อนงานนี้? สิ่งที่แก้หลังจากนั้นจะถูกย้อนด้วย กดเลิกย้อนได้'))];
+      ? button('Undo restore', true, 'Bring the files back to how they were before the restore? Later changes will be replaced.')
+      : button('Restore files', false, 'Bring the whole folder back to how it was before this task? Later changes will be undone too. You can undo the restore.'))];
 }
 
 function workingLabel(run, events) {
   if (run.status === 'queued') {
     const { queuePosition } = events.findLast((event) => event.type === 'status')?.payload ?? {};
-    return queuePosition ? `รอคิว มีอีก ${queuePosition} งานใช้โฟลเดอร์นี้ก่อน` : 'กำลังเก็บจุดย้อนกลับ';
+    return queuePosition ? `In line: ${queuePosition} more ${queuePosition === 1 ? 'task uses' : 'tasks use'} this folder first` : 'Saving a restore point';
   }
-  if (current.live) return 'กำลังเขียน';
+  if (current.live) return 'Writing';
   const last = events.at(-1);
-  if (last?.type === 'command' && last.payload.exitCode === undefined) return 'กำลังรันคำสั่ง';
-  if (last?.type === 'tool') return `กำลัง${tools[last.payload.name] ?? 'ทำงาน'}`;
-  return 'กำลังคิด';
+  if (last?.type === 'command' && last.payload.exitCode === undefined) return 'Running a command';
+  if (last?.type === 'tool') return tools[last.payload.name]?.[0] ?? 'Working';
+  return 'Thinking';
 }
+
+const secondsOf = (run) => (run.startedAt ? String(Math.max(0, Math.floor((Date.now() - run.startedAt) / 1000))).padStart(2, '0') : '');
+setInterval(() => {
+  const count = $('log').querySelector('.working b');
+  if (count && current) count.textContent = secondsOf(current.runs.findLast(active) ?? {});
+}, 1000);
 
 function answerNodes(run, events, messages) {
   const nodes = [];
@@ -222,7 +229,7 @@ function answerNodes(run, events, messages) {
   for (const { type, payload } of events) {
     if (type === 'text') nodes.push(...textNodes(payload.text));
     if (type === 'notice') nodes.push(element('p', { className: 'notice', textContent: payload.message }));
-    if (type === 'tool') step(element('p', {}, `${tools[payload.name] ?? payload.name} `, element('code', { textContent: shorten(payload.target) })));
+    if (type === 'tool') step(element('p', {}, `${tools[payload.name]?.[1] ?? payload.name} `, element('code', { textContent: shorten(payload.target) })));
     if (type === 'command') {
       const node = commandNode(payload);
       if (commands.has(payload.id)) commands.get(payload.id).replaceWith(node);
@@ -236,15 +243,15 @@ function answerNodes(run, events, messages) {
   }
   if (active(run)) {
     nodes.push(element('div', { className: 'live' }, ...textNodes(current.live)));
-    nodes.push(element('p', { className: 'working' }, element('i', { className: 'fold' }), element('span', { textContent: workingLabel(run, events) })));
+    nodes.push(element('p', { className: 'working' }, element('i', { className: 'zero' }), element('b', { textContent: secondsOf(run) }), element('span', { textContent: workingLabel(run, events) })));
   }
-  if (run.status === 'stopped') nodes.push(element('p', { className: 'notice', textContent: 'คุณหยุดงานนี้' }));
+  if (run.status === 'stopped') nodes.push(element('p', { className: 'notice', textContent: 'You stopped this' }));
   if (run.errorMessage) nodes.push(element('p', { className: 'notice', textContent: run.errorMessage }));
   const latest = run === current.runs.at(-1);
   if (latest && run.kind === 'chat' && ['failed', 'stopped', 'quota_exhausted'].includes(run.status)) {
     nodes.push(element('div', { className: 'retry' }, ...agents.filter(({ available }) => available).map(({ name }) => {
       const again = name === run.agent;
-      const button = element('button', { type: 'button', textContent: again ? 'ลองอีกครั้ง' : `ส่งข้อความเดิมให้ ${names[name]}` });
+      const button = element('button', { type: 'button', textContent: again ? 'Try again' : `Send it to ${names[name]}` });
       button.addEventListener('click', guard(async () => {
         const { id } = current.chat;
         button.disabled = true;
@@ -260,9 +267,8 @@ function answerNodes(run, events, messages) {
   nodes.push(...fileNodes(run, events));
   const answer = messages.findLast((message) => message.author !== 'user');
   if (answer && !active(run)) {
-    const foot = element('footer', {}, copyButton(() => answer.text, 'คัดลอกคำตอบ'));
+    const foot = element('footer', {}, copyButton(() => answer.text, 'Copy answer'));
     if (latest && run.kind === 'chat') foot.append(reviewButton(run));
-    if (run.status === 'succeeded') foot.append(element('span', { className: 'end', textContent: '๛', ariaHidden: 'true' })); // How old Thai books end.
     nodes.push(foot);
   }
   return nodes;
@@ -270,8 +276,8 @@ function answerNodes(run, events, messages) {
 
 function reviewButton(run) {
   const reviewer = agents.find(({ name }) => name !== run.agent);
-  const button = element('button', { type: 'button', className: 'quiet', textContent: `ให้ ${names[reviewer.name]} ตรวจ`, disabled: readOnly || !reviewer.available });
-  if (!reviewer.available) button.title = `${names[reviewer.name]} ตรวจให้ไม่ได้: ${reviewer.problem.message}`;
+  const button = element('button', { type: 'button', className: 'quiet', textContent: `Ask ${names[reviewer.name]} to review`, disabled: readOnly || !reviewer.available });
+  if (!reviewer.available) button.title = `${names[reviewer.name]} can't review: ${reviewer.problem.message}`;
   button.addEventListener('click', guard(async () => {
     const { id } = current.chat;
     button.disabled = true;
@@ -291,16 +297,39 @@ const atEnd = () => $('log').scrollHeight - $('log').scrollTop - $('log').client
 function runNode(run) {
   const { messages, events, attachments } = current;
   const mine = messages.filter((message) => message.runId === run.id);
-  const label = [run.kind === 'review' && 'ตรวจงาน', run.model, efforts[run.effort]].filter(Boolean).join(' · ');
+  const label = [run.kind === 'review' && 'Review', run.model, efforts[run.effort]].filter(Boolean).join(' · ');
+  const asked = mine.find((message) => message.author === 'user');
   return element('section', { className: 'turn' },
-    ...mine.filter((message) => message.author === 'user').map((message) => element('article', { className: 'user' },
+    element('p', { className: 'time' }, element('time', { textContent: when(run.createdAt) })),
+    ...(asked ? [element('article', { className: `user ${asked.text.length > 280 ? 'long' : asked.text.length > 90 ? 'medium' : ''}` },
       element('h2', { className: 'unseen', textContent: names.user }),
-      element('p', { textContent: message.text }),
-      ...attachments.filter((file) => file.runId === run.id).map((file) => element('p', { className: 'notice', textContent: `แนบ ${file.name}` })))),
+      element('p', { textContent: asked.text }),
+      ...attachments.filter((file) => file.runId === run.id).map((file) => element('p', { className: 'notice', textContent: `Attached: ${file.name}` })))] : []),
     element('article', { className: run.agent },
       element('h2', {}, names[run.agent], ...(label ? [element('small', { textContent: label })] : [])),
       ...answerNodes(run, events.filter((event) => event.runId === run.id), mine)));
 }
+
+/** One mark for each question, to jump to it. */
+function drawRail() {
+  const turns = [...$('log').children].slice(-40); // shortcut: only the last 40 questions, until someone misses the older ones
+  $('rail').hidden = turns.length < 2;
+  $('rail').replaceChildren(...turns.map((turn) => {
+    const name = (turn.querySelector('.user p') ?? turn.querySelector('h2')).textContent.slice(0, 80);
+    const button = element('button', { type: 'button', ariaLabel: name }, element('span', { textContent: name }));
+    button.addEventListener('click', () => $('log').scrollTo({ top: turn.offsetTop - $('log').offsetTop - 12, behavior: calm.matches ? 'auto' : 'smooth' }));
+    return button;
+  }));
+  markRail();
+}
+function markRail() {
+  const turns = [...$('log').children].slice(-40);
+  const line = $('log').scrollTop + $('log').clientHeight * 0.4 + $('log').offsetTop;
+  const now = atEnd() ? turns.length - 1 : Math.max(0, turns.findLastIndex((turn) => turn.offsetTop <= line));
+  [...$('rail').children].forEach((button, i) => { if (i === now) button.setAttribute('aria-current', 'true'); else button.removeAttribute('aria-current'); });
+}
+const calm = matchMedia('(prefers-reduced-motion: reduce)');
+$('log').addEventListener('scroll', markRail, { passive: true });
 
 function draw() {
   drawComposer();
@@ -310,12 +339,13 @@ function draw() {
   const follow = atEnd();
   const opened = new Set([...log.querySelectorAll('details')].flatMap((node, i) => (node.open ? [i] : [])));
   $('title').textContent = chat.title;
-  $('workspace').textContent = ownFolder(chat.workspace) ? 'โฟลเดอร์ของแชตนี้ ใน ~/Samut' : chat.workspace;
+  $('workspace').textContent = ownFolder(chat.workspace) ? 'Its own folder in ~/Samut' : chat.workspace;
   $('workspace').title = chat.workspace;
   $('star').setAttribute('aria-pressed', chat.starred);
   log.replaceChildren(...runs.map(runNode));
   log.querySelectorAll('details').forEach((node, i) => { node.open = opened.has(i); });
   if (follow) log.scrollTop = log.scrollHeight;
+  drawRail();
   $('missing').hidden = !chat.workspaceMissing;
   $('reveal').hidden = !native || chat.workspaceMissing;
   $('delete').disabled = readOnly || runs.some(active);
@@ -341,7 +371,7 @@ function drawLive() {
 function drawComposer() {
   const files = current ? current.attachments.filter((file) => !file.runId) : draft.files;
   $('attached').replaceChildren(...files.map((file) => {
-    const remove = element('button', { type: 'button', textContent: '×', ariaLabel: `เอา ${file.name} ออก` });
+    const remove = element('button', { type: 'button', textContent: '×', ariaLabel: `Remove ${file.name}` });
     remove.addEventListener('click', guard(async () => {
       if (current) {
         await api('DELETE', `attachments/${file.id}`);
@@ -353,8 +383,8 @@ function drawComposer() {
   }));
   $('pdf-hint').hidden = !files.some((file) => /\.pdf$/i.test(file.name));
   const folder = current ? current.chat.workspace : draft.folder;
-  $('folder-name').textContent = !folder ? 'โฟลเดอร์ใหม่' : ownFolder(folder) ? 'โฟลเดอร์ของแชตนี้' : folder.split('/').at(-1);
-  $('folder').title = folder || 'Samut จะสร้างโฟลเดอร์ใหม่ใน ~/Samut กดเพื่อเลือกโฟลเดอร์ของคุณ';
+  $('folder-name').textContent = !folder ? 'New folder' : ownFolder(folder) ? 'Its own folder' : folder.split('/').at(-1);
+  $('folder').title = folder || 'Samut will make a new folder in ~/Samut. Click to choose one of yours.';
   $('network').checked = current ? current.chat.network : draft.network;
   for (const id of ['network', 'attach', 'folder']) $(id).disabled = readOnly;
   const working = Boolean(current?.runs.some(active));
@@ -372,8 +402,8 @@ function drawPickers() {
     input.addEventListener('change', () => { agent = name; drawPickers(); });
     return element('label', { className: name, title: problem?.message ?? '' }, input, names[name]);
   }));
-  $('model').replaceChildren(...[['', 'รุ่นเริ่มต้น'], ...models[agent], ['other', 'รุ่นอื่น…']].map(([value, textContent]) => element('option', { value, textContent })));
-  $('effort').replaceChildren(...[['', 'คิดตามปกติ'], ...Object.entries(efforts).filter(([value]) => value !== 'max' || agent === 'claude')]
+  $('model').replaceChildren(...[['', 'Model'], ...models[agent], ['other', 'Other model…']].map(([value, textContent]) => element('option', { value, textContent })));
+  $('effort').replaceChildren(...[['', 'Effort'], ...Object.entries(efforts).filter(([value]) => value !== 'max' || agent === 'claude')]
     .map(([value, textContent]) => element('option', { value, textContent })));
   $('model-name').hidden = true;
   $('model-name').value = '';
@@ -389,24 +419,38 @@ const ownFolder = (path) => /\/[0-9a-f-]{36}$/.test(path);
 function showPage(page) {
   $('home').hidden = page !== 'home';
   for (const id of ['log', 'heading', 'chat-actions']) $(id).hidden = page === 'home';
+  if (page === 'home') $('rail').hidden = true;
   $('desk').dataset.page = page;
 }
 
-/* The book on the first page. The page works without it. */
-let book = null;
+/* The first page: the latest chats float on the water as sheets of paper. It works without the water. */
+let water = null;
 let leaving = null;
-function openBook() {
-  book ??= createBook($('book'), (id) => guard(openChat)(id));
-  if (!book) return;
+const ideas = ['Make a one page website about ', 'Explain what is in this folder', 'Turn my notes into a table: '];
+function sheet(small, text, action) {
+  const button = element('button', { type: 'button' }, element('small', { textContent: small }), element('span', { textContent: text }));
+  button.addEventListener('click', guard(action));
+  const item = element('li', {}, button);
+  item.dataset.turn = [-7, 6, 5, -5, 8, -9][$('sheets').childElementCount];
+  $('sheets').append(item);
+}
+function openWater() {
+  $('sheets').replaceChildren();
+  $('sheets').setAttribute('aria-label', chats.length ? 'Latest chats' : 'Ideas to start with');
+  for (const { id, title, updatedAt } of chats.slice(0, 6)) sheet(new Date(updatedAt).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' }), title, () => openChat(id));
+  if (!chats.length) for (const idea of ideas) sheet('Try this', idea.trim(), () => { $('text').value = idea; $('text').focus(); fit(); drawComposer(); });
+  $('count').textContent = chats.length ? `${chats.length} ${chats.length === 1 ? 'chat' : 'chats'}, kept on this computer` : 'Claude and Codex in one notebook';
+  water ??= createWater($('water'));
+  if (!water) return;
   $('home').classList.add('drawn');
   setTheme();
-  guardQuietly(() => book.show(chats.slice(0, 6).map(({ id, title, updatedAt }) => ({ id, title, updatedAt }))))();
+  guardQuietly(() => water.show([...$('sheets').children]))();
 }
-/** Folds the book before the chat takes its place. */
-const closeBook = () => leaving ??= (async () => {
-  if (!current && book) {
+/** Freezes the water before the chat takes its place. */
+const closeWater = () => leaving ??= (async () => {
+  if (!current && water) {
     $('home').classList.add('leaving');
-    await book.hide();
+    await water.hide();
     $('home').classList.remove('leaving');
   }
   leaving = null;
@@ -424,7 +468,7 @@ async function goHome() {
   draw();
   $('text').focus();
   await loadChats();
-  openBook();
+  openWater();
   await listenFromNow();
 }
 /** The first page listens too, so that the list shows what is working. */
@@ -435,7 +479,7 @@ async function openChat(id) {
   const data = await api('GET', `chats/${id}`);
   if (request !== loading) return; // Another chat was opened meanwhile.
   const changed = current?.chat.id !== id;
-  if (!current) await closeBook();
+  if (!current) await closeWater();
   if (request !== loading) return;
   const grown = !changed && data.runs.length > current.runs.length;
   current = data;
@@ -448,7 +492,7 @@ async function openChat(id) {
   draw();
   if (changed || grown) {
     $('log').scrollTop = $('log').scrollHeight;
-    for (const turn of [...$('log').children].slice(changed ? -4 : -1)) turn.classList.add('unfold');
+    for (const turn of [...$('log').children].slice(changed ? -4 : -1)) turn.classList.add('arrive');
   }
   if (innerWidth <= 860) document.body.classList.remove('nav-open');
   listen(data.latestEventId);
@@ -473,7 +517,7 @@ function listen(after) {
     }
     if (event.type === 'status') {
       const { status } = event.payload;
-      $('live').textContent = { queued: 'งานรอคิว', running: 'AI เริ่มทำงาน' }[status] ?? 'AI หยุดทำงานแล้ว';
+      $('live').textContent = { queued: 'Waiting in line', running: 'The agent started' }[status] ?? 'The agent has stopped';
       if (!['queued', 'running'].includes(status)) {
         guard(showQuota)();
         if (!$('panel').hidden) guardQuietly(refreshPanel)();
@@ -515,7 +559,7 @@ async function openFolder(folder) {
   const { entries, more } = await api('GET', `chats/${id}/files?path=${encode(folder)}`);
   if (current?.chat.id !== id) return;
   shown = { folder, file: null, code: false };
-  showPanel(folder.split('/').at(-1) || (ownFolder(workspace) ? 'ไฟล์ของแชตนี้' : workspace.split('/').at(-1)));
+  showPanel(folder.split('/').at(-1) || (ownFolder(workspace) ? 'Files of this chat' : workspace.split('/').at(-1)));
   $('panel-body').replaceChildren(element('ul', { className: 'entries' }, ...entries.map((entry) => {
     const path = folder ? `${folder}/${entry.name}` : entry.name;
     const size = entry.size === null ? '' : entry.size < 1024 ? `${entry.size} B` : entry.size < 1_048_576 ? `${Math.round(entry.size / 1024)} KB` : `${(entry.size / 1_048_576).toFixed(1)} MB`;
@@ -523,8 +567,8 @@ async function openFolder(folder) {
     button.addEventListener('click', guard(() => (entry.folder ? openFolder(path) : openFile(path))));
     return element('li', {}, button);
   })));
-  if (!entries.length) $('panel-body').append(element('p', { className: 'notice', textContent: 'ยังไม่มีไฟล์ในโฟลเดอร์นี้' }));
-  if (more) $('panel-body').append(element('p', { className: 'notice', textContent: `มีอีก ${more} รายการ เปิดดูใน Finder` }));
+  if (!entries.length) $('panel-body').append(element('p', { className: 'notice', textContent: 'This folder is empty' }));
+  if (more) $('panel-body').append(element('p', { className: 'notice', textContent: `${more} more. Open the folder in Finder to see them.` }));
 }
 
 async function openFile(path, code = false) {
@@ -533,15 +577,15 @@ async function openFile(path, code = false) {
   let nodes;
   if (/\.(png|jpe?g|gif|webp)$/i.test(path)) nodes = [element('img', { src: `/api/${url}`, alt: path })];
   else if (!code && native && /\.html?$/i.test(path)) {
-    const frame = element('iframe', { title: `ตัวอย่าง ${path}` });
+    const frame = element('iframe', { title: `Preview of ${path}` });
     frame.setAttribute('sandbox', 'allow-scripts');
     frame.src = `/api/chats/${id}/preview?path=${encode(path)}`;
     nodes = [frame];
   } else {
     const { text } = await api('GET', url);
-    if (text === null) nodes = [element('p', { className: 'notice', textContent: 'แสดงไฟล์ชนิดนี้ที่นี่ไม่ได้ เปิดจาก Finder แทน' })];
+    if (text === null) nodes = [element('p', { className: 'notice', textContent: "This kind of file can't be shown here. Open it in Finder." })];
     else if (!code && /\.md$/i.test(path)) nodes = [element('div', { className: 'paper' }, ...textNodes(text))];
-    else nodes = [element('div', { className: 'code' }, element('header', {}, element('span', { textContent: `${text.split('\n').length} บรรทัด` }), copyButton(() => text)), element('pre', { textContent: text, tabIndex: 0 }))];
+    else nodes = [element('div', { className: 'code' }, element('header', {}, element('span', { textContent: `${text.split('\n').length} lines` }), copyButton(() => text)), element('pre', { textContent: text, tabIndex: 0 }))];
   }
   if (current?.chat.id !== id) return;
   shown = { folder: path.split('/').slice(0, -1).join('/'), file: path, code };
@@ -602,7 +646,7 @@ async function setFolder(path) {
   }
 }
 async function chooseFolder() {
-  if (!native) return ask('เลือกโฟลเดอร์งาน', 'workspace', current ? '' : draft.folder, setFolder);
+  if (!native) return ask('Choose a folder', 'workspace', current ? '' : draft.folder, setFolder);
   const path = await native.postMessage({ do: 'pickFolder' });
   if (path) await setFolder(path);
 }
@@ -632,7 +676,7 @@ window.addEventListener('samut-chat', guard(({ detail }) => openChat(detail)));
 $('new-chat').addEventListener('click', guard(goHome));
 $('rename').addEventListener('click', () => {
   const { id, title } = current.chat;
-  ask('เปลี่ยนชื่อแชต', 'title', title, async (value) => {
+  ask('Rename chat', 'title', title, async (value) => {
     await api('PATCH', `chats/${id}`, { title: value });
     await openChat(id);
   });
@@ -655,7 +699,7 @@ $('network').addEventListener('change', guard(async () => {
   }
 }));
 $('delete').addEventListener('click', guard(async () => {
-  if (!confirm(`ลบแชต “${current.chat.title}” และประวัติทั้งหมด? ไฟล์ในโฟลเดอร์งานจะยังอยู่`)) return;
+  if (!confirm(`Delete “${current.chat.title}” and its whole history? The files in its folder stay.`)) return;
   await api('DELETE', `chats/${current.chat.id}`);
   await goHome();
 }));
@@ -671,28 +715,28 @@ function fit() {
 $('text').addEventListener('input', () => {
   fit();
   drawComposer();
-  if (!current) book?.nudge();
+  if (!current) water?.nudge();
 });
 
 /** The first line of the message, cut where a character ends. */
 function titleFrom(text) {
-  const line = text.trim().split('\n')[0].replace(/^[#>*\-\s]+/, '').trim() || 'แชตใหม่';
+  const line = text.trim().split('\n')[0].replace(/^[#>*\-\s]+/, '').trim() || 'New chat';
   const letters = [...new Intl.Segmenter('th').segment(line)].map(({ segment }) => segment);
   return letters.length > 60 ? `${letters.slice(0, 60).join('').slice(0, 199).trimEnd()}…` : line.slice(0, 200);
 }
 
 const upload = (id, file) => api('POST', `chats/${id}/attachments`, file, { 'X-File-Name': encodeURIComponent(file.name) });
 function checkFiles(files, already) {
-  if (already + files.length > 10) throw new Error('แนบได้ไม่เกิน 10 ไฟล์ต่อข้อความ');
+  if (already + files.length > 10) throw new Error('A message can have up to 10 files');
   const large = files.find((file) => file.size > 25 * 1024 * 1024);
-  if (large) throw new Error(`${large.name} ใหญ่เกิน 25 MB`);
+  if (large) throw new Error(`${large.name} is larger than 25 MB`);
 }
 
 $('composer').addEventListener('submit', guard(async (event) => {
   event.preventDefault();
   const text = $('text').value;
   if (!text.trim() || sending || $('send').disabled) return;
-  if (!agents.some((item) => item.name === agent && item.available)) throw new Error('ยังไม่มี AI ที่พร้อมใช้ ดูวิธีแก้ที่มุมซ้ายล่าง');
+  if (!agents.some((item) => item.name === agent && item.available)) throw new Error('No agent is ready yet. The bottom of the sidebar says what to do');
   const choice = { agent, model: $('model').value === 'other' ? $('model-name').value.trim() : $('model').value, effort: $('effort').value };
   sending = true;
   drawComposer();
@@ -760,7 +804,7 @@ document.addEventListener('drop', guard(async (event) => {
   event.preventDefault();
   document.body.classList.remove('dropping');
   if ([...event.dataTransfer.items].some((item) => item.webkitGetAsEntry()?.isDirectory)) {
-    throw new Error(native ? 'ลากโฟลเดอร์ไปวางที่ไอคอน Samut ใน Dock เพื่อเริ่มแชตในโฟลเดอร์นั้น' : 'แนบทั้งโฟลเดอร์ไม่ได้ กดปุ่มโฟลเดอร์ใต้กล่องข้อความแทน');
+    throw new Error(native ? 'To start a chat in a folder, drop the folder on the Samut icon in the Dock' : "A whole folder can't be attached. Use the folder button under the message box");
   }
   await attach([...event.dataTransfer.files]);
 }));
@@ -821,7 +865,7 @@ document.addEventListener('keydown', (event) => {
 
 /* Quota, devices and settings */
 
-const span = (minutes) => (minutes % 1440 ? `${Math.round(minutes / 60)} ชม.` : `${minutes / 1440} วัน`);
+const span = (minutes) => (minutes % 1440 ? `${Math.round(minutes / 60)} h` : `${minutes / 1440} d`);
 async function showQuota() {
   const quota = await api('GET', 'quota');
   $('quota').replaceChildren(...agents.filter((item) => item.available).map(({ name }) => {
@@ -829,14 +873,14 @@ async function showQuota() {
     return element('section', { className: name }, element('h2', { textContent: names[name] }),
       ...windows.map(({ minutes, usedPercent, resetsAt }) => {
         const percent = Math.round(usedPercent);
-        const meter = element('meter', { min: 0, max: 100, value: percent, ariaLabel: `ใช้ไป ${percent}%` });
-        return element('p', { title: resetsAt ? `เริ่มรอบใหม่ ${when(resetsAt)}` : '' }, element('span', { textContent: span(minutes) }), meter, element('span', { textContent: `${percent}%` }));
+        const meter = element('meter', { min: 0, max: 100, value: percent, ariaLabel: `${percent}% used` });
+        return element('p', { title: resetsAt ? `Resets ${when(resetsAt)}` : '' }, element('span', { textContent: span(minutes) }), meter, element('span', { textContent: `${percent}%` }));
       }),
-      ...(windows.length ? [] : [element('p', { textContent: name === 'claude' ? 'โควตาจะแสดงหลังจาก Claude ตอบ' : 'ไม่ทราบโควตา' })]));
+      ...(windows.length ? [] : [element('p', { textContent: name === 'claude' ? 'Usage shows after Claude answers' : 'Usage unknown' })]));
   }));
 }
 
-const when = (time) => new Date(time).toLocaleString('th-TH', { dateStyle: 'medium', timeStyle: 'short' });
+const when = (time) => new Date(time).toLocaleString('en-GB', { dateStyle: 'medium', timeStyle: 'short' });
 let shownLease = '';
 function showLease(lease) {
   if (JSON.stringify(lease) === shownLease) return; // Keep focus on a button while nothing changes.
@@ -859,23 +903,23 @@ function showLease(lease) {
   let text = '';
   let actions = [];
   if (lease.state === 'locked' && lease.released) {
-    text = `${lease.deviceName} ใช้งานล่าสุดเมื่อ ${when(lease.lastSeen)} และปิดแล้ว`;
-    actions = [action('ใช้ที่เครื่องนี้', 'lease/takeover', {})];
+    text = `Samut was last used on ${lease.deviceName}, ${when(lease.lastSeen)}, and is closed there.`;
+    actions = [action('Use it here', 'lease/takeover', {})];
   } else if (lease.state === 'locked') {
-    text = `${lease.deviceName} กำลังใช้งานอยู่ เห็นล่าสุดเมื่อ ${when(lease.lastSeen)} ตอนนี้เครื่องนี้อ่านได้อย่างเดียว`;
-    actions = [action('ย้ายมาใช้ที่เครื่องนี้', 'lease/takeover', {}, `${lease.deviceName} อาจยังส่งงานล่าสุดมาไม่ถึง ถ้าย้ายตอนนี้ งานส่วนนั้นอาจไม่อยู่ในเครื่องนี้ ย้ายเลยไหม?`)];
+    text = `Samut is in use on ${lease.deviceName}, last seen ${when(lease.lastSeen)}. You can only read here for now.`;
+    actions = [action('Move it here', 'lease/takeover', {}, `The latest work from ${lease.deviceName} may not have arrived yet. If you move now, it may be missing here. Move anyway?`)];
   } else if (lease.state === 'choose') {
     const { type, deviceName, createdAt, backupId } = lease.choice;
     text = {
-      restore: `มีแชตที่ใหม่กว่าจาก ${deviceName} เมื่อ ${when(createdAt)}`,
-      conflict: `เครื่องนี้และ ${deviceName} ต่างมีแชตใหม่ที่อีกเครื่องไม่มี เลือกชุดที่จะใช้ต่อ อีกชุดจะเก็บไว้เป็นไฟล์`,
-      unreadable: `ไฟล์สำรองล่าสุดเมื่อ ${when(createdAt)} เปิดไม่ได้ อาจยังดาวน์โหลดไม่เสร็จ รอแล้วลองใหม่ หรือใช้ข้อมูลเครื่องนี้ต่อ`,
+      restore: `There are newer chats from ${deviceName}, ${when(createdAt)}.`,
+      conflict: `This computer and ${deviceName} both have new chats that the other lacks. Choose which set to use. The other is kept as a file.`,
+      unreadable: `The latest backup, ${when(createdAt)}, can't be opened. It may still be downloading. Wait and try again, or go on with the chats here.`,
     }[type];
     actions = [
-      action(type === 'unreadable' ? 'ลองอีกครั้ง' : `ใช้ชุดจาก ${deviceName}`, 'backups/restore', { backupId }),
-      action('ใช้ข้อมูลเครื่องนี้ต่อ', 'lease/keep', {}),
+      action(type === 'unreadable' ? 'Try again' : `Use the chats from ${deviceName}`, 'backups/restore', { backupId }),
+      action('Use the chats here', 'lease/keep', {}),
     ];
-  } else if (lease.state === 'offline') text = 'เปิดโฟลเดอร์สำรองไม่ได้ ใช้งานต่อได้ แต่ยังไม่รู้ว่าเครื่องอื่นใช้อยู่หรือไม่';
+  } else if (lease.state === 'offline') text = "The backup folder can't be opened. You can go on, but Samut can't tell whether another computer is in use.";
   $('lease').hidden = !text;
   $('lease-text').textContent = text;
   $('lease-actions').replaceChildren(...actions);
@@ -883,16 +927,16 @@ function showLease(lease) {
 }
 setInterval(guardQuietly(async () => { if (!document.hidden && !$('app').hidden) showLease((await api('GET', 'status')).lease); }), 15_000);
 
-let theme = 'dark';
-const bright = matchMedia('(prefers-color-scheme: light)');
+let theme = 'light';
+const dusk = matchMedia('(prefers-color-scheme: dark)');
 function setTheme(value = theme) {
   theme = value;
-  const now = theme === 'auto' ? (bright.matches ? 'light' : 'dark') : theme;
+  const now = theme === 'auto' ? (dusk.matches ? 'dark' : 'light') : theme;
   document.documentElement.dataset.theme = now;
   for (const input of $('theme').querySelectorAll('input')) input.checked = input.value === theme;
-  book?.theme(now === 'dark');
+  water?.theme(now === 'dark');
 }
-bright.addEventListener('change', () => setTheme());
+dusk.addEventListener('change', () => setTheme());
 $('theme').addEventListener('change', guard(async (event) => setTheme((await api('PATCH', 'settings', { theme: event.target.value })).theme)));
 
 function showSettings(settings) {
@@ -901,16 +945,16 @@ function showSettings(settings) {
   $('backup-now').disabled = !settings.backupFolder;
   $('settings-problem').textContent = settings.problem ?? '';
   $('backups').replaceChildren(...settings.backups.map(({ id, createdAt }) => {
-    const button = element('button', { type: 'button', textContent: 'กู้คืน' });
-    const time = new Date(createdAt).toLocaleString('th-TH', { dateStyle: 'medium', timeStyle: 'short' });
+    const button = element('button', { type: 'button', textContent: 'Restore' });
+    const time = when(createdAt);
     button.addEventListener('click', inSettings(async () => {
-      if (!confirm(`แทนที่แชตทั้งหมดในเครื่องนี้ด้วยไฟล์สำรองเมื่อ ${time}? Samut จะเก็บข้อมูลปัจจุบันเป็นไฟล์ไว้ก่อน`)) return;
+      if (!confirm(`Replace every chat on this computer with the backup from ${time}? Samut keeps the current chats as a file first.`)) return;
       await api('POST', 'backups/restore', { backupId: id });
       location.reload();
     }));
     return element('li', {}, time, button);
   }));
-  if (!settings.backups.length) $('backups').append(element('li', { textContent: 'ยังไม่มีไฟล์สำรอง' }));
+  if (!settings.backups.length) $('backups').append(element('li', { textContent: 'No backups yet' }));
 }
 
 /** Errors belong inside the dialog, which covers the page. */
@@ -932,12 +976,12 @@ $('settings').addEventListener('submit', inSettings(async () => {
   const backupFolder = $('backup-folder').value.trim().replace(/^(['"])(.*)\1$/, '$2');
   showSettings(await api('PUT', 'settings', { backupFolder, dailyBackup: $('daily').checked }));
   showLease((await api('GET', 'status')).lease);
-  $('live').textContent = 'บันทึกแล้ว';
+  $('live').textContent = 'Saved';
 }));
 $('backup-now').addEventListener('click', inSettings(async () => {
   await api('POST', 'backups');
   showSettings(await api('GET', 'settings'));
-  $('live').textContent = 'สำรองแล้ว';
+  $('live').textContent = 'Backed up';
 }));
 
 function showAgents(status) {
@@ -949,7 +993,7 @@ function showAgents(status) {
   $('agent-problems').replaceChildren(...blocked.map(({ name, problem }) => element('div', {},
     element('strong', { textContent: names[name] }),
     element('p', { textContent: problem.message }),
-    ...(problem.command ? [element('pre', { textContent: problem.command, tabIndex: 0 }), copyButton(() => problem.command, 'คัดลอกคำสั่ง')] : []))));
+    ...(problem.command ? [element('pre', { textContent: problem.command, tabIndex: 0 }), copyButton(() => problem.command, 'Copy command')] : []))));
   return agents.filter((item) => item.available);
 }
 
@@ -958,7 +1002,7 @@ $('check-again').addEventListener('click', guard(async () => {
   try {
     showAgents(await api('POST', 'status'));
     guard(showQuota)();
-    $('live').textContent = 'ตรวจแล้ว';
+    $('live').textContent = 'Checked';
     draw();
   } finally {
     $('check-again').disabled = false;
@@ -967,7 +1011,7 @@ $('check-again').addEventListener('click', guard(async () => {
 
 if (native) {
   document.documentElement.classList.add('native');
-  $('workspace-help').textContent = 'เว้นว่างเพื่อให้ Samut สร้างโฟลเดอร์ใหม่ใน ~/Samut';
+  $('workspace-help').textContent = 'Leave this empty and Samut makes a new folder in ~/Samut.';
 }
 await guard(async () => {
   const status = await api('GET', 'status');
@@ -979,6 +1023,6 @@ await guard(async () => {
   await loadChats();
   const wanted = chats.find((chat) => `#${chat.id}` === location.hash);
   await (wanted ? openChat(wanted.id) : goHome());
-  if (!available.length) showProblem('ยังไม่มี AI ที่พร้อมใช้ ดูวิธีแก้ที่มุมซ้ายล่าง');
+  if (!available.length) showProblem('No agent is ready yet. The bottom of the sidebar says what to do');
   await native?.postMessage({ do: 'ready' });
 })();
