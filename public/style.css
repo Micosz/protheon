@@ -287,10 +287,12 @@ input[type=radio], input[type=checkbox] { accent-color: var(--gold); }
   .space { flex-basis: 100%; height: 0; }
   .tools { padding-right: 44px; }
   .tools .round { position: absolute; right: 8px; bottom: 8px; }
-  .tools select { max-width: 5.5rem; }
   #home canvas { bottom: 178px; height: calc(100% - 306px); }
   #hint { padding-inline: 16px; }
   #toggle-files { font-size: 0; gap: 0; }
+}
+@container (max-width: 400px) {
+  .tools select { max-width: 5.5rem; }
 }
 @media (prefers-reduced-motion: reduce) {
   *, ::before, ::after { animation: none !important; transition: none !important; }
