@@ -57,8 +57,9 @@ async function loadChats() {
   return chats;
 }
 
-function entry(author, nodes) {
+function entry(author, model, nodes) {
   const article = element('article', { className: author }, element('h2', { textContent: names[author] }));
+  if (model) article.append(element('p', { className: 'notice', textContent: `รุ่น ${model}` }));
   article.append(...nodes);
   return article;
 }
@@ -143,11 +144,11 @@ function draw() {
     const mine = messages.filter((message) => message.runId === run.id);
     const asked = mine.filter((message) => message.author === 'user');
     return [
-      ...asked.map((message) => entry('user', [
+      ...asked.map((message) => entry('user', null, [
         ...renderText(message.text, document),
         ...attachments.filter((file) => file.runId === run.id).map((file) => element('p', { className: 'notice', textContent: `แนบ ${file.name}` })),
       ])),
-      entry(run.agent, answerNodes(run, events.filter((event) => event.runId === run.id), mine)),
+      entry(run.agent, run.model, answerNodes(run, events.filter((event) => event.runId === run.id), mine)),
     ];
   }));
   log.querySelectorAll('details').forEach((node, i) => { node.open = opened.has(i); });
@@ -269,7 +270,7 @@ $('composer').addEventListener('submit', guard(async (event) => {
   $('send').disabled = true;
   try {
     await api('POST', `chats/${id}/messages`, {
-      agent: $('agent').value, text, attachmentIds: current.attachments.filter((file) => !file.runId).map((file) => file.id),
+      agent: $('agent').value, model: $('model').value.trim(), text, attachmentIds: current.attachments.filter((file) => !file.runId).map((file) => file.id),
     });
     $('text').value = '';
   } catch (error) {
@@ -293,6 +294,7 @@ $('files').addEventListener('change', guard(async () => {
     if (current?.chat.id === id) await openChat(id);
   }
 }));
+$('agent').addEventListener('change', () => { $('model').value = ''; }); // Each agent has its own model names.
 $('text').addEventListener('keydown', (event) => {
   if (event.key === 'Enter' && (event.metaKey || event.ctrlKey) && !event.isComposing && !$('send').disabled) {
     event.preventDefault();

@@ -85,11 +85,23 @@ test('CLI failures are readable', async (t) => {
   await app.finished(chat.id);
   app.mode('no-session');
   await app.send(chat.id, 'hello');
-  assert.equal((await app.finished(chat.id)).runs.at(-1).errorCode, 'session_missing');
+  const rebuilt = await app.finished(chat.id);
+  assert.equal(rebuilt.runs.at(-1).status, 'succeeded'); // It started again, once, with the whole history.
+  assert.match(rebuilt.messages.at(-1).text, /"seq":1,[^]*"seq":2,[^]*Current user message:\nhello/);
+  assert.equal(app.calls().filter(({ args }) => args[0] === 'exec').length, 3);
   app.mode('bad-config');
   await app.send(chat.id, 'hello');
   const failed = (await app.finished(chat.id)).runs.at(-1);
   assert.deepEqual([failed.errorCode, failed.errorMessage], ['agent_failed', 'Error: invalid permission profile']);
+});
+
+test('a model name reaches the CLI, and nothing else can', async (t) => {
+  const app = await startCodex(t);
+  const chat = await app.createChat();
+  assert.equal((await app.send(chat.id, 'hi', { model: 'x --sandbox' })).status, 400);
+  await app.send(chat.id, 'hi', { model: 'gpt-5.1[x]' });
+  assert.equal((await app.finished(chat.id)).runs[0].model, 'gpt-5.1[x]');
+  assert.ok(app.calls().at(-1).args.includes('--model=gpt-5.1[x]'));
 });
 
 test('a path cannot change the permission profile', () => {
