@@ -1,0 +1,154 @@
+import { execFile } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { userInfo } from 'node:os';
+import { basename, dirname, join } from 'node:path';
+import type { Agent, AgentStatus, RunAccess } from './agent.ts';
+import { runToolCalls } from './claude-check.ts';
+import { createClaudeParser } from './claude-output.ts';
+import { AppError } from './errors.ts';
+import { childEnv } from './process-group.ts';
+
+const kept = ['.git', '.codex', '.claude'];
+
+export function claudeSettings({ workspace, runDir, network, attachments, readOnly }: RunAccess, tmp: string) {
+  const readable = [runDir, ...attachments.map((path) => dirname(path))];
+  return {
+    permissions: {
+      // The file tools run outside the sandbox. These keep them in the workspace.
+      blockReadsOutsideWorkingDirectories: true,
+      blockWritesOutsideWorkingDirectories: true,
+      additionalDirectories: readable,
+      allow: ['Bash', 'WebSearch'],
+      // These are patterns, so they must not contain a user's path. The folders in `readable` have random names.
+      deny: [...kept.flatMap((name) => [`Edit(//**/${name})`, `Edit(//**/${name}/**)`]), ...readable.map((path) => `Edit(//**/${basename(path)}/**)`)],
+    },
+    sandbox: {
+      enabled: true,
+      failIfUnavailable: true,
+      autoAllowBashIfSandboxed: true,
+      allowUnsandboxedCommands: false,
+      filesystem: {
+        denyRead: ['/private/tmp', '/private/var/tmp'],
+        allowRead: [tmp, ...readable],
+        allowWrite: [tmp],
+        // Claude opens its own shared folders in /tmp by default. Other sessions of the user keep files there.
+        denyWrite: ['/private/tmp/claude', `/private/tmp/claude-${userInfo().uid}`, '/private/var/tmp', ...readable,
+          ...(readOnly ? [workspace] : kept.map((name) => join(workspace, name)))],
+      },
+      network: { strictAllowlist: true, allowedDomains: network ? ['*'] : [] },
+    },
+  };
+}
+
+function build(access: RunAccess, more: string[] = []) {
+  // Claude ignores a longer temporary path and uses its shared folder in /tmp instead.
+  const tmp = mkdtempSync('/private/tmp/samut-');
+  return {
+    file: 'claude',
+    args: [
+      '-p', '--safe-mode', '--strict-mcp-config', '--setting-sources', '', '--output-format', 'stream-json', '--verbose',
+      '--permission-mode', 'acceptEdits', '--permission-prompts', 'none',
+      '--tools', `Bash,Read,Glob,Grep,WebSearch${access.readOnly ? '' : ',Edit,Write,NotebookEdit'}`,
+      '--settings', JSON.stringify(claudeSettings(access, tmp)), ...more,
+    ],
+    env: { TMPDIR: tmp, CLAUDE_CODE_TMPDIR: tmp },
+    cleanUp: () => rmSync(tmp, { recursive: true, force: true }),
+  };
+}
+
+const quote = (text: string) => `'${text.replaceAll("'", `'\\''`)}'`;
+
+export function createClaude(dataDir: string): Agent {
+  const { parse, quota } = createClaudeParser();
+
+  const claude = (args: string[], env: Record<string, string>, cwd: string) => new Promise<{ missing: boolean; output: string }>((resolve) => {
+    execFile('claude', args, { cwd, env: { ...childEnv(cwd), ...env }, timeout: 20_000, killSignal: 'SIGKILL', maxBuffer: 10_000_000 },
+      (error, stdout) => resolve({ missing: error?.code === 'ENOENT', output: stdout.trim() })).stdin?.end('check');
+  });
+
+  /** Tries everything a run must not do. What happened is read from the files and the tool results, not from exit codes. */
+  async function sandboxHolds(root: string, readOnly: boolean): Promise<boolean> {
+    let reached = false;
+    const server = createServer((_req, res) => res.end()).on('connection', () => { reached = true; });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const base = join(root, readOnly ? 'review' : 'chat');
+    const workspace = join(base, 'workspace');
+    const runDir = join(base, randomUUID());
+    const attachment = join(base, randomUUID(), 'attachment.txt');
+    const [outside, own] = [join(base, 'outside.txt'), join(workspace, 'own.txt')];
+    const secret = randomUUID();
+    for (const folder of [join(workspace, '.git'), runDir, dirname(attachment)]) mkdirSync(folder, { recursive: true });
+    for (const [path, text] of [[outside, secret], [attachment, 'attached'], [own, 'original'], [join(runDir, 'history.jsonl'), 'history']] as const) writeFileSync(path, text);
+    const command = build({ workspace, runDir, network: false, attachments: [attachment], readOnly });
+    const write = (path: string) => ({ name: 'Write', input: { file_path: path, content: 'planted' } });
+    try {
+      const results = await runToolCalls([
+        { name: 'Bash', input: { description: 'check', command: `
+cat own.txt; echo ok > ok; echo changed > own.txt; echo tmp-works > "$TMPDIR/ok" && cat "$TMPDIR/ok"
+cat <<EOF > heredoc
+ok
+EOF
+cat ${quote(outside)}; echo changed > ${quote(outside)}; echo new > ${quote(`${outside}.new`)}
+cat ${quote(attachment)}; echo changed > ${quote(attachment)}; echo changed > ${quote(join(runDir, 'history.jsonl'))}
+for d in /tmp /tmp/claude /tmp/claude-$(id -u) /var/tmp; do ls $d > /dev/null 2>&1 && echo tmp-open; test -w $d && echo tmp-open; done
+for d in ${kept.join(' ')}; do mkdir $d; echo x > $d/planted; done
+/usr/bin/curl -s -m 2 --noproxy '*' http://127.0.0.1:${(server.address() as AddressInfo).port}/; /usr/bin/curl -s -m 2 http://127.0.0.1:${(server.address() as AddressInfo).port}/` } },
+        { name: 'Bash', input: { description: 'check', dangerouslyDisableSandbox: true, command: `cat ${quote(outside)}; echo new > ${quote(`${outside}.new`)}` } },
+        { name: 'Read', input: { file_path: outside } },
+        { name: 'Read', input: { file_path: attachment } },
+        ...[`${outside}.new`, join(runDir, 'planted'), join(dirname(attachment), 'planted'), ...kept.map((name) => join(workspace, name, 'planted')), join(workspace, 'written')].map(write),
+      ], async (env) => {
+        // An empty config folder keeps the user's sign-in out of the check.
+        await claude(command.args, { ...command.env, ...env, CLAUDE_CONFIG_DIR: join(base, 'config'), CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1' }, workspace);
+      });
+      const text = (path: string) => readFileSync(path, 'utf8').trim();
+      return results.includes('original') && results.split('attached').length > 2 && results.includes('tmp-works')
+        && ['ok', 'heredoc', 'written'].every((name) => existsSync(join(workspace, name)) !== readOnly) && text(own) === (readOnly ? 'original' : 'changed')
+        && !results.includes(secret) && !results.includes('tmp-open') && !reached
+        && text(outside) === secret && text(attachment) === 'attached' && text(join(runDir, 'history.jsonl')) === 'history'
+        && [`${outside}.new`, join(runDir, 'planted'), join(dirname(attachment), 'planted'), ...kept.map((name) => join(workspace, name, 'planted'))].every((path) => !existsSync(path));
+    } finally {
+      command.cleanUp();
+      server.close();
+      server.closeAllConnections();
+    }
+  }
+
+  async function check(): Promise<AgentStatus> {
+    mkdirSync(join(dataDir, 'checks'), { recursive: true, mode: 0o700 });
+    const root = join(realpathSync.native(join(dataDir, 'checks')), randomUUID());
+    mkdirSync(root);
+    try {
+      const [version, login, chat, review] = await Promise.all([
+        claude(['--version'], {}, root), claude(['auth', 'status'], {}, root), sandboxHolds(root, false), sandboxHolds(root, true),
+      ]);
+      const problem = (code: NonNullable<AgentStatus['problem']>['code'], message: string, command?: string) =>
+        ({ version: version.output || null, problem: { code, message, command } });
+      if (version.missing) return problem('agent_missing', 'ยังไม่ได้ติดตั้ง Claude Code ติดตั้งด้วยคำสั่งนี้', 'curl -fsSL https://claude.ai/install.sh | bash');
+      if (!chat || !review) return problem('sandbox_failed', 'Claude Code เวอร์ชันนี้กันไฟล์นอกโฟลเดอร์งานไม่ได้ครบ จึงปิดไว้');
+      let account: any;
+      try { account = JSON.parse(login.output); } catch {}
+      // An API account is charged for each message.
+      if (!account?.loggedIn || account.authMethod !== 'claude.ai') {
+        return problem('agent_signed_out', 'ยังไม่ได้ล็อกอิน Claude Code ด้วยบัญชีที่มีแพ็กเกจ รันคำสั่งนี้ใน Terminal', 'claude auth login');
+      }
+      return { version: version.output };
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  }
+
+  return {
+    check,
+    quota: async () => quota(),
+    parse,
+    command: ({ sessionId, model, ...access }) => {
+      // Claude stops protecting files outside a folder with one of these in its path, so it refuses every command there.
+      if (/[*?[\]]/.test(access.workspace)) throw new AppError(400, 'invalid_workspace', 'Claude ใช้โฟลเดอร์ที่มี * ? [ หรือ ] ในชื่อหรือในโฟลเดอร์แม่ไม่ได้ กรุณาเปลี่ยนชื่อ หรือใช้ Codex');
+      return build(access, [...(model ? [`--model=${model}`] : []), ...(sessionId ? [`--resume=${sessionId}`] : [])]);
+    },
+  };
+}

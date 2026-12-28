@@ -10,7 +10,7 @@
     "start": "node src/main.ts",
     "dev:fake": "node test/dev-fake.ts",
     "test": "node --test 'test/*.test.ts'",
-    "test:sandbox": "node test/sandbox.ts",
+    "test:sandbox": "node test/sandbox.ts && node test/sandbox-claude.ts",
     "typecheck": "tsc"
   },
   "devDependencies": {

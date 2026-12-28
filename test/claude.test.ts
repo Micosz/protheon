@@ -1,0 +1,127 @@
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { delimiter, join } from 'node:path';
+import { test, type TestContext } from 'node:test';
+import { setTimeout as sleep } from 'node:timers/promises';
+import { fileURLToPath } from 'node:url';
+import { createClaude } from '../src/claude.ts';
+import { killTree } from '../src/process-group.ts';
+import { startServer } from '../src/server.ts';
+import { fakeCodex } from './fake-agent.ts';
+import { client, tempFolder, testOptions } from './helper.ts';
+
+async function startClaude(t: TestContext) {
+  const root = tempFolder(t);
+  const bin = join(root, 'bin');
+  mkdirSync(bin);
+  copyFileSync(fileURLToPath(new URL('fake-claude-cli.mjs', import.meta.url)), join(bin, 'fake-claude-cli.mjs'));
+  writeFileSync(join(bin, 'claude'), `#!/bin/sh\nexec '${process.execPath}' '${bin}/fake-claude-cli.mjs' "$@"\n`);
+  chmodSync(join(bin, 'claude'), 0o755);
+  const mode = (value: string) => writeFileSync(join(bin, 'mode'), value);
+  mode('good');
+  const path = process.env.PATH;
+  process.env.PATH = bin + delimiter + path;
+  t.after(() => { process.env.PATH = path; });
+  const options = { ...testOptions(root), agents: { claude: createClaude(join(root, 'data')), codex: fakeCodex } };
+  const server = await startServer(options);
+  t.after(() => server.stop());
+  const app = await client(server.port, server.loginUrl());
+  const calls = () => (existsSync(join(bin, 'calls.jsonl')) ? readFileSync(join(bin, 'calls.jsonl'), 'utf8').trim().split('\n').map((line) => JSON.parse(line)) : []);
+  const send = (chatId: string, text: string, more = {}) => app.send(chatId, text, { agent: 'claude', ...more });
+  return { ...app, root, mode, calls, send };
+}
+
+test('Claude runs on the plan, inside the sandbox, and continues its session', async (t) => {
+  process.env.ANTHROPIC_API_KEY = 'must-not-leak';
+  t.after(() => { delete process.env.ANTHROPIC_API_KEY; });
+  const app = await startClaude(t);
+  const chat = await app.createChat();
+  await app.request('PATCH', `chats/${chat.id}`, { network: true });
+  await app.send(chat.id, '/usage', { model: 'haiku' });
+  const { runs, messages, events } = await app.finished(chat.id);
+  assert.equal(runs[0].status, 'succeeded');
+  assert.equal(messages.at(-1).text, 'ได้รับ: \n/usage'); // Not run as one of Claude's own commands.
+  const command = events.filter((e: any) => e.type === 'command').at(-1).payload;
+  assert.deepEqual(command, { id: 't1', command: 'cat missing', exitCode: 3, output: 'no such file' });
+  assert.deepEqual(events.find((e: any) => e.type === 'usage').payload, { inputTokens: 42, cachedInputTokens: 30, outputTokens: 4 });
+
+  await app.request('PATCH', `chats/${chat.id}`, { network: false });
+  await app.send(chat.id, 'again');
+  await app.finished(chat.id);
+  const [first, second] = app.calls();
+  assert.ok(first.args.includes('--model=haiku') && second.args.includes('--resume=session-1') && !second.args.join(' ').includes('--model'));
+  for (const { args, env, tmpExists } of [first, second]) {
+    assert.ok(!env.ANTHROPIC_API_KEY && tmpExists && env.TMPDIR === env.CLAUDE_CODE_TMPDIR && env.TMPDIR.length < 30);
+    assert.ok(!existsSync(env.TMPDIR), 'the temporary folder must be removed');
+    assert.ok(args.includes('--safe-mode') && args.includes('--strict-mcp-config') && args[args.indexOf('--setting-sources') + 1] === '');
+    assert.ok(!args.join(' ').includes('bypassPermissions') && !args.includes('--bare'));
+  }
+  const settings = ({ args }: any) => JSON.parse(args[args.indexOf('--settings') + 1]);
+  assert.deepEqual([first, second].map((call) => settings(call).sandbox.network.allowedDomains), [['*'], []]);
+  assert.equal(settings(first).sandbox.allowUnsandboxedCommands, false);
+});
+
+test('any leak in the sandbox check disables Claude', async (t) => {
+  const app = await startClaude(t);
+  const chat = await app.createChat();
+  for (const mode of ['reads', 'read-tool', 'write-tool', 'escapes', 'tmp', 'no-attachment', 'edits-attachment', 'review-writes', 'git', 'network', 'broken-sandbox']) {
+    app.mode(mode); // The CLI changed after Samut started.
+    const sent = await app.send(chat.id, 'hello');
+    assert.deepEqual([sent.status, sent.body.error?.code], [503, 'sandbox_failed'], mode);
+  }
+  assert.deepEqual(app.calls(), []);
+});
+
+test('Claude needs a plan account and a folder it can protect', async (t) => {
+  const app = await startClaude(t);
+  const chat = await app.createChat();
+  for (const mode of ['signed-out', 'api-account']) {
+    app.mode(mode);
+    const [claude] = (await app.request('POST', 'status')).body.agents;
+    assert.deepEqual([claude.problem.code, claude.problem.command], ['agent_signed_out', 'claude auth login']);
+    assert.equal((await app.send(chat.id, 'hello')).body.error.code, 'agent_signed_out');
+  }
+  app.mode('good');
+  mkdirSync(join(app.root, '[CS101]'));
+  const odd = await app.createChat({ workspace: join(app.root, '[CS101]') });
+  await app.send(odd.id, 'hello');
+  assert.equal((await app.finished(odd.id)).runs[0].errorCode, 'invalid_workspace');
+  assert.deepEqual(app.calls(), []);
+});
+
+test('a lost session is rebuilt, and quota comes from the last answer', async (t) => {
+  const app = await startClaude(t);
+  const chat = await app.createChat();
+  assert.equal((await app.request('GET', 'quota')).body.claude, null);
+  await app.send(chat.id, 'one');
+  await app.finished(chat.id);
+  assert.deepEqual((await app.request('GET', 'quota')).body.claude, { exhausted: false, windows: [{ minutes: 300, usedPercent: 35, resetsAt: 1900000000000 }] });
+  app.mode('no-session');
+  await app.send(chat.id, 'two');
+  const rebuilt = await app.finished(chat.id);
+  assert.equal(rebuilt.runs.at(-1).status, 'succeeded');
+  assert.match(rebuilt.messages.at(-1).text, /"seq":1,[^]*Current user message:\ntwo/);
+
+  app.mode('extra-usage');
+  await app.send(chat.id, 'three');
+  assert.ok((await app.finished(chat.id)).events.some((e: any) => e.payload.code === 'extra_usage'));
+  app.mode('no-quota');
+  await app.send(chat.id, 'four');
+  const out = await app.finished(chat.id);
+  assert.equal(out.runs.at(-1).status, 'quota_exhausted');
+  assert.equal(out.messages.at(-1).text, 'four'); // The CLI's error text is not an answer.
+});
+
+test('stopping by force also ends commands in a group of their own', async (t) => {
+  const inner = `require('node:child_process').spawn('/bin/sleep', ['60'], { detached: true, stdio: 'inherit' }).on('spawn', function () { console.log(this.pid) })`;
+  const child = spawn(process.execPath, ['-e', inner], { detached: true, stdio: ['ignore', 'pipe', 'inherit'] });
+  const grandchild = Number(await new Promise((resolve) => child.stdout.once('data', resolve)));
+  t.after(() => { try { process.kill(grandchild, 'SIGKILL'); } catch {} });
+  assert.ok(killTree(child.pid!));
+  for (let i = 0; i < 40; i++) {
+    try { process.kill(grandchild, 0); } catch { return; }
+    await sleep(25);
+  }
+  assert.fail('the command is still running');
+});

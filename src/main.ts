@@ -1,5 +1,6 @@
 import { homedir } from 'node:os';
 import { join } from 'node:path';
+import { createClaude } from './claude.ts';
 import { readPort, runCli } from './cli.ts';
 import { createCodex } from './codex.ts';
 
@@ -10,5 +11,5 @@ await runCli(() => ({
   dataDir,
   workspacesDir: process.env.SAMUT_WORKSPACES_DIR ?? join(homedir(), 'Samut'),
   port: readPort(),
-  agents: { codex: createCodex(dataDir) }, // Claude waits for its sandbox results (#2).
+  agents: { claude: createClaude(dataDir), codex: createCodex(dataDir) },
 }));
