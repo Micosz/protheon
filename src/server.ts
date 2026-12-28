@@ -7,6 +7,7 @@ import type { AgentName, Agents, AgentStatus } from './agent.ts';
 import { openDb } from './db.ts';
 import { AppError } from './errors.ts';
 import { createRunner, type RunEvent } from './runner.ts';
+import { createSnapshots } from './snapshot.ts';
 import { checkWorkspace, defaultForbidden, type WorkspaceRules } from './workspace.ts';
 
 export type ServerOptions = {
@@ -18,6 +19,7 @@ export type ServerOptions = {
   forbidden?: string[];
   stopDelayMs?: number;
   timeoutMs?: number;
+  maxSnapshotFile?: number;
 };
 
 const MAX_BODY = 2 * 1024 * 1024;
@@ -86,8 +88,9 @@ export async function startServer(options: ServerOptions) {
     res.write(`id: ${event.id}\ndata: ${JSON.stringify(event)}\n\n`);
     if (res.writableLength > 10 * 1024 * 1024) res.destroy(); // A stuck page reconnects and catches up.
   };
+  const snapshots = createSnapshots(join(options.dataDir, 'snapshots'), options.maxSnapshotFile);
   const runner = createRunner({
-    db, rules,
+    db, rules, snapshots,
     dataDir: options.dataDir,
     agents: options.agents,
     stopDelayMs: options.stopDelayMs ?? 5000,
@@ -185,7 +188,11 @@ export async function startServer(options: ServerOptions) {
         if (db.get("SELECT 1 FROM runs WHERE chat_id = ? AND status IN ('queued', 'running')", chat.id)) {
           throw new AppError(409, 'run_active', 'หยุดงานในแชตนี้ก่อนลบ');
         }
+        if (runner.isBusy(chat.workspace) && !db.get('SELECT 1 FROM chats WHERE workspace = ? AND id != ?', chat.workspace, chat.id)) {
+          throw new AppError(409, 'workspace_busy', 'กำลังย้อนไฟล์ในโฟลเดอร์นี้ กรุณารอสักครู่');
+        }
         db.run('DELETE FROM chats WHERE id = ?', chat.id);
+        if (!db.get('SELECT 1 FROM chats WHERE workspace = ?', chat.workspace)) snapshots.forget(chat.workspace);
         return reply(200, {});
       }
       case 'POST chats/:id/messages': {
@@ -200,6 +207,20 @@ export async function startServer(options: ServerOptions) {
         if (!db.get('SELECT 1 FROM runs WHERE id = ?', id!)) throw new AppError(404, 'not_found', 'ไม่พบงานนี้');
         runner.stop(id!);
         return reply(202, {});
+      case 'GET runs/:id/changes': {
+        const run = db.get<{ workspace: string; before: string | null; after: string | null }>(
+          'SELECT workspace, before_snapshot AS before, after_snapshot AS after FROM runs r JOIN chats c ON c.id = chat_id WHERE r.id = ?', id!);
+        if (!run?.before || !run.after || !await snapshots.exists(run.workspace, run.before) || !await snapshots.exists(run.workspace, run.after)) {
+          throw new AppError(404, 'not_found', 'ไม่มีรายการไฟล์ของงานนี้แล้ว');
+        }
+        return reply(200, await snapshots.changes(run.workspace, run.before, run.after));
+      }
+      case 'POST runs/:id/restore': {
+        const { undo = false } = await readJson(req);
+        if (typeof undo !== 'boolean') throw bad('คำสั่งย้อนไฟล์ไม่ถูกต้อง');
+        await runner.restore(id!, undo);
+        return reply(200, {});
+      }
       case 'GET events': {
         const from = req.headers['last-event-id'] ?? url.searchParams.get('after');
         if (from !== null && !/^\d{1,15}$/.test(String(from))) throw bad('ตำแหน่งเหตุการณ์ไม่ถูกต้อง');

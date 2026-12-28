@@ -1,6 +1,6 @@
 // Speaks the `codex exec --json` format. See experiments/codex-exec.jsonl.
 // Words in the prompt choose what it does.
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { appendFileSync } from 'node:fs';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -19,7 +19,13 @@ if (process.argv[2] === 'heartbeat') {
   say({ type: 'turn.started' });
 
   if (prompt.includes('[inspect]')) text(JSON.stringify({ args: process.argv.slice(2), env: process.env, cwd: process.cwd(), prompt }));
-  else if (prompt.includes('[fail]')) {
+  else if (prompt.includes('[edit]')) {
+    appendFileSync('notes.txt', 'แก้โดย AI จำลอง\n');
+    text('แก้ notes.txt แล้ว');
+  } else if (prompt.includes('[run]')) {
+    execFileSync('/bin/sh', ['-c', prompt.split('[run]')[1]]);
+    text('done');
+  } else if (prompt.includes('[fail]')) {
     say({ type: 'error', message: 'fake failure' });
     say({ type: 'turn.failed', error: { message: 'fake failure' } });
     process.exit(1);

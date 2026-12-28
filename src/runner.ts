@@ -6,6 +6,7 @@ import type { Agent, AgentName, Agents } from './agent.ts';
 import type { Db } from './db.ts';
 import { AppError } from './errors.ts';
 import { childEnv, signalGroup, startTime, stopLeftover } from './process-group.ts';
+import type { Snapshots } from './snapshot.ts';
 import { overlaps, recheckWorkspace, type WorkspaceRules } from './workspace.ts';
 
 export type RunEvent = { id: number; chatId: string; runId: string; type: string; payload: unknown; createdAt: number };
@@ -38,15 +39,17 @@ const DAY = 24 * 60 * 60 * 1000;
 export function createRunner(options: {
   db: Db;
   dataDir: string;
+  snapshots: Snapshots;
   agents: Agents;
   rules: WorkspaceRules;
   stopDelayMs: number;
   timeoutMs: number;
   onEvent(event: RunEvent): void;
 }) {
-  const { db, agents, rules } = options;
+  const { db, agents, rules, snapshots } = options;
   const runsDir = join(options.dataDir, 'runs');
   const jobs = new Map<string, Job>(); // In the order they were asked for.
+  const restores = new Set<{ workspace: string; done: Promise<unknown> }>();
   let closing = false;
 
   const readChat = (id: string) =>
@@ -124,7 +127,7 @@ export function createRunner(options: {
   /** Starts every run whose folder is free. Runs that share a folder go in the order they were asked for. */
   function schedule() {
     if (closing) return;
-    const ahead: Job[] = [];
+    const ahead: { workspace: string }[] = [...restores];
     for (const job of [...jobs.values()]) {
       if (!job.started) {
         const position = ahead.filter((other) => overlaps(other.workspace, job.workspace)).length;
@@ -138,6 +141,22 @@ export function createRunner(options: {
     }
   }
 
+  /** Records what the run did to the files. The run is over by now, so a problem here must not hide its answer. */
+  async function saveChanges(run: { runId: string; chatId: string; workspace: string }) {
+    try {
+      const { before_snapshot: before } = db.get<{ before_snapshot: string }>('SELECT before_snapshot FROM runs WHERE id = ?', run.runId)!;
+      const after = await snapshots.take(run.workspace);
+      db.run('UPDATE runs SET after_snapshot = ? WHERE id = ?', after.id, run.runId);
+      const { added, changed, deleted } = await snapshots.changes(run.workspace, before, after.id);
+      options.onEvent(saveEvent(run.chatId, run.runId, 'files', { added: added.length, changed: changed.length, deleted: deleted.length }));
+    } catch (error) {
+      console.error(error);
+      options.onEvent(saveEvent(run.chatId, run.runId, 'notice', { code: 'changes_unknown', message: 'ตรวจไม่ได้ว่างานนี้แก้ไฟล์ใดบ้าง' }));
+    }
+  }
+
+  const complete = (job: Job, result: Result) => void saveChanges(job).then(() => settle(job, result));
+
   function settle(job: Job, result: Result) {
     finish(job.chatId, job.runId, job.agentName, result, job.launched);
     jobs.delete(job.runId);
@@ -149,8 +168,19 @@ export function createRunner(options: {
     job.started = true;
     try {
       if (job.position) { // Things may have changed while it waited.
+        options.onEvent(saveEvent(job.chatId, job.runId, 'status', { status: 'queued', queuePosition: 0 }));
         const { problem } = await job.agent.check();
         if (problem) throw new AppError(503, problem.code, problem.message);
+      }
+      recheckWorkspace(job.workspace, rules);
+      const before = await snapshots.take(job.workspace).catch((error) => {
+        console.error(error);
+        throw new AppError(500, 'snapshot_failed', 'เก็บจุดย้อนกลับไม่ได้ จึงไม่เริ่มงาน ดูรายละเอียดใน Terminal');
+      });
+      db.run('UPDATE runs SET before_snapshot = ? WHERE id = ?', before.id, job.runId);
+      if (before.skipped.length) {
+        const names = before.skipped.slice(0, 20).join(', ') + (before.skipped.length > 20 ? ` และอีก ${before.skipped.length - 20} ไฟล์` : '');
+        options.onEvent(saveEvent(job.chatId, job.runId, 'notice', { code: 'snapshot_skipped', message: `ไฟล์ใหญ่เกิน 50 MB จะย้อนกลับไม่ได้: ${names}` }));
       }
       recheckWorkspace(job.workspace, rules);
       if (job.stopReason) return settle(job, { status: 'stopped' });
@@ -234,12 +264,12 @@ export function createRunner(options: {
       ended = true;
       timers.forEach(clearTimeout);
       readLine(rest);
-      if (job.stopReason === 'stopped') settle(job, { status: 'stopped' });
-      else if (job.stopReason === 'timeout') settle(job, { status: 'failed', code: 'timeout', message: 'งานใช้เวลานานเกินกำหนด จึงถูกหยุด' });
-      else if (resumed && !sessionId && exitCode !== 0) settle(job, { status: 'failed', code: 'session_missing', message: 'AI เปิดบทสนทนาเดิมไม่ได้ ส่งข้อความอีกครั้งเพื่อเริ่มบทสนทนาใหม่' });
-      else if (failure !== undefined || exitCode !== 0) settle(job, { status: 'failed', code: 'agent_failed', message: failure || stderr.trim().split('\n').at(-1) || 'AI หยุดทำงานก่อนเสร็จ' });
-      else if (!completed) settle(job, { status: 'failed', code: 'bad_output', message: 'อ่านคำตอบจาก AI ไม่ได้' });
-      else settle(job, { status: 'succeeded', sessionId });
+      if (job.stopReason === 'stopped') complete(job, { status: 'stopped' });
+      else if (job.stopReason === 'timeout') complete(job, { status: 'failed', code: 'timeout', message: 'งานใช้เวลานานเกินกำหนด จึงถูกหยุด' });
+      else if (resumed && !sessionId && exitCode !== 0) complete(job, { status: 'failed', code: 'session_missing', message: 'AI เปิดบทสนทนาเดิมไม่ได้ ส่งข้อความอีกครั้งเพื่อเริ่มบทสนทนาใหม่' });
+      else if (failure !== undefined || exitCode !== 0) complete(job, { status: 'failed', code: 'agent_failed', message: failure || stderr.trim().split('\n').at(-1) || 'AI หยุดทำงานก่อนเสร็จ' });
+      else if (!completed) complete(job, { status: 'failed', code: 'bad_output', message: 'อ่านคำตอบจาก AI ไม่ได้' });
+      else complete(job, { status: 'succeeded', sessionId });
     };
     child.on('error', (error) => {
       console.error(`[${agentName}]`, error.message);
@@ -255,19 +285,56 @@ export function createRunner(options: {
   }
 
   async function recover() {
-    const leftovers = db.all<{ id: string; chat_id: string; agent: string; pid: number | null; pid_started: string | null; started_at: number }>(
-      "SELECT id, chat_id, agent, pid, pid_started, started_at FROM runs WHERE status IN ('queued', 'running')");
-    for (const run of leftovers) if (run.pid) await stopLeftover(run.pid, run.pid_started ?? '', run.started_at);
+    const leftovers = db.all<{ id: string; chat_id: string; agent: string; pid: number | null; pid_started: string | null; started_at: number | null; workspace: string }>(
+      `SELECT r.id, chat_id, agent, pid, pid_started, started_at, workspace FROM runs r JOIN chats c ON c.id = chat_id
+       WHERE status IN ('queued', 'running')`);
+    for (const run of leftovers) if (run.pid) await stopLeftover(run.pid, run.pid_started ?? '', run.started_at!);
     for (const run of leftovers) {
+      if (run.started_at) await saveChanges({ runId: run.id, chatId: run.chat_id, workspace: run.workspace });
       finish(run.chat_id, run.id, run.agent, { status: 'failed', code: 'interrupted', message: 'Samut ปิดไประหว่างทำงาน' });
     }
     rmSync(runsDir, { recursive: true, force: true });
     db.run("DELETE FROM run_events WHERE type = 'command' AND created_at < ?", Date.now() - 30 * DAY);
+    await snapshots.cleanUp();
+  }
+
+  const isBusy = (workspace: string) => [...jobs.values(), ...restores].some((other) => overlaps(other.workspace, workspace));
+
+  /** Puts the files back to before a run, or back to before the last restore of it. */
+  async function restore(runId: string, undo: boolean) {
+    const run = db.get<{ chatId: string; workspace: string; before: string | null }>(
+      'SELECT chat_id AS chatId, workspace, before_snapshot AS before FROM runs r JOIN chats c ON c.id = chat_id WHERE r.id = ?', runId);
+    if (!run) throw new AppError(404, 'not_found', 'ไม่พบงานนี้');
+    const { chatId, workspace } = run;
+    const last = db.get<{ payload: string }>("SELECT payload FROM run_events WHERE run_id = ? AND type = 'restore' ORDER BY id DESC", runId);
+    const target: string | null = undo ? last && JSON.parse(last.payload).snapshot : run.before;
+    if (!target || !await snapshots.exists(workspace, target)) throw new AppError(404, 'not_found', 'ไม่มีจุดย้อนกลับของงานนี้แล้ว');
+    recheckWorkspace(workspace, rules);
+    if (closing || isBusy(workspace)) throw new AppError(409, 'workspace_busy', 'มีงานใช้โฟลเดอร์นี้อยู่ รอให้เสร็จหรือหยุดงานก่อน');
+
+    const work = (async () => {
+      const present = await snapshots.take(workspace);
+      options.onEvent(saveEvent(chatId, runId, 'restore', { undo, snapshot: present.id }));
+      await snapshots.restore(workspace, present, target);
+    })();
+    const lock = { workspace, done: work.catch(() => {}) };
+    restores.add(lock);
+    try {
+      await work;
+    } catch (error) {
+      console.error(error);
+      throw new AppError(500, 'restore_failed', `ย้อนไฟล์ได้ไม่ครบ: ${error instanceof Error ? error.message : error}`);
+    } finally {
+      restores.delete(lock);
+      schedule();
+    }
   }
 
   return {
     send,
     recover,
+    restore,
+    isBusy,
     stop(runId: string) {
       const job = jobs.get(runId);
       if (job) stop(job, 'stopped');
@@ -276,7 +343,7 @@ export function createRunner(options: {
       closing = true;
       const all = [...jobs.values()];
       all.forEach((job) => stop(job, 'stopped'));
-      await Promise.all(all.map((job) => job.done.promise));
+      await Promise.all([...all.map((job) => job.done.promise), ...[...restores].map((lock) => lock.done)]);
     },
   };
 }
