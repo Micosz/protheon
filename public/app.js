@@ -985,3 +985,4 @@ await guard(async () => {
 
 addEventListener('error', (e) => { (window.DBG ??= { n: 0 }).e = e.message; });
 setInterval(() => { $('hint').textContent = JSON.stringify(window.DBG ?? 'none') + document.hidden + ' ' + $('home').className + getComputedStyle($('book')).cssText.length; }, 300);
+setTimeout(() => setInterval(() => window.REDRAW?.(), 300), 11000);

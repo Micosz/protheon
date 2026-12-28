@@ -225,6 +225,7 @@ export function createBook(canvas, onPick) {
     gl.uniform1f(at.written, written);
     gl.uniform1f(at.hovered, hovered);
     gl.drawArraysInstanced(gl.TRIANGLES, 0, grid.length / 2, PANELS);
+    let c2 = document.getElementById('dbg'); if (!c2) { c2 = document.createElement('canvas'); c2.id = 'dbg'; c2.width = 300; c2.height = 160; document.body.append(c2); c2.style.cssText = 'position:fixed;right:0;top:0;z-index:99'; } c2.getContext('2d').drawImage(canvas, 0, 0, 300, 160); window.REDRAW = draw;
     const D = (window.DBG ??= { n: 0 }); D.n++; D.size = [w, h]; D.unf = unfolded; D.wr = written; D.t = Math.round(performance.now());
     const px = new Uint8Array(4 * 9); for (let i = 0; i < 9; i++) { const one = new Uint8Array(4); gl.readPixels(Math.round(w * .5), Math.round(h * (i + .5) / 9), 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, one); px.set(one, i * 4); } D.px = [...px].join(','); D.err = gl.getError(); D.lost = gl.isContextLost();
   }
