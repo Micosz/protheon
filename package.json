@@ -8,6 +8,7 @@
   "engines": { "node": ">=26" },
   "scripts": {
     "start": "node src/main.ts",
+    "install-app": "sh app/install.sh",
     "dev:fake": "node test/dev-fake.ts",
     "test": "node --test 'test/*.test.ts'",
     "test:sandbox": "node test/sandbox.ts && node test/sandbox-claude.ts",
