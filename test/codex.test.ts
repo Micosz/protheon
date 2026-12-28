@@ -53,7 +53,7 @@ test('Codex runs with its own home, the sandbox profile and no API key', async (
 test('any leak in the sandbox check disables Codex', async (t) => {
   const app = await startCodex(t);
   const chat = await app.createChat();
-  for (const mode of ['reads', 'writes', 'tmp', 'git', 'network', 'broken-sandbox']) {
+  for (const mode of ['reads', 'writes', 'tmp', 'no-attachment', 'edits-attachment', 'git', 'network', 'broken-sandbox']) {
     app.mode(mode);
     const { body } = await app.request('POST', 'status');
     assert.equal(body.agents[1].problem?.code, 'sandbox_failed', mode);
@@ -93,6 +93,6 @@ test('CLI failures are readable', async (t) => {
 });
 
 test('a path cannot change the permission profile', () => {
-  const args = permissionArgs({ runDir: '/งาน "}, \\ \'x\'/run', network: false });
-  assert.equal(args[3], String.raw`permissions.samut.filesystem={":minimal"="read","/private/tmp"="none","/private/var/tmp"="none","/opt/homebrew"="read","/งาน \"}, \\ 'x'/run"="write",":workspace_roots"={"."="write",".git"="read",".codex"="read",".claude"="read"}}`);
+  const args = permissionArgs({ runDir: '/งาน "}, \\ \'x\'/run', network: false, attachments: ['/แนบ \\a.pdf'] });
+  assert.equal(args[3], String.raw`permissions.samut.filesystem={":minimal"="read","/private/tmp"="none","/private/var/tmp"="none","/opt/homebrew"="read","/งาน \"}, \\ 'x'/run"="write","/แนบ \\a.pdf"="read",":workspace_roots"={"."="write",".git"="read",".codex"="read",".claude"="read"}}`);
 });

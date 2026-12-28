@@ -4,6 +4,7 @@ import { createServer, type IncomingMessage, type ServerResponse } from 'node:ht
 import type { AddressInfo } from 'node:net';
 import { join } from 'node:path';
 import type { AgentName, Agents, AgentStatus } from './agent.ts';
+import { createAttachments } from './attachments.ts';
 import { openDb } from './db.ts';
 import { AppError } from './errors.ts';
 import { createRunner, type RunEvent } from './runner.ts';
@@ -89,8 +90,9 @@ export async function startServer(options: ServerOptions) {
     if (res.writableLength > 10 * 1024 * 1024) res.destroy(); // A stuck page reconnects and catches up.
   };
   const snapshots = createSnapshots(join(options.dataDir, 'snapshots'), options.maxSnapshotFile);
+  const attachments = createAttachments(db, options.dataDir);
   const runner = createRunner({
-    db, rules, snapshots,
+    db, rules, snapshots, attachments,
     dataDir: options.dataDir,
     agents: options.agents,
     stopDelayMs: options.stopDelayMs ?? 5000,
@@ -121,6 +123,7 @@ export async function startServer(options: ServerOptions) {
       `SELECT id, agent, model, kind, status, error_code AS errorCode, error_message AS errorMessage,
               created_at AS createdAt, started_at AS startedAt, ended_at AS endedAt
        FROM runs WHERE chat_id = ? ORDER BY created_at, rowid`, id),
+    attachments: attachments.list(id),
     events: eventsAfter(0, id),
     latestEventId: db.get<{ seq: number }>("SELECT seq FROM sqlite_sequence WHERE name = 'run_events'")?.seq ?? 0,
   });
@@ -193,6 +196,7 @@ export async function startServer(options: ServerOptions) {
         }
         db.run('DELETE FROM chats WHERE id = ?', chat.id);
         if (!db.get('SELECT 1 FROM chats WHERE workspace = ?', chat.workspace)) snapshots.forget(chat.workspace);
+        attachments.forgetChat(chat.id);
         return reply(200, {});
       }
       case 'POST chats/:id/messages': {
@@ -201,8 +205,13 @@ export async function startServer(options: ServerOptions) {
         if (body.agent !== 'claude' && body.agent !== 'codex') throw bad('กรุณาเลือก AI');
         if (typeof body.text !== 'string' || !body.text.trim()) throw bad('กรุณาพิมพ์ข้อความ');
         if (body.text.length > 200_000) throw new AppError(413, 'too_large', 'ข้อความยาวเกิน 200,000 ตัวอักษร');
-        return reply(202, { runId: await runner.send(chat.id, body.agent, body.text) });
+        return reply(202, { runId: await runner.send(chat.id, body.agent, body.text, body.attachmentIds ?? []) });
       }
+      case 'POST chats/:id/attachments':
+        return reply(201, { attachment: await attachments.add(findChat(id!).id, req) });
+      case 'DELETE attachments/:id':
+        attachments.remove(id!);
+        return reply(200, {});
       case 'POST runs/:id/stop':
         if (!db.get('SELECT 1 FROM runs WHERE id = ?', id!)) throw new AppError(404, 'not_found', 'ไม่พบงานนี้');
         runner.stop(id!);
@@ -289,6 +298,7 @@ export async function startServer(options: ServerOptions) {
     });
     port = (server.address() as AddressInfo).port;
     await runner.recover();
+    attachments.cleanUp();
     await checkAgents();
     ready = true;
   } catch (error) {
@@ -298,6 +308,7 @@ export async function startServer(options: ServerOptions) {
     throw error;
   }
 
+  const hourly = setInterval(() => attachments.cleanUp(), 60 * 60 * 1000);
   let stopping: Promise<void> | undefined;
   return {
     port,
@@ -310,6 +321,7 @@ export async function startServer(options: ServerOptions) {
     },
     stop: () => stopping ??= (async () => {
       ready = false;
+      clearInterval(hourly);
       await runner.stopAll();
       server.close();
       server.closeAllConnections();

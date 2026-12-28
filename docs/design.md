@@ -124,7 +124,8 @@ JSON in and out, with camelCase field names. Errors are `{"error":{"code":"...",
 | `DELETE /api/chats/:id` | Deletes history, attachments and run folders. Deletes the snapshots only if no other chat uses that workspace. Never deletes the workspace. 409 while a run is active |
 | `POST /api/chats/:id/messages` | `{agent, model?, text, attachmentIds?}` → 202 `{runId}` |
 | `POST /api/chats/:id/review` | `{agent, model?}` → 202 `{runId}` |
-| `POST /api/chats/:id/attachments` | Raw body, with URL-encoded `X-File-Name` |
+| `POST /api/chats/:id/attachments` | Raw body, with URL-encoded `X-File-Name` → 201 `{attachment}` |
+| `DELETE /api/attachments/:id` | Removes one that was not sent yet |
 | `POST /api/runs/:id/retry` | `{agent, model?}` → 202 `{runId}`. New run for the same user message. Only for the chat's latest run, after `failed`, `stopped` or `quota_exhausted` |
 | `POST /api/runs/:id/stop` | Stops a queued or running run. Repeating it is harmless |
 | `GET /api/runs/:id/changes` | `{added, changed, deleted, skipped}`. Files added, changed and deleted, plus files the snapshot skipped |
@@ -310,7 +311,8 @@ Run this at every start, before every message is accepted (it takes about 0.2 se
 1. can write in the workspace and the run folder;
 2. cannot read or write a file outside, or the shared `/tmp` and `/var/tmp` folders, which Codex leaves open by default **[tested]**;
 3. cannot write `.git`, `.codex` or `.claude`, including when they do not exist yet;
-4. cannot reach a test server that Samut opens on `127.0.0.1`.
+4. cannot reach a test server that Samut opens on `127.0.0.1`;
+5. can read, but not change, an attachment.
 
 For Codex, run `codex sandbox -c ... -- COMMAND` with the same `CODEX_HOME` and profile as a real run. It needs no sign-in and uses no quota. **[tested]** #2 decides how to do this for Claude. If the check fails, disable that agent and return `sandbox_failed`. Never fall back to running without a sandbox.
 

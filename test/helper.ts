@@ -30,7 +30,7 @@ export async function client(port: number, loginUrl: string) {
   const cookie = login.headers.get('set-cookie')!.split(';')[0]!;
   const request = async (method: string, path: string, body?: unknown, headers: Record<string, string> = {}) => {
     const response = await fetch(`${origin}/api/${path}`, {
-      method, headers: { cookie, origin, ...headers }, body: body === undefined ? undefined : JSON.stringify(body),
+      method, headers: { cookie, origin, ...headers }, body: body === undefined ? undefined : Buffer.isBuffer(body) ? new Uint8Array(body) : JSON.stringify(body),
     });
     return { status: response.status, body: await response.json() as any };
   };
@@ -39,7 +39,7 @@ export async function client(port: number, loginUrl: string) {
     assert.equal(status, 201, JSON.stringify(result));
     return result.chat as { id: string; workspace: string };
   };
-  const send = (chatId: string, text: string) => request('POST', `chats/${chatId}/messages`, { agent: 'codex', text });
+  const send = (chatId: string, text: string, more = {}) => request('POST', `chats/${chatId}/messages`, { agent: 'codex', text, ...more });
   const until = async (chatId: string, done: (data: any) => boolean) => {
     for (let i = 0; i < 400; i++) {
       const { body } = await request('GET', `chats/${chatId}`);

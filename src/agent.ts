@@ -8,7 +8,7 @@ export type AgentProblem = {
 };
 export type AgentStatus = { version: string | null; problem?: AgentProblem };
 /** What one run may touch, besides its workspace. */
-export type RunAccess = { runDir: string; network: boolean };
+export type RunAccess = { runDir: string; network: boolean; attachments: string[] };
 export type Agent = {
   /** Installed, sandboxed and signed in? Runs before every run, so a CLI update cannot weaken the sandbox unnoticed. */
   check(): Promise<AgentStatus>;
