@@ -4,6 +4,7 @@ const $ = (id) => document.getElementById(id);
 const names = { user: 'คุณ', claude: 'Claude', codex: 'Codex' };
 let current = null; // The open chat, as sent by GET /api/chats/:id.
 let agents = [];
+let readOnly = false;
 let stream = null;
 let loading = 0;
 const changes = new Map(); // File lists already loaded, by run ID.
@@ -45,6 +46,11 @@ const guard = (action) => async (...args) => {
     showProblem(error.message);
   }
 };
+
+/** For background work: the next try will do. */
+function guardQuietly(action) {
+  return () => action().catch(() => {});
+}
 
 async function loadChats() {
   const { chats } = await api('GET', 'chats');
@@ -184,11 +190,13 @@ function draw() {
 
   $('missing').hidden = !chat.workspaceMissing;
 
-  const busy = runs.some((run) => run.status === 'running' || run.status === 'queued');
-  $('stop').hidden = !busy;
+  const busy = readOnly || runs.some((run) => run.status === 'running' || run.status === 'queued');
+  $('stop').hidden = !runs.some((run) => run.status === 'running' || run.status === 'queued');
   $('stop').disabled = false;
   $('send').disabled = busy || chat.workspaceMissing || !$('agent').options.length;
   $('delete').disabled = busy;
+  for (const id of ['rename', 'network', 'attach', 'choose-folder']) $(id).disabled = readOnly;
+  if (readOnly) $('log').querySelectorAll('.retry button, .files button').forEach((button) => { button.disabled = true; });
 
   const answer = messages.findLast((message) => message.author !== 'user' && message.kind === 'chat');
   const reviewer = agents.find(({ name }) => name === (answer?.author === 'codex' ? 'claude' : 'codex'));
@@ -363,6 +371,54 @@ async function showQuota() {
   })));
 }
 
+const when = (time) => new Date(time).toLocaleString('th-TH', { dateStyle: 'medium', timeStyle: 'short' });
+let shownLease = '';
+function showLease(lease) {
+  if (JSON.stringify(lease) === shownLease) return; // Keep focus on a button while nothing changes.
+  shownLease = JSON.stringify(lease);
+  readOnly = lease.state === 'locked' || lease.state === 'choose';
+  $('new-chat').disabled = readOnly;
+  const action = (label, path, body, question) => {
+    const button = element('button', { type: 'button', textContent: label });
+    button.addEventListener('click', guard(async () => {
+      if (question && !confirm(question)) return;
+      button.disabled = true;
+      try {
+        await api('POST', path, body);
+        location.reload();
+      } finally {
+        button.disabled = false;
+      }
+    }));
+    return button;
+  };
+  let text = '';
+  let actions = [];
+  if (lease.state === 'locked' && lease.released) {
+    text = `${lease.deviceName} ใช้งานล่าสุดเมื่อ ${when(lease.lastSeen)} และปิดแล้ว`;
+    actions = [action('ใช้ที่เครื่องนี้', 'lease/takeover', {})];
+  } else if (lease.state === 'locked') {
+    text = `${lease.deviceName} กำลังใช้งานอยู่ เห็นล่าสุดเมื่อ ${when(lease.lastSeen)} ตอนนี้เครื่องนี้อ่านได้อย่างเดียว`;
+    actions = [action('ย้ายมาใช้ที่เครื่องนี้', 'lease/takeover', {}, `${lease.deviceName} อาจยังส่งงานล่าสุดมาไม่ถึง ถ้าย้ายตอนนี้ งานส่วนนั้นอาจไม่อยู่ในเครื่องนี้ ย้ายเลยไหม?`)];
+  } else if (lease.state === 'choose') {
+    const { type, deviceName, createdAt, backupId } = lease.choice;
+    text = {
+      restore: `มีแชตที่ใหม่กว่าจาก ${deviceName} เมื่อ ${when(createdAt)}`,
+      conflict: `เครื่องนี้และ ${deviceName} ต่างมีแชตใหม่ที่อีกเครื่องไม่มี เลือกชุดที่จะใช้ต่อ อีกชุดจะเก็บไว้เป็นไฟล์`,
+      unreadable: `ไฟล์สำรองล่าสุดเมื่อ ${when(createdAt)} เปิดไม่ได้ อาจยังดาวน์โหลดไม่เสร็จ รอแล้วลองใหม่ หรือใช้ข้อมูลเครื่องนี้ต่อ`,
+    }[type];
+    actions = [
+      action(type === 'unreadable' ? 'ลองอีกครั้ง' : `ใช้ชุดจาก ${deviceName}`, 'backups/restore', { backupId }),
+      action('ใช้ข้อมูลเครื่องนี้ต่อ', 'lease/keep', {}),
+    ];
+  } else if (lease.state === 'offline') text = 'เปิดโฟลเดอร์สำรองไม่ได้ ใช้งานต่อได้ แต่ยังไม่รู้ว่าเครื่องอื่นใช้อยู่หรือไม่';
+  $('lease').hidden = !text;
+  $('lease-text').textContent = text;
+  $('lease-actions').replaceChildren(...actions);
+  if (current) draw();
+}
+setInterval(guardQuietly(async () => { if (!document.hidden && !$('app').hidden) showLease((await api('GET', 'status')).lease); }), 15_000);
+
 function showSettings(settings) {
   $('backup-folder').value = settings.backupFolder ?? '';
   $('daily').checked = settings.dailyBackup;
@@ -399,6 +455,7 @@ $('settings-close').addEventListener('click', () => $('settings').close());
 $('settings').addEventListener('submit', inSettings(async () => {
   const backupFolder = $('backup-folder').value.trim().replace(/^(['"])(.*)\1$/, '$2');
   showSettings(await api('PUT', 'settings', { backupFolder, dailyBackup: $('daily').checked }));
+  showLease((await api('GET', 'status')).lease);
   $('live').textContent = 'บันทึกแล้ว';
 }));
 $('backup-now').addEventListener('click', inSettings(async () => {
@@ -409,6 +466,7 @@ $('backup-now').addEventListener('click', inSettings(async () => {
 
 function showAgents(status) {
   agents = status.agents;
+  showLease(status.lease);
   const chosen = $('agent').value;
   const available = agents.filter((agent) => agent.available);
   $('agent').replaceChildren(...available.map(({ name }) => element('option', { value: name, textContent: names[name] })));

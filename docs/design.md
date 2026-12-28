@@ -136,6 +136,7 @@ JSON in and out, with camelCase field names. Errors are `{"error":{"code":"...",
 | `POST /api/backups` | Back up now |
 | `POST /api/backups/restore` | `{backupId}` |
 | `POST /api/lease/takeover` | Take over from another device |
+| `POST /api/lease/keep` | Keep this device's chats when another device's backup is newer |
 
 **Events:** each one is `id: <id>` and `data: {id, chatId, runId, type, payload, createdAt}`, with no `event:` line. `Last-Event-ID` wins over `after`. With neither, start from the newest event. The page loads a chat, then listens from its `latestEventId`. A hidden tab closes its stream and reloads the chat when shown again, because a browser allows only 6 connections to one address.
 
@@ -377,6 +378,8 @@ Backups hold chats, runs and messages. Remove `run_events` from the copy before 
 The backup folder must not overlap any workspace: an agent there could read every chat or change a backup.
 
 Before restoring, check integrity and schema version (reject newer ones), and keep a copy of the local database as `before-restore-<time>.sqlite` in the data folder. Copy the rows, not the file, so the backup's own schema and triggers never run. After restoring, clear `agent_state`, because sessions exist only on the device that made them. If a workspace is missing, ask the user to choose a folder before the next run.
+
+If the newest backup cannot be opened, ask too: it may still be syncing. If the backup folder itself cannot be opened, keep working and check again every minute. A new backup's time is always later than the newest one in the folder, because the devices' clocks may differ.
 
 Sync can be slow, so the lease is a warning, not a guarantee.
 

@@ -1,0 +1,140 @@
+import { randomUUID } from 'node:crypto';
+import { readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import type { Backups } from './backup.ts';
+import { AppError } from './errors.ts';
+
+type LeaseFile = { deviceId: string; deviceName: string; heartbeatAt: number; released: boolean };
+export type Choice = { type: 'restore' | 'conflict' | 'unreadable'; backupId: string; deviceName: string | null; createdAt: number };
+export type LeaseState =
+  | { state: 'none' } // No backup folder, so nothing to share.
+  | { state: 'offline' } // The folder cannot be opened now. Work goes on; it is checked again every minute.
+  | { state: 'held' }
+  | { state: 'locked'; deviceName: string; lastSeen: number; released: boolean }
+  | { state: 'choose'; choice: Choice };
+
+/** Says which device is using Samut. Sync can be slow, so this is a warning, not a guarantee. */
+export function createLease(backups: Backups, everyMs = 60_000) {
+  let current: LeaseState = { state: 'none' };
+  let folder: string | null = null;
+  let work: Promise<void> = Promise.resolve();
+  // One at a time: a heartbeat must not cross a takeover.
+  const inTurn = (task: () => Promise<void>) => {
+    const next = work.then(task);
+    work = next.catch(() => {});
+    return next;
+  };
+
+  const fileIn = (path: string) => join(path, 'samut-lease.json');
+
+  /** Null when there is none. Throws when the folder cannot be read. */
+  async function read(path: string): Promise<LeaseFile | null> {
+    await backups.list();
+    let text: string;
+    try {
+      text = await readFile(fileIn(path), 'utf8');
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+      throw error;
+    }
+    try {
+      const lease = JSON.parse(text);
+      if (typeof lease.deviceId === 'string') {
+        return { deviceId: lease.deviceId, deviceName: String(lease.deviceName).slice(0, 100), heartbeatAt: Number(lease.heartbeatAt) || 0, released: lease.released === true };
+      }
+    } catch {}
+    return null; // Not a lease; ours will replace it.
+  }
+
+  async function write(path: string, released: boolean) {
+    const temporary = join(path, `.samut-lease-${randomUUID()}.partial`);
+    try {
+      const lease: LeaseFile = { deviceId: backups.device.id, deviceName: backups.device.name, heartbeatAt: Date.now(), released };
+      await writeFile(temporary, JSON.stringify(lease), { mode: 0o600, flag: 'wx' });
+      await rename(temporary, fileIn(path));
+    } finally {
+      await rm(temporary, { force: true }).catch(() => {});
+    }
+  }
+
+  const isOurs = (lease: LeaseFile | null) => !lease || lease.deviceId === backups.device.id;
+
+  async function acquire(path: string) {
+    await write(path, false);
+    const { choice, changed } = await backups.compare();
+    current = choice ? { state: 'choose', choice } : { state: 'held' };
+    if (!choice && changed) await backups.backUp().catch(() => {}); // The settings page shows the problem.
+  }
+
+  async function check() {
+    folder = backups.folder();
+    if (!folder) {
+      current = { state: 'none' };
+      return;
+    }
+    try {
+      const lease = await read(folder);
+      const holding = current.state === 'held' || current.state === 'choose';
+      if (holding && isOurs(lease)) await write(folder, false);
+      else if (isOurs(lease) || (lease!.released && !holding && current.state !== 'locked')) await acquire(folder);
+      else current = { state: 'locked', deviceName: lease!.deviceName, lastSeen: lease!.heartbeatAt, released: lease!.released };
+    } catch (error) {
+      console.error('ใช้โฟลเดอร์สำรองไม่ได้', error);
+      if (current.state === 'none') current = { state: 'offline' };
+    }
+  }
+
+  async function release() {
+    const path = folder;
+    if (!path || (current.state !== 'held' && current.state !== 'choose')) return;
+    try {
+      if (!isOurs(await read(path))) return;
+      // Released means that this device's work is in the folder.
+      if (current.state === 'held' && backups.hasChanged()) await backups.backUp();
+      await write(path, true);
+    } catch (error) {
+      console.error('ปล่อยสิทธิ์ให้เครื่องอื่นไม่สำเร็จ', error);
+    }
+  }
+
+  let timer: NodeJS.Timeout | undefined;
+  return {
+    state: () => current,
+    async start() {
+      await inTurn(check);
+      timer = setInterval(() => void inTurn(check), everyMs);
+    },
+    async stop() {
+      clearInterval(timer);
+      await inTurn(release);
+    },
+    /** Throws when this device may not change anything now. */
+    assertWritable() {
+      if (current.state === 'locked') throw new AppError(409, 'device_locked', `${current.deviceName} กำลังใช้งานอยู่`);
+      if (current.state === 'choose') throw new AppError(409, 'backup_conflict', 'เลือกก่อนว่าจะใช้ข้อมูลชุดไหน');
+    },
+    takeOver: () => inTurn(async () => {
+      if (current.state !== 'locked' || !folder) throw new AppError(400, 'invalid_input', 'เครื่องนี้ใช้งานได้อยู่แล้ว');
+      await acquire(folder);
+    }),
+    /** Keeps this device's chats. The other backup stays in the folder. */
+    keepLocal: () => inTurn(async () => {
+      if (current.state !== 'choose') throw new AppError(400, 'invalid_input', 'ไม่มีข้อมูลให้เลือก');
+      await backups.backUp();
+      current = { state: 'held' };
+    }),
+    restored: () => inTurn(async () => { if (current.state === 'choose') current = { state: 'held' }; }),
+    /** Moves the lease along when the user picks another folder. */
+    changeFolder: (change: () => void) => inTurn(async () => {
+      const before = backups.folder();
+      const undo = current;
+      change();
+      if (backups.folder() === before) return;
+      if (before && (undo.state === 'held' || undo.state === 'choose') && isOurs(await read(before).catch(() => null))) {
+        await write(before, true).catch(() => {});
+      }
+      current = { state: 'none' };
+      await check();
+    }),
+  };
+}

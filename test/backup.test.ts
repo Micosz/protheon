@@ -28,6 +28,7 @@ test('a backup brings every chat to another data folder', async (t) => {
   const { body: { backupId } } = await first.request('POST', 'backups');
   assert.equal((await first.request('POST', 'backups/restore', { backupId })).body.error.code, 'run_active');
   await first.request('POST', `runs/${runId}/stop`);
+  await first.finished(busy.id);
 
   const [name] = readdirSync(first.backups);
   assert.ok(name!.includes(backupId));
@@ -36,8 +37,10 @@ test('a backup brings every chat to another data folder', async (t) => {
   assert.ok(raw.includes('ความลับในคำสั่ง'));
   assert.ok(!raw.includes('notes.txt'), 'command output, even deleted, must not be in the file');
 
-  const second = await startWithFolder(t, first.backups);
+  await first.server.stop();
+  const second = await start(t);
   const own = await second.createChat({ title: 'ของเครื่องนี้' });
+  await second.request('PUT', 'settings', { backupFolder: first.backups, dailyBackup: true });
   rmSync(chat.workspace, { recursive: true });
   assert.equal((await second.request('POST', 'backups/restore', { backupId })).status, 200);
   const { body } = await second.request('GET', 'chats');
@@ -107,9 +110,12 @@ test('daily backups run only after a change, and the newest 14 are kept', async 
   backups.setFolder(folder, []);
   const count = () => readdirSync(folder).length;
   const later = (hours: number) => Date.now() + hours * 60 * 60 * 1000;
+  const add = (id: string) => db.run("INSERT INTO chats (id, title, workspace, created_at, updated_at) VALUES (?, 't', '/', 0, 0)", id);
+  await backups.daily(); // Nothing to save yet.
+  assert.equal(count(), 0);
+  add('first');
   await backups.daily();
   assert.equal(count(), 1);
-  const add = (id: string) => db.run("INSERT INTO chats (id, title, workspace, created_at, updated_at) VALUES (?, 't', '/', 0, 0)", id);
   await backups.daily(later(25));
   assert.equal(count(), 1);
   add('a');
