@@ -4,7 +4,20 @@ Hub ส่วนตัวบนเครื่อง ใช้ Claude Code ก�
 
 <sub>A local, single-user hub for switching between Claude Code and Codex in one chat, with shared history.</sub>
 
-> **สถานะ: ขั้นวางแผน** ยังไม่มีแอปให้ติดตั้ง ดูแผนได้ที่ [Issues](https://github.com/Micosz/samut/issues) และผลทดลองที่ [docs/experiments.md](docs/experiments.md)
+> **สถานะ: กำลังสร้าง** หน้าเว็บใช้ได้กับ AI จำลองเท่านั้น ยังไม่ต่อกับ Claude หรือ Codex จริง ดูแผนได้ที่ [Issues](https://github.com/Micosz/samut/issues) และผลทดลองที่ [docs/experiments.md](docs/experiments.md)
+
+## ลองดูด้วย AI จำลอง
+
+ต้องมี macOS และ Node.js 26 ขึ้นไป
+
+```bash
+npm ci --ignore-scripts
+npm run dev:fake
+```
+
+เบราว์เซอร์จะเปิดเอง ถ้าปิดหน้าเว็บไปแล้ว ให้กด Enter ใน Terminal เพื่อเปิดใหม่ โหมดนี้ไม่ใช้บัญชีและไม่เสียโควตา
+
+พิมพ์คำเหล่านี้ในข้อความเพื่อจำลองเหตุการณ์: `[slow]` ทำงานนาน, `[fail]` ล้มเหลว, `[stubborn]` ไม่ยอมหยุดง่าย ๆ
 
 ## จะทำอะไรได้
 
@@ -34,9 +47,9 @@ Samut เรียกโปรแกรม `claude` และ `codex` ที่�
 |---|---|---|
 | `docs/` | เอกสารออกแบบและผลทดลอง | มีแล้ว |
 | `experiments/` | สคริปต์ทดลองที่รันซ้ำได้ | มีแล้ว |
-| `src/` | server และตัวเรียก `claude` / `codex` | จะเพิ่มพร้อมโค้ดชุดแรก |
-| `public/` | หน้าเว็บ | จะเพิ่มพร้อมโค้ดชุดแรก |
-| `test/` | เทสต์ | จะเพิ่มพร้อมโค้ดชุดแรก |
+| `src/` | server ฐานข้อมูล และตัวรันงาน | มีแล้ว |
+| `public/` | หน้าเว็บ | มีแล้ว |
+| `test/` | เทสต์และ AI จำลอง | มีแล้ว |
 
 ประวัติแชตและไฟล์งานเก็บนอก repo เสมอ
 

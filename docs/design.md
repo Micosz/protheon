@@ -25,7 +25,7 @@ One Node.js process (Node 26 or later, macOS only) serves the page and API on `1
 | `~/Library/Application Support/Samut/` | `samut.sqlite`, `attachments/`, `snapshots/`, `runs/`, `codex-home/`. Directories 0700, files 0600 |
 | `~/Samut/<chat-id>/` | Default workspace when the user does not choose one |
 
-`SAMUT_DATA_DIR`, `SAMUT_WORKSPACES_DIR` and `SAMUT_PORT` (default 4777) override these. Tests must set the first two to temporary folders. If the port is taken, exit with a clear message; do not choose another port.
+`SAMUT_DATA_DIR`, `SAMUT_WORKSPACES_DIR` and `SAMUT_PORT` (default 4777) override these. Tests must set the first two to temporary folders. Only one Samut may use a data folder: it holds an exclusive SQLite lock, which macOS releases even after a crash. If the port is taken, exit with a clear message; do not choose another port.
 
 The entry point is a function, `startServer(options)`. Options that exist only in code, never as environment variables: agent adapters, forbidden folders, home folder, stop delays, and whether to open a browser. It returns the port, a function that issues a login token, and a function that stops the server. Tests that need to kill the process run a small helper script that calls it.
 
@@ -143,7 +143,8 @@ JSON in and out, with camelCase field names. Errors are `{"error":{"code":"...",
 | 404 | `not_found` |
 | 409 | `run_active`, `workspace_busy`, `workspace_missing`, `device_locked`, `backup_conflict` |
 | 413 | `too_large` |
-| 503 | `agent_missing`, `agent_signed_out`, `sandbox_failed` |
+| 500 | `internal` |
+| 503 | `starting`, `agent_missing`, `agent_signed_out`, `sandbox_failed` |
 
 Limits: message 200,000 characters, attachment 25 MB, 10 attachments per message, title 200 characters. `model` must match `^[A-Za-z0-9._\[\]-]{1,64}$`; when absent, the CLI chooses. #3 and #11 always leave it out; #4 adds a text field for it.
 
@@ -207,7 +208,7 @@ Each adapter does four things: `check()` (installed, signed in, version), `quota
 |---|---|
 | `status` | `{status, queuePosition?}` |
 | `text` | `{text}` |
-| `command` | `{command, exitCode?, output?}`. Output is cut at 20,000 characters |
+| `command` | `{id, command, exitCode?, output?}`. Sent when it starts and again, with the same `id`, when it ends. Output is cut at 20,000 characters |
 | `notice` | `{code, message}`, such as omitted history or skipped snapshot files |
 | `usage` | `{inputTokens, cachedInputTokens, outputTokens}` |
 | `error` | `{code, message}` |
@@ -321,7 +322,9 @@ Any website open in the browser can send requests to `127.0.0.1`, and Samut can 
 
 **Workspace rules:** the user types or pastes a full path; an empty field means the default folder. A browser cannot give a page the real path of a picked folder, so v1 has no folder picker. The folder must already exist. Resolve it with `fs.realpathSync.native`, which also fixes letter case on macOS **[tested]**, and compare folders by device and inode while walking up the parents, not by text.
 
-Reject `/`, the home folder or anything containing it, the default workspaces folder itself, anything containing or inside the Samut data folder, and these folders with everything inside them: `~/Library`, any hidden folder directly under home, and system folders (`/System`, `/Library`, `/usr`, `/bin`, `/sbin`, `/etc`, `/private`, `/Applications`). macOS temporary folders are inside `/private`, so tests pass their own list to `startServer`. A separate test checks the real default list.
+Reject `/`, the home folder or anything containing it, the default workspaces folder itself, anything containing or inside the Samut data folder, and these folders with everything inside them: `~/Library`, any hidden folder directly under home, and system folders (`/System`, `/Library`, `/usr`, `/bin`, `/sbin`, `/etc`, `/private`, `/Applications`). Folders inside a cloud drive are allowed, although macOS keeps them in `~/Library`: anything below `~/Library/CloudStorage/<drive>/` or `~/Library/Mobile Documents/<app>/`, but not those folders themselves.
+
+macOS temporary folders are inside `/private`, so tests pass their own list to `startServer`. A separate test checks the real default list.
 
 **Do not trust workspace contents.** An agent can plant a symlink, Git config or agent config. Samut itself is not sandboxed, so it must never follow a workspace symlink or run Git against the workspace's own `.git`.
 

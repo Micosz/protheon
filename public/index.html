@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="th">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>Samut</title>
+  <link rel="stylesheet" href="/style.css">
+  <script type="module" src="/app.js"></script>
+</head>
+<body>
+  <main id="signed-out" hidden>
+    <h1>เปิด Samut จาก Terminal</h1>
+    <p>หน้านี้ยังไม่ได้เชื่อมกับ Samut หรือการเชื่อมต่อหมดอายุแล้ว</p>
+    <p>ไปที่ Terminal ที่รัน Samut แล้วกด <kbd>Enter</kbd> ถ้ายังไม่ได้เปิด ให้รัน <code>npm start</code></p>
+  </main>
+
+  <div id="app" hidden>
+    <nav aria-label="แชต">
+      <header><strong>Samut</strong><button id="new-chat" type="button">แชตใหม่</button></header>
+      <ul id="chats"></ul>
+    </nav>
+    <main>
+      <p id="empty">ยังไม่ได้เปิดแชต กด “แชตใหม่” เพื่อเริ่ม</p>
+      <section id="chat" hidden aria-labelledby="title">
+        <header>
+          <div><h1 id="title"></h1><p id="workspace"></p></div>
+          <button id="rename" type="button">เปลี่ยนชื่อ</button>
+          <button id="delete" type="button">ลบแชต</button>
+        </header>
+        <div id="log" tabindex="0" aria-label="บทสนทนา"></div>
+        <form id="composer">
+          <label for="text">ข้อความ</label>
+          <textarea id="text" rows="3" maxlength="200000" required></textarea>
+          <div>
+            <label for="agent">ส่งให้</label>
+            <select id="agent"></select>
+            <span id="hint">⌘ Enter เพื่อส่ง</span>
+            <button id="stop" type="button" hidden>หยุด</button>
+            <button id="send" type="submit">ส่ง</button>
+          </div>
+        </form>
+      </section>
+    </main>
+  </div>
+  <p id="problem" role="alert" hidden></p>
+  <p id="live" role="status"></p>
+
+  <dialog id="chat-dialog" aria-labelledby="dialog-title">
+    <form>
+      <h2 id="dialog-title"></h2>
+      <label for="chat-title">ชื่อแชต</label>
+      <input id="chat-title" maxlength="200" required autocomplete="off">
+      <div id="workspace-field">
+        <label for="chat-workspace">โฟลเดอร์งาน</label>
+        <input id="chat-workspace" autocomplete="off" spellcheck="false" aria-describedby="workspace-help">
+        <p id="workspace-help">วาง path เต็มของโฟลเดอร์ หรือเว้นว่างเพื่อให้ Samut สร้างโฟลเดอร์ใหม่ใน ~/Samut ใน Finder คลิกขวาที่โฟลเดอร์ กด Option ค้าง แล้วเลือกคัดลอกเป็นชื่อพาธ</p>
+      </div>
+      <p id="dialog-problem" role="alert"></p>
+      <div class="actions"><button id="dialog-cancel" type="button">ยกเลิก</button><button id="dialog-save" type="submit"></button></div>
+    </form>
+  </dialog>
+</body>
+</html>

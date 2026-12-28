@@ -1,0 +1,68 @@
+import { realpathSync, statSync } from 'node:fs';
+import { dirname, isAbsolute, join, relative } from 'node:path';
+import { AppError } from './errors.ts';
+
+export type WorkspaceRules = { home: string; dataDir: string; workspacesDir: string; forbidden: string[] };
+
+export const defaultForbidden = (home: string) => [
+  join(home, 'Library'), '/System', '/Library', '/usr', '/bin', '/sbin', '/etc', '/private', '/Applications',
+];
+
+// Identity, not text: letter case, Unicode form and symlinks can all disguise a path.
+const identity = (path: string) => {
+  const { dev, ino } = statSync(path, { bigint: true });
+  return `${dev}:${ino}`;
+};
+
+function chain(path: string): string[] {
+  const ids = [identity(path)];
+  for (let p = path; dirname(p) !== p; p = dirname(p)) ids.push(identity(dirname(p)));
+  return ids;
+}
+
+function resolve(path: string): string | undefined {
+  try {
+    return realpathSync.native(path);
+  } catch {
+    return undefined;
+  }
+}
+
+const isInside = (child: string, parent: string) => chain(child).includes(identity(parent));
+
+export const overlaps = (a: string, b: string) => isInside(a, b) || isInside(b, a);
+
+export function checkWorkspace(input: string, rules: WorkspaceRules): string {
+  const reject = (message: string) => new AppError(400, 'invalid_workspace', message);
+  if (!isAbsolute(input) || /[\x00-\x1f\x7f]/.test(input)) throw reject('กรุณาใส่ path เต็มของโฟลเดอร์ เช่น /Users/me/Documents/work');
+  const path = resolve(input);
+  if (!path || !statSync(path).isDirectory()) throw reject('ไม่พบโฟลเดอร์นี้');
+
+  const unsafe = reject('ใช้โฟลเดอร์นี้ไม่ได้ เพราะมีไฟล์ระบบหรือข้อมูลส่วนตัว กรุณาเลือกโฟลเดอร์ย่อยของงาน');
+  if (dirname(path) === path) throw unsafe;
+  for (const kept of [rules.home, rules.dataDir, rules.workspacesDir]) {
+    const real = resolve(kept);
+    if (real && isInside(real, path)) throw unsafe;
+  }
+  const dataDir = resolve(rules.dataDir);
+  if (dataDir && isInside(path, dataDir)) throw unsafe;
+
+  const home = resolve(rules.home);
+  const fromHome = home && isInside(path, home) ? relative(home, path) : '';
+  if (fromHome.startsWith('.')) throw unsafe;
+  // Google Drive, OneDrive and iCloud keep ordinary user folders inside ~/Library.
+  if (/^Library\/(CloudStorage|Mobile Documents)\/[^/]+\/./.test(fromHome)) return path;
+  for (const folder of rules.forbidden) {
+    const real = resolve(folder);
+    if (real && isInside(path, real)) throw unsafe;
+  }
+  return path;
+}
+
+/** Checks a saved workspace again, because the folder may have been removed or replaced. */
+export function recheckWorkspace(saved: string, rules: WorkspaceRules) {
+  if (!resolve(saved)) throw new AppError(409, 'workspace_missing', 'ไม่พบโฟลเดอร์งานของแชตนี้แล้ว');
+  if (checkWorkspace(saved, rules) !== saved) {
+    throw new AppError(400, 'invalid_workspace', 'โฟลเดอร์งานถูกเปลี่ยนไปชี้ที่อื่น จึงไม่เริ่มงาน');
+  }
+}

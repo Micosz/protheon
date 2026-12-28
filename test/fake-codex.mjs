@@ -1,0 +1,44 @@
+// Speaks the `codex exec --json` format. See experiments/codex-exec.jsonl.
+// Words in the prompt choose what it does.
+import { spawn } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import { appendFileSync } from 'node:fs';
+import { setTimeout as sleep } from 'node:timers/promises';
+
+const say = (value) => process.stdout.write(`${JSON.stringify(value)}\n`);
+const text = (message) => say({ type: 'item.completed', item: { id: randomUUID(), type: 'agent_message', text: message } });
+
+if (process.argv[2] === 'heartbeat') {
+  process.on('SIGINT', () => {}).on('SIGTERM', () => {});
+  setInterval(() => appendFileSync('heartbeat.txt', '.'), 20);
+} else {
+  let prompt = '';
+  for await (const chunk of process.stdin) prompt += chunk;
+  const at = process.argv.indexOf('resume');
+  say({ type: 'thread.started', thread_id: at > 0 ? process.argv.at(-2) : randomUUID() });
+  say({ type: 'turn.started' });
+
+  if (prompt.includes('[inspect]')) text(JSON.stringify({ args: process.argv.slice(2), env: process.env, cwd: process.cwd(), prompt }));
+  else if (prompt.includes('[fail]')) {
+    say({ type: 'error', message: 'fake failure' });
+    say({ type: 'turn.failed', error: { message: 'fake failure' } });
+    process.exit(1);
+  } else if (prompt.includes('[silent]')) process.exit(0);
+  else if (prompt.includes('[stubborn]')) {
+    process.on('SIGINT', () => {}).on('SIGTERM', () => {});
+    spawn(process.execPath, [process.argv[1], 'heartbeat'], { stdio: 'inherit' });
+    text('partial answer');
+    await sleep(60_000);
+  } else {
+    const command = { id: 'item_1', type: 'command_execution', command: "/bin/zsh -lc 'ls'" };
+    text(`รับข้อความแล้ว: ${prompt}`);
+    say({ type: 'item.started', item: { ...command, aggregated_output: '', exit_code: null, status: 'in_progress' } });
+    if (prompt.includes('[slow]')) await sleep(5000);
+    process.stdout.write('this line is not JSON\n');
+    say({ type: 'something.new' });
+    say({ type: 'item.completed', item: { ...command, aggregated_output: 'notes.txt\n', exit_code: 0, status: 'completed' } });
+    say({ type: 'item.completed', item: { id: 'item_2', type: 'error', message: 'ข้อความแจ้งเตือนจำลอง' } });
+    text('เสร็จแล้ว\n\n```js\nconsole.log("สวัสดี");\n```');
+  }
+  say({ type: 'turn.completed', usage: { input_tokens: 10, cached_input_tokens: 5, output_tokens: 3 } });
+}

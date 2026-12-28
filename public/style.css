@@ -1,0 +1,90 @@
+/* A Thai school notebook: ruled paper, and a red margin line that separates who wrote from what they wrote. */
+:root {
+  color-scheme: light dark;
+  --paper: light-dark(#fbfcfe, #14181f);
+  --cover: light-dark(#e4ebf5, #0e1117);
+  --ink: light-dark(#1b2638, #e3e8f0);
+  --faint: light-dark(#56637a, #98a4b8);
+  --rule: light-dark(#ccd8e8, #2a3342);
+  --margin: light-dark(#d9707a, #a34b55);
+  --pen: light-dark(#1f4fa3, #8db4f5);
+  --on-pen: light-dark(#fff, #10151d);
+  --claude: light-dark(#a3471f, #eda07c);
+  --codex: light-dark(#17695c, #74c9b8);
+  --gutter: 6.5rem;
+}
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body { margin: 0; background: var(--paper); color: var(--ink); font: 1rem/1.7 "Sukhumvit Set", Thonburi, system-ui, sans-serif; }
+h1, h2, p { margin: 0; }
+h1 { font-size: 1.15rem; line-height: 1.4; }
+code, pre, #workspace, #chat-workspace { font-family: ui-monospace, Menlo, monospace; font-size: .85rem; }
+button, input, select, textarea { font: inherit; color: inherit; }
+button, select { min-height: 2.25rem; padding: 0 .8rem; border: 1px solid var(--rule); border-radius: 4px; background: var(--paper); }
+button { cursor: pointer; }
+button:hover:not(:disabled) { border-color: var(--pen); }
+button:disabled { opacity: .5; cursor: default; }
+button[type=submit] { background: var(--pen); border-color: var(--pen); color: var(--on-pen); font-weight: 600; }
+:focus-visible { outline: 2px solid var(--pen); outline-offset: 2px; }
+
+#signed-out { max-width: 34rem; margin: 20vh auto 0; padding: 0 1.5rem; }
+#signed-out p { margin-top: .75rem; }
+kbd { padding: .1rem .4rem; border: 1px solid var(--rule); border-radius: 4px; font: inherit; }
+
+#app { display: grid; grid-template-columns: 16rem minmax(0, 1fr); height: 100dvh; }
+nav { display: flex; flex-direction: column; min-height: 0; background: var(--cover); border-right: 1px solid var(--rule); }
+nav header { display: flex; justify-content: space-between; align-items: center; padding: .9rem; }
+#chats { flex: 1; margin: 0; padding: 0 .5rem 1rem; overflow-y: auto; list-style: none; }
+#chats button { display: block; width: 100%; padding: .4rem .6rem; border-color: transparent; background: none; text-align: left; overflow-wrap: anywhere; }
+#chats button[aria-current] { background: var(--paper); border-color: var(--rule); font-weight: 600; }
+#chats small { display: block; color: var(--faint); font-weight: 400; }
+
+#empty { padding: 3rem 2rem; color: var(--faint); }
+#chat { display: flex; flex-direction: column; height: 100dvh; }
+#chat > header { display: flex; gap: .5rem; align-items: center; padding: .7rem 1.25rem; border-bottom: 1px solid var(--rule); }
+#chat > header div { flex: 1; min-width: 0; }
+#workspace { overflow: hidden; color: var(--faint); text-overflow: ellipsis; white-space: nowrap; }
+
+#log { flex: 1; overflow-y: auto; background: linear-gradient(var(--margin) 0 0) var(--gutter) 0 / 1px 100% no-repeat; }
+article { position: relative; padding: .9rem 1.5rem .9rem calc(var(--gutter) + 1.25rem); border-bottom: 1px solid var(--rule); }
+article > * { max-width: 46rem; }
+article > * + * { margin-top: .6rem; }
+article h2 { position: absolute; left: 0; width: var(--gutter); padding-right: 1rem; font-size: .9rem; line-height: 1.9; text-align: right; }
+article h2 + * { margin-top: 0; }
+.claude h2 { color: var(--claude); }
+.codex h2 { color: var(--codex); }
+article p { white-space: pre-wrap; overflow-wrap: anywhere; }
+.notice { color: var(--faint); font-size: .9rem; }
+pre { margin-bottom: 0; padding: .7rem .9rem; overflow-x: auto; border: 1px solid var(--rule); border-radius: 4px; background: var(--cover); line-height: 1.5; }
+summary { cursor: pointer; }
+summary code { overflow-wrap: anywhere; }
+summary span { margin-left: .6rem; color: var(--faint); font-size: .85rem; }
+
+#composer { padding: .8rem 1.25rem 1rem; border-top: 1px solid var(--rule); background: var(--paper); }
+#composer > label { position: absolute; clip-path: inset(50%); }
+#composer div { display: flex; gap: .6rem; align-items: center; margin-top: .5rem; }
+#hint { margin-right: auto; color: var(--faint); font-size: .85rem; }
+textarea, input { width: 100%; padding: .5rem .7rem; border: 1px solid var(--rule); border-radius: 4px; background: var(--paper); }
+textarea { display: block; resize: vertical; max-height: 40vh; }
+
+#problem { position: fixed; top: 1rem; right: 1rem; max-width: 26rem; padding: .7rem 1rem; border: 1px solid var(--margin); border-radius: 4px; background: var(--paper); }
+#live { position: absolute; clip-path: inset(50%); }
+dialog { width: min(32rem, calc(100vw - 2rem)); padding: 1.5rem; border: 1px solid var(--rule); border-radius: 6px; background: var(--paper); color: var(--ink); }
+dialog::backdrop { background: rgb(10 15 25 / .45); }
+dialog h2 { font-size: 1.15rem; }
+dialog label { display: block; margin-top: 1rem; font-weight: 600; }
+#workspace-help { margin-top: .4rem; color: var(--faint); font-size: .85rem; }
+#dialog-problem { margin-top: .8rem; color: light-dark(#a82633, #f09aa3); }
+.actions { display: flex; justify-content: flex-end; gap: .6rem; margin-top: 1rem; }
+
+@media (max-width: 720px) {
+  :root { --gutter: 0rem; }
+  #app { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
+  nav { max-height: 30dvh; border-right: 0; border-bottom: 1px solid var(--rule); }
+  #chat { height: 100%; }
+  #app > main { min-height: 0; }
+  #chat > header { flex-wrap: wrap; }
+  #chat > header div { flex-basis: 100%; }
+  #log { background: none; }
+  article h2 { position: static; width: auto; text-align: left; }
+}
