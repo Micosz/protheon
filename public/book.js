@@ -124,6 +124,8 @@ export function createBook(canvas, onPick) {
   let showing = false;
   let frame = 0;
   let last = 0;
+  let sharpness = 2; // The most pixels for each point of the page while something moves.
+  let slow = 0;
   let unfolded = 0; // 0 is closed, 1 is open.
   let target = 1;
   let written = 0;
@@ -211,8 +213,8 @@ export function createBook(canvas, onPick) {
     return [-(model[0] * 0 + model[1] * -0.12 + model[2] * -distance), -(model[5] * -0.12 + model[6] * -distance), -(model[9] * -0.12 + model[10] * -distance)];
   }
 
-  function draw() {
-    const scale = Math.min(devicePixelRatio, 2);
+  function draw(most = 2) {
+    const scale = Math.min(devicePixelRatio, most);
     const [w, h] = [Math.round(canvas.clientWidth * scale), Math.round(canvas.clientHeight * scale)];
     if (!w || !h) return;
     if (canvas.width !== w || canvas.height !== h) for (const each of [canvas, scene]) Object.assign(each, { width: w, height: h });
@@ -234,8 +236,9 @@ export function createBook(canvas, onPick) {
 
   function step(now) {
     frame = 0;
-    const dt = Math.min(0.05, (now - last) / 1000 || 0.016);
+    const dt = Math.min(0.15, Math.max(0.001, (now - last) / 1000));
     last = now;
+    if (dt > 0.06 && ++slow % 4 === 0) sharpness = Math.max(0.75, sharpness * 0.7); // Fewer pixels when the computer can't keep up.
     clock += dt;
     if (still.matches) [unfolded, written, energy] = [target, target, 0];
     unfolded = target ? Math.min(1, unfolded + dt / 1.9) : Math.max(0, unfolded - dt / 0.5);
@@ -245,15 +248,15 @@ export function createBook(canvas, onPick) {
       pointer.x += (pointer.toX - pointer.x) * (1 - Math.exp(-dt * 5));
       pointer.y += (pointer.toY - pointer.y) * (1 - Math.exp(-dt * 5));
     }
-    draw();
     const moving = unfolded !== target || (target && written < 1.1 && !still.matches) || energy > 0.01
       || (!still.matches && Math.abs(pointer.toX - pointer.x) + Math.abs(pointer.toY - pointer.y) > 0.002);
+    draw(moving ? sharpness : 2);
     if (unfolded === target) settled();
-    if (moving) wake();
+    if (moving && showing && !document.hidden) frame = requestAnimationFrame(step);
   }
   function wake() {
     if (frame || !showing || document.hidden) return;
-    if (performance.now() - last > 100) last = performance.now();
+    last = performance.now();
     frame = requestAnimationFrame(step);
   }
 
