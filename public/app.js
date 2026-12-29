@@ -155,6 +155,7 @@ async function loadChats() {
   }
   $('chats').replaceChildren(...(query ? [] : [projectsNode()]), ...[...groups].map(([name, items]) => element('section', {}, element('h2', { textContent: name }), element('ul', {}, ...items))));
   if (!found.length) $('chats').append(element('p', { className: 'notice', textContent: query ? 'No chat has these words' : 'No chats yet' }));
+  if (!current) drawWelcome();
 }
 
 /* One answer */
@@ -518,31 +519,36 @@ function showPage(page) {
   $('desk').dataset.page = page;
 }
 
-/* The first page: the latest chats float on the water as sheets of paper. It works without the water. */
+/* The first page: the water, a greeting and the latest chats. It works without the water. */
 let water = null;
 let leaving = null;
-const ideas = ['Make a one page website about ', 'Explain what is in this folder', 'Turn my notes into a table: '];
-function sheet(small, text, action) {
-  const button = element('button', { type: 'button' }, element('small', { textContent: small }), element('span', { textContent: text }));
+const ideas = ['Make a web page about ', 'Explain what is in this folder', 'Turn my notes into a table: '];
+function recentNode(small, text, action) {
+  const button = element('button', { type: 'button', title: text }, element('small', { textContent: small }), element('span', { textContent: text }));
   button.addEventListener('click', guard(action));
-  const item = element('li', {}, button);
-  item.dataset.turn = [-7, 6, 5, -5, 8, -9][$('sheets').childElementCount];
-  $('sheets').append(item);
+  return element('li', {}, button);
 }
-function openWater() {
+/** The time today, and the date before that. */
+function whenOf(at) {
+  const date = new Date(at);
+  return date.toDateString() === new Date().toDateString() ? date.toTimeString().slice(0, 5) : date.toLocaleDateString('en-GB', { day: 'numeric', month: 'short' });
+}
+function drawWelcome() {
   const project = projectOf({ projectId: draft.project });
   const latest = project ? chats.filter((chat) => chat.projectId === project.id) : chats;
   $('greeting').textContent = project?.name ?? 'What shall we write today?';
-  $('sheets').replaceChildren();
-  $('sheets').setAttribute('aria-label', latest.length ? 'Latest chats' : 'Ideas to start with');
-  for (const { id, title, updatedAt } of latest.slice(0, 6)) sheet(new Date(updatedAt).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' }), title, () => openChat(id));
-  if (!latest.length) for (const idea of ideas) sheet('Try this', idea.trim(), () => { $('text').value = idea; $('text').focus(); fit(); drawComposer(); });
   $('count').textContent = latest.length ? `${latest.length} ${latest.length === 1 ? 'chat' : 'chats'}${project ? ' in this project' : ', kept on this computer'}` : project ? 'No chats in this project yet' : 'Claude, Codex and Gemini in one notebook';
-  water ??= createWater($('water'));
+  $('recent').ariaLabel = latest.length ? 'Latest chats' : 'Ideas to start with';
+  $('recent').replaceChildren(...latest.length
+    ? latest.slice(0, 3).map(({ id, title, updatedAt }) => recentNode(whenOf(updatedAt), title, () => openChat(id)))
+    : ideas.map((idea) => recentNode('Try this', idea.trim(), () => { $('text').value = idea; $('text').focus(); fit(); drawComposer(); })));
+}
+function openWater() {
+  water ??= createWater($('water'), document.querySelector('.welcome'));
   if (!water) return;
   $('home').classList.add('drawn');
   setTheme();
-  guardQuietly(() => water.show([...$('sheets').children]))();
+  guardQuietly(() => water.show())();
 }
 /** Freezes the water before the chat takes its place. */
 const closeWater = () => leaving ??= (async () => {
@@ -554,14 +560,12 @@ const closeWater = () => leaving ??= (async () => {
   leaving = null;
 })();
 
-$('sheets').addEventListener('animationend', (event) => water?.land(event.target));
-
 /** Opening the app: a zero is drawn and counted up to 99 while Samut gets ready, then the water opens. */
 function openApp() {
   let [ready, shown, hurry, last] = [0, 0, false, performance.now()];
   const hasten = () => { hurry = true; };
   document.body.classList.add('entering', 'wide');
-  water = createWater($('water'));
+  water = createWater($('water'), document.querySelector('.welcome'));
   if (water) $('home').classList.add('drawn');
   for (const type of ['pointerdown', 'keydown']) addEventListener(type, hasten);
   let done;

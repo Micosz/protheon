@@ -1,9 +1,8 @@
 /**
- * The first page's scene, in plain WebGL 2: a bright lagoon with the name on its floor. Samut sounds like both notebook and ocean in Thai,
- * so the latest chats float on it as sheets of paper. The sheets are real buttons on the page: this file only rocks them and draws their shadows.
+ * The first page's scene, in plain WebGL 2: a bright lagoon with the name on its floor.
+ * Samut sounds like both notebook and ocean in Thai. Everything to read or press is on the page, over the water.
  */
 const RIPPLES = 10;
-const SHEETS = 6;
 const LEAVES = 7;
 const FISH = 2;
 const RESTS_AFTER = 20; // Seconds without the reader. The water then lies still and nothing is drawn.
@@ -17,8 +16,6 @@ precision highp float;
 uniform vec2 size, pointer;
 uniform float time, open, night, origin, ring;
 uniform vec4 ripples[${RIPPLES}]; // place, age, strength
-uniform vec4 sheets[${SHEETS}]; // place and half size
-uniform float turns[${SHEETS}];
 uniform vec4 leaves[${LEAVES}]; // place, angle, half length
 uniform vec4 fish[${FISH}]; // place, heading, stroke of the tail
 uniform vec4 wordAt; // place and half size
@@ -84,11 +81,6 @@ vec4 swimmer(vec2 p, vec4 f, vec3 main, vec3 patchy) {
   float rays = .8 + .2 * sin(atan(q.y, -q.x - .6) * 40.);
   return vec4(c * mix(rays, 1., body), max(body, max(tail, fin) * .72));
 }
-float slab(vec2 p, vec4 s, float a, float soft) {
-  if (s.z <= 0.) return 0.;
-  vec2 d = abs(turn(a) * (p - s.xy)) - s.zw;
-  return 1. - smoothstep(-soft, soft, length(max(d, 0.)) + min(max(d.x, d.y), 0.));
-}
 
 void main() {
   float unit = size.y;
@@ -109,7 +101,6 @@ void main() {
   float light = net(q);
 
   float shade = 0.;
-  for (int i = 0; i < ${SHEETS}; i++) shade = max(shade, slab(q - vec2(.022, .05), sheets[i], turns[i], .045) * .5 * smoothstep(.6, 1., open));
   for (int i = 0; i < ${LEAVES}; i++) {
     vec2 d = turn(leaves[i].z) * (q - vec2(.012, .03) - leaves[i].xy) / leaves[i].w;
     shade = max(shade, (1. - smoothstep(.0, .5, length(vec2(d.x, abs(d.y) * 2.4)) - .6)) * .34);
@@ -186,7 +177,7 @@ void main() {
 }`;
 
 /** Returns null when WebGL 2 is missing. The page then keeps its still picture. */
-export function createWater(canvas) {
+export function createWater(canvas, greeting) {
   // The scene is drawn on a canvas of its own and copied: WKWebView on the macOS test machines draws WebGL but never shows its layer.
   const scene = document.createElement('canvas');
   const gl = scene.getContext('webgl2', { antialias: false, powerPreference: 'low-power' });
@@ -207,16 +198,14 @@ export function createWater(canvas) {
   gl.useProgram(program);
   gl.enable(gl.SCISSOR_TEST);
   const at = (name) => gl.getUniformLocation(program, name);
-  const places = Object.fromEntries(['size', 'pointer', 'time', 'open', 'night', 'origin', 'ring', 'ripples', 'sheets', 'turns', 'leaves', 'fish', 'wordAt'].map((name) => [name, at(name)]));
+  const places = Object.fromEntries(['size', 'pointer', 'time', 'open', 'night', 'origin', 'ring', 'ripples', 'leaves', 'fish', 'wordAt'].map((name) => [name, at(name)]));
 
   const still = matchMedia('(prefers-reduced-motion: reduce)');
   const ripples = new Float32Array(RIPPLES * 4);
-  const boxes = new Float32Array(SHEETS * 4);
-  const turns = new Float32Array(SHEETS);
   const leaves = new Float32Array(LEAVES * 4);
   const fish = Array.from({ length: FISH }, (_, i) => ({ x: i ? 0.8 : 0.2, y: 0.4, heading: i ? 3 : 0.3, stroke: i, speed: 0.05, toX: 0.5, toY: 0.5, until: 0 }));
-  let sheets = [];
   let [wide, high] = [1, 1];
+  let shore = 0.6; // Where the greeting starts. The name, the fish and the leaves stay above it.
   let left = 0; // How far the canvas reaches under the side bar.
   let showing = false;
   let ready = false;
@@ -253,30 +242,15 @@ export function createWater(canvas) {
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
   }
 
-  /** Reads where the page has put the sheets. */
   function measure() {
     left = -canvas.offsetLeft;
     [wide, high] = [canvas.clientWidth - left, canvas.clientHeight];
-    sheets = sheets.map(({ node }) => ({ node, x: node.offsetLeft + node.offsetWidth / 2, y: node.offsetTop + node.offsetHeight / 2, w: node.offsetWidth / 2, h: node.offsetHeight / 2, turn: Number(node.dataset.turn) }));
+    shore = greeting.offsetTop / high;
   }
 
   function drop(x, y, strength) {
     ripples.set([x, y, 0, strength], next * 4);
     next = (next + 1) % RIPPLES;
-  }
-
-  /** The same swell as in the shader, so the sheets ride the waves that are drawn. */
-  function slopeAt(x, y) {
-    let [sx, sy] = [0.016 * Math.cos(x * 9 + clock * 0.9 + Math.sin(y * 5 + clock * 0.4)), 0.016 * Math.cos(y * 8 - clock * 0.8 + Math.sin(x * 6 - clock * 0.5))];
-    for (let i = 0; i < RIPPLES * 4; i += 4) {
-      const [dx, dy] = [x - ripples[i], y - ripples[i + 1]];
-      const l = Math.hypot(dx, dy) + 1e-4;
-      const off = l - ripples[i + 2] * 0.34;
-      const push = Math.cos(off * 20) * Math.exp(-off * off * 60 - ripples[i + 2] * 1.3) * ripples[i + 3] * 0.16;
-      sx += (dx / l) * push;
-      sy += (dy / l) * push;
-    }
-    return [sx, sy];
   }
 
   function move(dt) {
@@ -286,7 +260,7 @@ export function createWater(canvas) {
     for (const one of fish) {
       if (clock > one.until || Math.hypot(one.toX - one.x, one.toY - one.y) < 0.08) {
         one.toX = span * (0.08 + Math.random() * 0.84);
-        one.toY = 0.1 + Math.random() * 0.42; // Above the greeting.
+        one.toY = 0.1 + Math.random() * (shore - 0.22);
         one.until = clock + 9;
       }
       const wanted = Math.atan2(one.toY - one.y, one.toX - one.x);
@@ -307,19 +281,10 @@ export function createWater(canvas) {
     if (!w || !h) return;
     if (canvas.width !== w || canvas.height !== h) for (const each of [canvas, scene]) Object.assign(each, { width: w, height: h });
     const span = wide / high;
-    boxes.fill(0);
-    sheets.forEach(({ node, x, y, w: halfW, h: halfH, turn }, i) => {
-      const [sx, sy] = slopeAt(x / high, y / high);
-      const [dx, dy] = [-pointer.x * 7 + Math.sin(clock * 0.31 + i * 2.1) * 5, -pointer.y * 7 + Math.cos(clock * 0.37 + i * 1.7) * 5];
-      const now = turn + Math.sin(clock * 0.23 + i) * 1.6;
-      node.style.transform = `translate3d(${dx.toFixed(2)}px, ${dy.toFixed(2)}px, 0) rotateX(${(sy * 260).toFixed(2)}deg) rotateY(${(-sx * 260).toFixed(2)}deg) rotate(${now.toFixed(2)}deg)`;
-      boxes.set([(x + dx) / high, (y + dy) / high, halfW / high, halfH / high], i * 4);
-      turns[i] = (now * Math.PI) / 180;
-    });
     for (let i = 0; i < LEAVES; i++) {
       // Around the edges, where nothing is written.
       const [side, line] = [[0.03, 0.05], [0.3, 0.03], [0.72, 0.06], [0.97, 0.4], [0.27, 0.56], [0.76, 0.55], [0.04, 0.6]][i];
-      leaves.set([side * span + Math.sin(clock * 0.09 + i * 1.9) * 0.03, line + Math.cos(clock * 0.11 + i * 2.7) * 0.02, i * 2.3 + Math.sin(clock * 0.13 + i) * 0.4, 0.026 + (i % 3) * 0.009], i * 4);
+      leaves.set([side * span + Math.sin(clock * 0.09 + i * 1.9) * 0.03, Math.min(line, shore - 0.07) + Math.cos(clock * 0.11 + i * 2.7) * 0.02, i * 2.3 + Math.sin(clock * 0.13 + i) * 0.4, 0.026 + (i % 3) * 0.009], i * 4);
     }
     const half = Math.min(span * 0.4, 0.62);
     gl.viewport(0, 0, w, h);
@@ -332,11 +297,9 @@ export function createWater(canvas) {
     gl.uniform1f(places.origin, left / high);
     gl.uniform1f(places.ring, ring);
     gl.uniform4fv(places.ripples, ripples);
-    gl.uniform4fv(places.sheets, boxes);
-    gl.uniform1fv(places.turns, turns);
     gl.uniform4fv(places.leaves, leaves);
     gl.uniform4fv(places.fish, fish.flatMap(({ x, y, heading, stroke }) => [x, y, heading, stroke]));
-    gl.uniform4f(places.wordAt, span / 2, high < 640 ? 0.24 : 0.33, half, half * (640 / 1536));
+    gl.uniform4f(places.wordAt, span / 2, Math.min(0.33, shore * 0.58), half, half * (640 / 1536));
     gl.drawArrays(gl.TRIANGLES, 0, 3);
     picture.drawImage(scene, 0, 0);
   }
@@ -395,10 +358,11 @@ export function createWater(canvas) {
       await document.fonts.load('italic 500 560px Newsreader', 'Samut').catch(() => {});
       writeWord();
     }
+    measure();
     if (showing) return;
     [showing, open] = [true, 0];
-    const span = canvas.clientWidth / canvas.clientHeight;
-    fish.forEach((one, i) => Object.assign(one, { x: span * (i ? 0.72 : 0.24), y: i ? 0.42 : 0.5, until: 0 }));
+    const span = wide / high;
+    fish.forEach((one, i) => Object.assign(one, { x: span * (i ? 0.72 : 0.24), y: shore - (i ? 0.24 : 0.18), until: 0 }));
   }
 
   return {
@@ -407,15 +371,11 @@ export function createWater(canvas) {
       ring = done;
       target = 0;
       await begin();
-      measure();
       wake();
     },
-    /** Floats these elements on the water. Each has its tilt, in degrees, in data-turn. */
-    async show(nodes) {
+    async show() {
       await begin();
       target = 1;
-      sheets = nodes.map((node) => ({ node }));
-      measure();
       wake();
     },
     /** Freezes the water into a white page. Resolves once it is covered. */
@@ -426,17 +386,12 @@ export function createWater(canvas) {
       setTimeout(() => settled(), 700); // A slow computer must not keep the chat waiting.
       wake();
     }),
-    /** A sheet has landed. */
-    land(node) {
-      const sheet = sheets.find((one) => one.node === node);
-      if (sheet && !still.matches) drop(sheet.x / high, sheet.y / high, 0.1);
-    },
     /** Typing sends rings from the message box, and the fish come to look. */
     nudge() {
       if (still.matches) return;
       const span = wide / high;
       drop(span * (0.3 + Math.random() * 0.4), 0.74, 0.12);
-      fish.forEach((one, i) => Object.assign(one, { toX: span * (i ? 0.62 : 0.38), toY: 0.52, until: clock + 4 }));
+      fish.forEach((one, i) => Object.assign(one, { toX: span * (i ? 0.62 : 0.38), toY: shore - 0.08, until: clock + 4 }));
       wake();
     },
     theme(dark) {
