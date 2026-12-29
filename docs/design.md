@@ -89,6 +89,13 @@ CREATE TABLE runs (
 CREATE UNIQUE INDEX one_active_run_per_chat
   ON runs(chat_id) WHERE status IN ('queued', 'running');
 
+CREATE TABLE run_files (
+  run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+  path TEXT NOT NULL,
+  change TEXT NOT NULL CHECK (change IN ('added', 'changed', 'deleted')),
+  PRIMARY KEY (run_id, path)
+) STRICT;
+
 CREATE TABLE messages (
   chat_id TEXT NOT NULL REFERENCES chats(id) ON DELETE CASCADE,
   seq INTEGER NOT NULL,
@@ -144,7 +151,7 @@ JSON in and out, with camelCase field names. Errors are `{"error":{"code":"...",
 | `GET /api/skills` | `{skills: [{name, description}]}`, read from disk each time |
 | `GET /api/chats?q=` | List, newest activity first. `q` searches titles and messages |
 | `POST /api/chats` | `{title?, workspace?, projectId?}`. Without `workspace` it uses the project's folder |
-| `GET /api/chats/:id` | Chat, messages, runs, saved run events, `latestEventId`, and `live`: the text that is being written now |
+| `GET /api/chats/:id` | Chat, messages, runs (with fallback `files` counts from `run_files` and `restorable` when a run has no `files` event), saved run events, `latestEventId`, and `live`: the text that is being written now |
 | `GET /api/chats/:id/files?path=` | `{more, entries}` of one folder in the workspace, at most 1,000 |
 | `GET /api/chats/:id/file?path=` | `{text}` (null when it is not text), or the bytes of a PNG, JPEG, GIF or WebP |
 | `GET /api/chats/:id/preview?path=` | An HTML file, with the policy in section 8 |
@@ -159,7 +166,7 @@ JSON in and out, with camelCase field names. Errors are `{"error":{"code":"...",
 | `DELETE /api/attachments/:id` | Removes one that was not sent yet |
 | `POST /api/runs/:id/retry` | `{agent, model?, effort?}` → 202 `{runId}`. New run for the same user message. Only for the chat's latest run, after `failed`, `stopped` or `quota_exhausted` |
 | `POST /api/runs/:id/stop` | Stops a queued or running run. Repeating it is harmless |
-| `GET /api/runs/:id/changes` | `{added, changed, deleted, skipped}`. Files added, changed and deleted, plus files the snapshot skipped |
+| `GET /api/runs/:id/changes` | `{added, changed, deleted, skipped, restorable}`. Files added, changed and deleted, plus files the snapshot skipped. Falls back to `run_files` once snapshots expire |
 | `POST /api/runs/:id/restore` | `{undo?}`. Restores the files from before this run, or with `undo` from before its last restore |
 | `GET /api/events?after=<id>` | Server-sent events for all chats, from `run_events` |
 | `GET`, `PUT /api/settings` | Backup folder, daily backup |
@@ -423,6 +430,7 @@ Use one bare Git repository per workspace under `snapshots/`. `experiments/snaps
 - Restore only when no run is active on that workspace (409 `workspace_busy`). Snapshot the present state first, so a restore can be undone.
 - Restore removes files created since the snapshot, but never touches skipped paths. If a file cannot be written, stop, report it and keep the pre-restore snapshot.
 - Delete snapshots after 30 days, but always keep the newest one per workspace. Chats that share a workspace share its repository, so never delete it while another chat uses that workspace.
+- Save up to 2,000 changed file names per run in `run_files` (shallowest paths first) in the same transaction as the `files` event, so lists outlive expired snapshots. Backfill older databases once on startup before 30-day cleanup runs.
 
 ## 10. Quota
 
@@ -432,7 +440,7 @@ An agent out of quota gives the run status `quota_exhausted`. Show the reset tim
 
 The live database never sits in a synced folder. A backup is made with `VACUUM INTO` a local temporary file, checked with `PRAGMA integrity_check`, copied under a temporary name, then renamed to `samut-<time>-<backup-id>.sqlite`. Inside it, record its ID, its parent backup ID and the device name. Keep the newest 14.
 
-Backups hold projects, chats, runs and messages. Remove `run_events` from the copy before saving it. Backups do not hold attachments, workspaces, snapshots or sign-ins. They are not encrypted, and the settings page must say so.
+Backups hold projects, chats, runs, `run_files` and messages. Remove `run_events` from the copy before saving it. Backups do not hold attachments, workspaces, snapshots or sign-ins. They are not encrypted, and the settings page must say so.
 
 **Lease:** `samut-lease.json` in the backup folder holds `{deviceId, deviceName, heartbeatAt, released, term}`. Each takeover raises `term`, so a device ignores a lower one: it is an old heartbeat that arrived late. Refresh it every 60 seconds and release it on a clean exit after a final backup. With no backup folder, there is no lease.
 

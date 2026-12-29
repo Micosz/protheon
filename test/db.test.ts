@@ -21,8 +21,10 @@ test('an older database keeps every row through every upgrade', () => {
   assert.equal(sql.prepare('PRAGMA foreign_key_check').get(), undefined);
 
   sql.exec("INSERT INTO runs (id, chat_id, agent, kind, status, created_at) VALUES ('g', 'c', 'gemini', 'chat', 'queued', 9)");
+  sql.exec("INSERT INTO run_files (run_id, path, change) VALUES ('z', 'a.txt', 'added')");
   assert.throws(() => sql.exec("INSERT INTO runs (id, chat_id, agent, kind, status, created_at) VALUES ('h', 'c', 'gemini', 'chat', 'queued', 9)"), /UNIQUE/);
   assert.throws(() => sql.exec("UPDATE messages SET author = 'other'"), /CHECK/);
   sql.exec("DELETE FROM chats WHERE id = 'c'"); // Still takes everything with it.
   assert.deepEqual(read(), [[], [], [], [], [], []]);
+  assert.deepEqual(sql.prepare('SELECT * FROM run_files').all(), []);
 });

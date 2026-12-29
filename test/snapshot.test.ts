@@ -1,10 +1,13 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
+import { startServer } from '../src/server.ts';
 import { createSnapshots } from '../src/snapshot.ts';
-import { start, tempFolder } from './helper.ts';
+import { client, start, tempFolder, testOptions } from './helper.ts';
 
 test('a run lists its changes, and restoring them can be undone', async (t) => {
   const app = await start(t, { maxSnapshotFile: 1000 });
@@ -38,7 +41,7 @@ test('a run lists its changes, and restoring them can be undone', async (t) => {
   assert.match(data.events.find((e: any) => e.payload.code === 'snapshot_skipped').payload.message, /big\.bin/);
   const expected = {
     added: ['new/n.txt', 'sub'], changed: ['.env', 'ชีต เรียน.txt'],
-    deleted: ['link', 'odd "name"\\\n.txt', 'run.sh', 'sub/a.txt'], skipped: ['big.bin'],
+    deleted: ['link', 'odd "name"\\\n.txt', 'run.sh', 'sub/a.txt'], skipped: ['big.bin'], restorable: true,
   };
   const changes = async () => (await app.request('GET', `runs/${runId}/changes`)).body;
   assert.deepEqual(await changes(), expected);
@@ -128,4 +131,120 @@ test('a restore blocked by skipped files stops, and leaves them', async (t) => {
   renameSync(folder, join(root, 'moved')); // A parent that became a symlink must not be written through.
   symlinkSync(join(root, 'moved'), folder);
   await assert.rejects(snapshots.take(folder));
+});
+
+test('file names survive deleted snapshots, undo still works when its snapshot stays, and deleting a chat removes them', async (t) => {
+  const app = await start(t);
+  const folder = join(app.root, 'work');
+  mkdirSync(folder);
+  writeFileSync(join(folder, 'ชีต เรียน.txt'), 'หนึ่ง');
+  writeFileSync(join(folder, 'odd "name"\\\n.txt'), 'odd');
+  const chat = await app.createChat({ workspace: folder });
+  const { body: { runId } } = await app.send(chat.id, "[run] printf สอง > 'ชีต เรียน.txt'; rm odd*; printf added > new.txt");
+  await app.finished(chat.id);
+
+  const expected = { added: ['new.txt'], changed: ['ชีต เรียน.txt'], deleted: ['odd "name"\\\n.txt'], skipped: [] };
+  assert.deepEqual((await app.request('GET', `runs/${runId}/changes`)).body, { ...expected, restorable: true });
+
+  // Restore once so an undo snapshot exists, then remove only the run's before and after refs.
+  assert.equal((await app.request('POST', `runs/${runId}/restore`, {})).status, 200);
+  assert.equal(readFileSync(join(folder, 'ชีต เรียน.txt'), 'utf8'), 'หนึ่ง');
+  const { body: chatData } = await app.request('GET', `chats/${chat.id}`);
+  const undoSnap = chatData.events.findLast((e: any) => e.type === 'restore').payload.snapshot;
+  const repo = join(app.options.dataDir, 'snapshots', `${createHash('sha256').update(folder).digest('hex')}.git`);
+  const refs = execFileSync('git', ['--git-dir', repo, 'for-each-ref', '--format=%(refname)', 'refs/snapshots'], { encoding: 'utf8' }).trim().split('\n');
+  for (const name of refs) {
+    if (name !== `refs/snapshots/${undoSnap}`) execFileSync('git', ['--git-dir', repo, 'update-ref', '-d', name]);
+  }
+
+  assert.deepEqual((await app.request('GET', `runs/${runId}/changes`)).body, { ...expected, restorable: false });
+  assert.equal((await app.request('POST', `runs/${runId}/restore`, {})).status, 404);
+  assert.equal((await app.request('POST', `runs/${runId}/restore`, { undo: true })).status, 200);
+  assert.equal(readFileSync(join(folder, 'ชีต เรียน.txt'), 'utf8'), 'สอง');
+  assert.equal(readFileSync(join(folder, 'new.txt'), 'utf8'), 'added');
+
+  rmSync(join(app.options.dataDir, 'snapshots'), { recursive: true, force: true });
+  assert.deepEqual((await app.request('GET', `runs/${runId}/changes`)).body, { ...expected, restorable: false });
+
+  assert.equal((await app.request('DELETE', `chats/${chat.id}`)).status, 200);
+  assert.equal((await app.request('GET', `runs/${runId}/changes`)).status, 404);
+  await app.server.stop();
+  const afterDelete = new DatabaseSync(join(app.options.dataDir, 'samut.sqlite'), { readOnly: true });
+  assert.deepEqual(afterDelete.prepare('SELECT * FROM run_files WHERE run_id = ?').all(runId), []);
+  afterDelete.close();
+});
+
+test('old snapshots are backfilled once before cleanUp removes expired ones', async (t) => {
+  const root = tempFolder(t);
+  const options = testOptions(root);
+  const folder = join(root, 'work');
+  mkdirSync(folder);
+
+  const first = await startServer(options);
+  const api1 = await client(first.port, first.loginUrl());
+  const chat = await api1.createChat({ workspace: folder });
+  const { body: { runId: run1 } } = await api1.send(chat.id, "[run] echo 1 > first.txt; echo ไทย > 'ชีต.txt'");
+  await api1.finished(chat.id);
+  const { body: { runId: runEmpty } } = await api1.send(chat.id, '[run] true');
+  await api1.finished(chat.id);
+  await new Promise((resolve) => setTimeout(resolve, 1100)); // Git stores whole seconds.
+  const { body: { runId: run2 } } = await api1.send(chat.id, '[run] echo 2 > second.txt');
+  await api1.finished(chat.id);
+  await first.stop();
+
+  // Simulate an older database with snapshots still on disk, before run_files existed.
+  const dbPath = join(options.dataDir, 'samut.sqlite');
+  const clear = (sqlText: string) => { const sql = new DatabaseSync(dbPath); sql.exec(sqlText); sql.close(); };
+  clear("DELETE FROM run_files; DELETE FROM settings WHERE key = 'runFilesBackfilled'");
+
+  const second = await startServer({ ...options, now: () => Date.now() + 31 * 24 * 60 * 60 * 1000 });
+  const api2 = await client(second.port, second.loginUrl());
+  // run1 and runEmpty are older than 30 days and not the newest, so cleanUp deletes them after backfill.
+  assert.equal((await api2.request('POST', `runs/${run1}/restore`, {})).status, 404);
+  assert.deepEqual((await api2.request('GET', `runs/${run1}/changes`)).body, {
+    added: ['first.txt', 'ชีต.txt'], changed: [], deleted: [], skipped: [], restorable: false,
+  });
+  assert.deepEqual((await api2.request('GET', `runs/${runEmpty}/changes`)).body, {
+    added: [], changed: [], deleted: [], skipped: [], restorable: false,
+  });
+  assert.deepEqual((await api2.request('GET', `runs/${run2}/changes`)).body.added, ['second.txt']);
+  await second.stop();
+
+  // Removing a row while the flag is set proves the next startup does not scan again.
+  clear(`DELETE FROM run_files WHERE run_id = '${run2}'`);
+  const third = await startServer(options);
+  await third.stop();
+  const check = new DatabaseSync(dbPath, { readOnly: true });
+  assert.equal((check.prepare("SELECT value FROM settings WHERE key = 'runFilesBackfilled'").get() as { value: string }).value, '1');
+  assert.deepEqual(check.prepare('SELECT * FROM run_files WHERE run_id = ?').all(run2), []);
+  check.close();
+});
+
+test('a run that creates 3,000 files finishes cleanly and keeps the 2,000 shallowest names', async (t) => {
+  const app = await start(t);
+  const folder = join(app.root, 'work');
+  mkdirSync(folder);
+  const chat = await app.createChat({ workspace: folder });
+  const script = [
+    "const fs=require('fs');",
+    "fs.mkdirSync('a/b/c',{recursive:true});",
+    "for(let i=0;i<500;i++)fs.writeFileSync('r'+String(i).padStart(4,'0')+'.txt','');",
+    "for(let i=0;i<1000;i++)fs.writeFileSync('a/f'+String(i).padStart(4,'0')+'.txt','');",
+    "for(let i=0;i<1000;i++)fs.writeFileSync('a/b/g'+String(i).padStart(4,'0')+'.txt','');",
+    "for(let i=0;i<500;i++)fs.writeFileSync('a/b/c/h'+String(i).padStart(4,'0')+'.txt','');",
+  ].join('');
+  const { body: { runId } } = await app.send(chat.id, `[run] node -e "${script}"`);
+  const data = await app.finished(chat.id);
+  assert.equal(data.runs[0].status, 'succeeded');
+  assert.equal(data.events.find((e: any) => e.type === 'files').payload.added, 3000);
+
+  rmSync(join(app.options.dataDir, 'snapshots'), { recursive: true, force: true });
+  const { status, body } = await app.request('GET', `runs/${runId}/changes`);
+  assert.equal(status, 200);
+  assert.equal(body.restorable, false);
+  assert.equal(body.added.length, 2000);
+  assert.equal(body.added.filter((p: string) => !p.includes('/')).length, 500);
+  assert.equal(body.added.filter((p: string) => p.startsWith('a/f')).length, 1000);
+  assert.equal(body.added.filter((p: string) => p.startsWith('a/b/g')).length, 500);
+  assert.equal(body.added.filter((p: string) => p.startsWith('a/b/c/')).length, 0);
 });
