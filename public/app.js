@@ -783,8 +783,9 @@ function openApp() {
   const timer = setInterval(() => {
     const dt = (performance.now() - last) / 1000;
     last = performance.now();
-    if (ready < 0.7) ready += (0.7 - ready) * (1 - Math.exp(-dt / 2.5)); // Nobody knows how long the agents need, so it slows down.
-    shown = calm.matches || hurry ? ready : Math.min(ready, shown + dt / 1.5);
+    if (ready < 0.7) ready += (0.7 - ready) * (1 - Math.exp(-dt / 0.75)); // Nobody knows how long the agents need, so it slows down.
+    const pace = shown < 0.7 ? 0.85 : 1.35;
+    shown = calm.matches || hurry ? ready : Math.min(ready, shown + dt / pace);
     $('loading').firstElementChild.textContent = String(Math.floor(shown * 99)).padStart(2, '0');
     $('loading').ariaValueNow = Math.floor(shown * 100);
     guardQuietly(async () => water?.load(shown))();
