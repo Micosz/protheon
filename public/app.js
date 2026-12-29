@@ -1,4 +1,6 @@
 import { renderText } from './render.js';
+import { findText } from './find.js';
+import { sumUsage, usageOfRuns } from './usage.js';
 import { createWater } from './water.js';
 import { createFigures } from './figures.js';
 import { quotaWarning } from './composer.js';
@@ -145,10 +147,10 @@ let searches = 0;
 async function loadChats() {
   const request = ++searches;
   const query = $('search').value.trim();
-  const [{ chats: found }, saved] = await Promise.all([api('GET', `chats${query ? `?q=${encodeURIComponent(query)}` : ''}`), api('GET', 'projects')]);
+  const [{ chats: all }, saved, { chats: found } = { chats: all }] = await Promise.all([api('GET', 'chats'), api('GET', 'projects'), query ? api('GET', `chats?q=${encodeURIComponent(query)}`) : undefined]);
   if (request !== searches) return;
   projects = saved.projects;
-  if (!query) chats = found;
+  chats = all;
   const listed = query ? found : found.filter((chat) => chat.starred || !chat.projectId); // The others are under their project.
   const groups = new Map();
   for (const chat of [...listed.filter((item) => item.starred), ...listed.filter((item) => !item.starred)]) {
@@ -158,6 +160,7 @@ async function loadChats() {
   $('chats').replaceChildren(...(query ? [] : [projectsNode()]), ...[...groups].map(([name, items]) => element('section', {}, element('h2', { textContent: name }), element('ul', {}, ...items))));
   if (!found.length) $('chats').append(element('p', { className: 'notice', textContent: query ? 'No chat has these words' : 'No chats yet' }));
   if (!current) drawWelcome();
+  drawWork();
 }
 
 /* One answer */
@@ -234,7 +237,7 @@ function fileNodes(run, events) {
   if (run.restorable === false) disableRestore();
   const fill = ({ added, changed, deleted, restorable }) => {
     if (restorable === false) disableRestore();
-    const follow = cards.isConnected && atEnd();
+    const follow = cards.isConnected && follows();
     list.replaceChildren(...[['Added', added], ['Changed', changed], ['Deleted', deleted]].flatMap(([label, paths]) => paths.map((path) => {
       if (paths === deleted) return element('li', { textContent: `${label} ${path}` });
       const button = element('button', { type: 'button', className: 'quiet', textContent: path });
@@ -272,6 +275,7 @@ const secondsOf = (run) => (run.startedAt ? String(Math.max(0, Math.floor((Date.
 setInterval(() => {
   const count = $('log').querySelector('.working b');
   if (count && current) count.textContent = secondsOf(current.runs.findLast(active) ?? {});
+  for (const time of $('work').querySelectorAll('[data-since]')) time.textContent = workedFor(time.dataset.since);
 }, 1000);
 
 function answerNodes(run, events, messages) {
@@ -325,6 +329,8 @@ function answerNodes(run, events, messages) {
     const foot = element('footer', {}, copyButton(() => answer.text, 'Copy answer'));
     if (latest && run.kind === 'chat') foot.append(reviewButton(run));
     if (!run.replacedAt) foot.append(branchButton(run));
+    const used = current.used.get(run.id);
+    if (used) foot.append(element('small', { textContent: tokens(used), title: tokens(used, whole) }));
     nodes.push(foot);
   }
   return nodes;
@@ -349,6 +355,20 @@ function branchButton(run) {
   return button;
 }
 
+const [short, whole] = [new Intl.NumberFormat('en', { notation: 'compact' }), new Intl.NumberFormat('en')];
+const tokens = ({ inputTokens, outputTokens }, number = short, cached = 0) =>
+  `${number.format(inputTokens)} read${cached ? ` (${number.format(cached)} from cache)` : ''} · ${number.format(outputTokens)} written`;
+function drawUsage() {
+  const { runs, used } = current;
+  const { agents: users, total, missing } = sumUsage(runs, used);
+  const line = (name, one) => element('p', { title: one ? tokens(one, whole, one.cachedInputTokens) : '' }, element('b', { textContent: name }),
+    element('span', { textContent: one ? tokens(one, short, one.cachedInputTokens) : 'not reported' }));
+  $('usage').hidden = !users.length;
+  $('usage-list').replaceChildren(...users.map((user) => line(names[user.agent], user.used)),
+    ...(users.filter((user) => user.used).length > 1 ? [line('Total', total)] : []),
+    ...(missing ? [element('p', { className: 'notice', textContent: `${missing} ${missing === 1 ? 'task' : 'tasks'} did not report usage` })] : []));
+}
+
 function reviewButton(run) {
   const others = agents.filter(({ name }) => name !== run.agent);
   const reviewer = others.find(({ available }) => available) ?? others[0];
@@ -369,6 +389,7 @@ function reviewButton(run) {
 /* The open chat */
 
 const atEnd = () => $('log').scrollHeight - $('log').scrollTop - $('log').clientHeight < 80;
+const follows = () => atEnd() && !found.length; // Someone who looks for words is reading, so new text must not move the page.
 
 let figures; // Made with the first answer. Null where they can't be drawn, and then the name is written.
 function speaker(run, label) {
@@ -566,7 +587,7 @@ function draw() {
   if (!current) return;
   const { chat, runs } = current;
   const log = $('log');
-  const follow = atEnd();
+  const follow = follows();
   const opened = new Set([...folds()].flatMap(([key, node]) => (node.open ? [key] : [])));
   const writing = document.activeElement?.closest('.editor') && document.activeElement;
   $('title').textContent = chat.title;
@@ -574,11 +595,14 @@ function draw() {
   $('workspace').textContent = (project ? `${project.name} · ` : '') + (ownFolder(chat.workspace) ? `${chat.workspace === project?.workspace ? 'The project folder' : 'Its own folder'} in ~/Samut` : chat.workspace);
   $('workspace').title = chat.workspace;
   $('star').setAttribute('aria-pressed', chat.starred);
+  current.used = usageOfRuns(runs, current.events);
   log.replaceChildren(...runNodes(runs));
   for (const [key, node] of folds()) node.open = opened.has(key);
   if (writing?.isConnected) writing.focus({ preventScroll: true });
   if (follow) log.scrollTop = log.scrollHeight;
+  findAgain();
   drawRail();
+  drawUsage();
   $('missing').hidden = !chat.workspaceMissing;
   $('reveal').hidden = !native || chat.workspaceMissing;
   $('delete').disabled = readOnly || runs.some(active);
@@ -594,13 +618,125 @@ function drawLive() {
     livePaint = 0;
     const node = $('log').querySelector('.live');
     if (!node || !current) return;
-    const follow = atEnd();
+    const follow = follows();
     node.replaceChildren(...textNodes(current.live));
     const run = current.runs.at(-1);
     $('log').querySelector('.working span').textContent = workingLabel(run, current.events.filter((event) => event.runId === run.id));
     if (follow) $('log').scrollTop = $('log').scrollHeight;
+    findAgain();
   });
 }
+
+/* Words in the open chat */
+
+let found = []; // A range for each match, in the order of the page.
+let foundAt = -1;
+/** The text of questions, answers and commands, in blocks that a match can't cross. */
+function textBlocks() {
+  const blocks = [];
+  let last;
+  const walker = document.createTreeWalker($('log'), NodeFilter.SHOW_TEXT);
+  while (walker.nextNode()) {
+    const { parentElement: parent } = walker.currentNode;
+    if (parent.closest('button, header, footer, .time, article > h2, .working, .files, .editor, .replaced > summary, [hidden], summary span')) continue;
+    const block = parent.closest('p, h3, h4, h5, h6, li, th, td, pre, summary');
+    if (block !== last) blocks.push([]);
+    last = block;
+    blocks.at(-1).push(walker.currentNode);
+  }
+  return blocks;
+}
+function readFound() {
+  found = textBlocks().flatMap((nodes) => findText(nodes.map((node) => node.data), $('find-text').value).map(([start, end]) => {
+    const range = new Range();
+    range.setStart(nodes[start[0]], start[1]);
+    range.setEnd(nodes[end[0]], end[1]);
+    return range;
+  }));
+}
+/** A match inside something closed counts as being where that is. */
+function firstOnScreen() {
+  const { top } = $('log').getBoundingClientRect();
+  const first = found.findIndex((range) => (range.startContainer.parentElement.closest('details:not([open])') ?? range).getBoundingClientRect().bottom > top);
+  return found.length ? Math.max(0, first) : -1;
+}
+function markFound() {
+  const count = found.length ? `${foundAt + 1} of ${found.length}` : $('find-text').value.trim() ? 'No matches' : '';
+  if ($('find-count').textContent !== count) $('find-count').textContent = count; // Or it is read out again.
+  for (const id of ['find-back', 'find-next']) $(id).disabled = !found.length;
+  if (!CSS.highlights) return;
+  const [all, now] = [new Highlight(), new Highlight()];
+  found.forEach((range, i) => (i === foundAt ? now : all).add(range));
+  CSS.highlights.set('found', all);
+  CSS.highlights.set('found-now', now);
+}
+/** Scrolls the page and every box around the match, but only as far as it is out of sight. */
+function showFound() {
+  const range = found[foundAt];
+  if (!range) return;
+  // A match in a command can be inside a fold of replaced messages.
+  for (let fold = range.startContainer.parentElement.closest('details'); fold; fold = fold.parentElement.closest('details')) fold.open = true;
+  const bar = $('find').getBoundingClientRect();
+  for (let box = range.startContainer.parentElement; ; box = box.parentElement) {
+    const [at, view] = [range.getBoundingClientRect(), box.getBoundingClientRect()];
+    const covered = box === $('log') && at.right > bar.left && at.top < bar.bottom;
+    if (covered || at.top < view.top || at.bottom > view.bottom) box.scrollTop += at.top - view.top - box.clientHeight / 2;
+    if (at.left < view.left || at.right > view.right) box.scrollLeft += at.left - view.left - box.clientWidth / 2;
+    if (box === $('log')) break;
+  }
+}
+function find() {
+  readFound();
+  foundAt = firstOnScreen();
+  markFound();
+  showFound();
+}
+function step(by) {
+  if (!found.length) return;
+  foundAt = (foundAt + by + found.length) % found.length;
+  markFound();
+  showFound();
+  // shortcut: without highlights (Safari before 17.2) only a match reached with Enter is marked, because a selection ends the typing.
+  if (!CSS.highlights) getSelection().setBaseAndExtent(found[foundAt].startContainer, found[foundAt].startOffset, found[foundAt].endContainer, found[foundAt].endOffset);
+}
+/** After the page is drawn again the old places are gone. New text comes last, so the same number is the same match. */
+function findAgain() {
+  if ($('find').hidden) return;
+  readFound();
+  foundAt = foundAt < 0 ? firstOnScreen() : Math.min(foundAt, found.length - 1);
+  markFound();
+}
+function closeFind() {
+  $('find').hidden = true;
+  $('find-text').value = '';
+  found = [];
+  foundAt = -1;
+  markFound();
+}
+function leaveFind() {
+  closeFind();
+  $('text').focus();
+}
+$('open-find').addEventListener('click', () => {
+  if (!current || document.querySelector('dialog[open]')) return;
+  $('find').hidden = false;
+  $('find-text').select();
+  $('find-text').focus();
+  if (!$('find-text').value) markFound();
+});
+$('find-text').addEventListener('input', find);
+$('find-text').addEventListener('keydown', (event) => {
+  if (event.key !== 'Enter' || event.isComposing || event.keyCode === 229) return;
+  event.preventDefault();
+  step(event.shiftKey ? -1 : 1);
+});
+$('find-back').addEventListener('click', () => step(-1));
+$('find-next').addEventListener('click', () => step(1));
+$('find-close').addEventListener('click', leaveFind);
+document.addEventListener('keydown', (event) => {
+  if (event.key !== 'Escape' || $('find').hidden || event.defaultPrevented || event.isComposing || event.keyCode === 229) return;
+  if (event.target !== $('search') && !document.querySelector('dialog[open], :popover-open')) leaveFind();
+});
 
 function drawComposer() {
   const files = current ? current.attachments.filter((file) => !file.runId) : draft.files;
@@ -717,8 +853,12 @@ const ownFolder = (path) => /\/[0-9a-f-]{36}$/.test(path);
 
 function showPage(page) {
   $('home').hidden = page !== 'home';
-  for (const id of ['log', 'heading', 'chat-actions']) $(id).hidden = page === 'home';
-  if (page === 'home') $('rail').hidden = true;
+  for (const id of ['log', 'heading', 'chat-actions']) $(id).hidden = page !== 'chat';
+  if (page !== 'chat') $('rail').hidden = true;
+  $('work').hidden = page !== 'work';
+  for (const id of ['composer', 'hint']) $(id).hidden = page === 'work'; // A message there would have no chat to go to.
+  if (page === 'work') $('open-work').setAttribute('aria-current', 'page');
+  else $('open-work').removeAttribute('aria-current');
   $('desk').dataset.page = page;
 }
 
@@ -822,6 +962,7 @@ async function goHome(project = null) {
   lastEvent = 0;
   history.replaceState(null, '', '/');
   closePanel();
+  closeFind();
   $('missing').hidden = true;
   showPage('home');
   draw();
@@ -832,6 +973,67 @@ async function goHome(project = null) {
 }
 /** The first page listens too, so that the list shows what is working. */
 async function listenFromNow() { if (!current) listen(null); }
+
+/* The page with all work */
+
+function workedFor(since) {
+  const seconds = Math.max(0, Math.floor((Date.now() - since) / 1000));
+  const [hours, minutes] = [Math.floor(seconds / 3600), Math.floor(seconds / 60) % 60];
+  return [...(hours ? [hours, String(minutes).padStart(2, '0')] : [minutes]), String(seconds % 60).padStart(2, '0')].join(':');
+}
+function workNode(chat) {
+  const { agent: by, kind, status, errorMessage, startedAt, endedAt } = chat.lastRun;
+  const who = `${status === 'stopped' ? 'Stopped · ' : ''}${names[by]}${kind === 'review' ? ' · Review' : ''} · `;
+  const about = element('small', { className: 'about' }, who);
+  if (status === 'running' && startedAt) {
+    const time = element('span', { textContent: workedFor(startedAt) });
+    time.dataset.since = startedAt;
+    about.append(time);
+  } else about.append(active(chat.lastRun) ? 'Waiting in line' : whenOf(endedAt));
+  const project = projectOf(chat);
+  const button = element('button', { type: 'button' }, element('strong', { textContent: chat.title }), about,
+    ...(project ? [element('small', { textContent: project.name })] : []),
+    ...(needsYou(chat) ? [element('small', { className: 'problem', textContent: errorMessage ?? 'It did not finish' })] : []));
+  button.dataset.chat = chat.id;
+  button.addEventListener('click', guard(() => openChat(chat.id)));
+  return element('li', {}, button);
+}
+const needsYou = ({ lastRun }) => ['failed', 'quota_exhausted'].includes(lastRun?.status);
+function drawWork() {
+  const waiting = chats.filter(needsYou);
+  $('work-count').hidden = !waiting.length;
+  $('work-count').replaceChildren(String(waiting.length), element('span', { className: 'unseen', textContent: waiting.length === 1 ? ' needs you' : ' need you' }));
+  if ($('work').hidden) return;
+  const week = Date.now() - 7 * 86_400_000;
+  const at = ({ lastRun }) => lastRun.endedAt ?? lastRun.startedAt ?? Infinity;
+  const groups = Object.entries({
+    Working: chats.filter(({ lastRun }) => active(lastRun)),
+    'Needs you': waiting,
+    Finished: chats.filter(({ lastRun }) => ['succeeded', 'stopped'].includes(lastRun?.status) && lastRun.endedAt > week),
+  }).filter(([, items]) => items.length);
+  const focused = $('work').contains(document.activeElement) && document.activeElement.dataset.chat;
+  $('work-groups').replaceChildren(...groups.map(([name, items]) => element('section', {}, element('h2', { textContent: name }),
+    element('ul', {}, ...items.sort((a, b) => at(b) - at(a)).map(workNode)))));
+  if (!groups.length) $('work-groups').append(element('p', { className: 'notice', textContent: 'Nothing is running' }));
+  if (focused) $('work').querySelector(`[data-chat="${focused}"]`)?.focus();
+}
+async function goWork() {
+  const request = ++loading;
+  if (!current) await closeWater();
+  if (request !== loading) return;
+  stream?.close();
+  current = null;
+  if (draft.project) Object.assign(draft, { project: null, folder: '' });
+  history.replaceState(null, '', '#work');
+  closePanel();
+  closeFind();
+  $('missing').hidden = true;
+  showPage('work');
+  if (innerWidth <= 860) document.body.classList.remove('nav-open');
+  listen(null); // Before the list, so that no change falls between them.
+  await loadChats();
+}
+$('open-work').addEventListener('click', guard(goWork));
 
 async function openChat(id) {
   const request = ++loading;
@@ -846,6 +1048,7 @@ async function openChat(id) {
   showPage('chat');
   if (changed) {
     closePanel();
+    closeFind();
     $('log').replaceChildren();
   }
   draw();
@@ -1030,7 +1233,7 @@ $('reveal').addEventListener('click', guard(() => native.postMessage({ do: 'reve
 /** Samut.app sends these: "open folder" or a folder dropped on its Dock icon, and a click on a notification. */
 window.addEventListener('samut-folder', guard(async ({ detail }) => {
   if (readOnly || document.querySelector('dialog[open]')) return;
-  if (current || draft.project) await goHome();
+  if (current || draft.project || !$('work').hidden) await goHome();
   await setFolder(detail);
   $('text').focus();
 }));
@@ -1228,7 +1431,7 @@ $('composer').addEventListener('submit', guard(async (event) => {
 }));
 
 async function attach(files) {
-  if (readOnly) return;
+  if (readOnly || $('composer').hidden) return;
   if (!current) {
     checkFiles(files, draft.files.length);
     draft.files.push(...files);
@@ -1348,8 +1551,8 @@ $('toggle-nav').addEventListener('click', toggleNav);
 $('show-nav').addEventListener('click', toggleNav);
 /** Samut.app has these in its menu. */
 document.addEventListener('keydown', (event) => {
-  if (native || !event.metaKey || event.shiftKey || document.querySelector('dialog[open]')) return;
-  const button = { k: 'open-search', j: 'toggle-files', '\\': 'toggle-nav' }[event.key];
+  if (native || !event.metaKey || event.ctrlKey || event.shiftKey || document.querySelector('dialog[open]')) return;
+  const button = { k: 'open-search', f: 'open-find', j: 'toggle-files', '\\': 'toggle-nav' }[event.key];
   if (!button) return;
   event.preventDefault();
   $(button).click();
@@ -1533,7 +1736,7 @@ await guard(async () => {
     await opening?.step(1, 'Ready');
     $('app').hidden = false;
     const wanted = chats.find((chat) => `#${chat.id}` === location.hash);
-    await (wanted ? openChat(wanted.id) : goHome());
+    await (wanted ? openChat(wanted.id) : location.hash === '#work' ? goWork() : goHome());
   } finally {
     opening?.leave();
   }

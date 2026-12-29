@@ -42,7 +42,7 @@ test('a login token works once and then expires', async (t) => {
 
 test('pages carry security headers and need no session', async (t) => {
   const app = await start(t);
-  for (const path of ['/', '/app.js', '/render.js', '/figures.js', '/style.css']) {
+  for (const path of ['/', '/app.js', '/render.js', '/find.js', '/usage.js', '/figures.js', '/style.css']) {
     const response = await fetch(app.origin + path);
     assert.equal(response.status, 200);
     assert.match(response.headers.get('content-security-policy')!, /default-src 'none'; script-src 'self';/);

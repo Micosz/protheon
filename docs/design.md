@@ -25,8 +25,10 @@ One Node.js process (Node 26 or later, macOS only) serves the page and API on `1
 
 | File in `public/` | Contents |
 |---|---|
-| `app.js` | The page: chats, the open chat, files, settings |
+| `app.js` | The page: chats, the open chat, all work (`#work`), files, settings |
 | `render.js` | Markdown to DOM nodes. It takes the document as an argument, so tests can use a stand-in |
+| `find.js` | Finds words in text nodes that follow each other, for the find bar (⌘F). It knows no DOM, so tests can call it |
+| `usage.js` | Adds up the tokens of a chat for each agent. Codex reports the running total of its session, so the total before a run is taken off, unless an edited message began a new session. Replaced runs still count |
 | `water.js` | The water on the first page, in plain WebGL 2. The greeting and the latest chats are on the page over it, and stay still. While Samut opens it lies under ice, and a zero melts into it as far as the start has come. It stops drawing after 20 seconds without the reader, and returns null without WebGL 2 |
 | `figures.js` | Claude, Codex and Gemini as standing figures in place of the name over each answer, in plain WebGL 2. An agent's first answer in a chat gets a large one above it, and the rest a small one in front of the text. The shapes are written in the shader, so there are no model files. They breathe, blink, look toward the pointer and hop while their agent works. They stop after 20 seconds without the reader unless an agent works, and on a computer that can't keep up. Without WebGL 2 the name is written instead |
 | `fonts/` | Newsreader and Noto Serif Thai for titles and questions, Google Sans Code for code and numbers (OFL) |
@@ -150,7 +152,7 @@ JSON in and out, with camelCase field names. Errors are `{"error":{"code":"...",
 | `GET /api/models` | The models each agent offers, each with its family, version, effort levels and whether the plan locks it. Empty when its CLI does not say |
 | `POST /api/status` | Checks the agents again, then returns the same as `GET` |
 | `GET /api/skills` | `{skills: [{name, description}]}`, read from disk each time |
-| `GET /api/chats?q=` | List, newest activity first. `q` searches titles and messages |
+| `GET /api/chats?q=` | List, newest activity first. `q` searches titles and messages. Each chat has `active`, and `lastRun`: `{agent, kind, status, errorMessage, startedAt, endedAt}` of its newest run, or null |
 | `POST /api/chats` | `{title?, workspace?, projectId?}`. Without `workspace` it uses the project's folder |
 | `GET /api/chats/:id` | Chat, messages, runs (with fallback `files` counts from `run_files` and `restorable` when a run has no `files` event), saved run events, `latestEventId`, and `live`: the text that is being written now |
 | `GET /api/chats/:id/files?path=` | `{more, entries}` of one folder in the workspace, at most 1,000 |
@@ -271,7 +273,7 @@ Each adapter does five things: `check()` (installed, signed in, version), `quota
 | `tool` | `{id, name, target}`: a file or web tool, such as `Read` and its path |
 | `command` | `{id, command, exitCode?, output?}`. Sent when it starts and again, with the same `id`, when it ends. Output is cut at 20,000 characters |
 | `notice` | `{code, message}`, such as omitted history or skipped snapshot files |
-| `usage` | `{inputTokens, cachedInputTokens, outputTokens}` |
+| `usage` | `{inputTokens, cachedInputTokens, outputTokens}`. `inputTokens` includes the cached ones. Saved as the CLI gives it: for one run, but for Codex the total of its session so far ([openai/codex#49574](https://github.com/openai/codex/issues/49574)) |
 | `files` | `{added, changed, deleted}`, as counts. The full list comes from `GET /api/runs/:id/changes` |
 | `restore` | `{undo, snapshot}`: the files were restored, and `snapshot` holds how they were just before |
 | `error` | `{code, message}` |
