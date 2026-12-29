@@ -242,7 +242,7 @@ export async function startServer(options: ServerOptions) {
          FROM messages WHERE chat_id = ? ORDER BY seq`, id).map((m) => ({ ...m, partial: Boolean(m.partial) })),
       runs: db.all<{ id: string; before: string | null } & Record<string, unknown>>(
         `SELECT id, agent, model, effort, kind, status, error_code AS errorCode, error_message AS errorMessage,
-                before_snapshot AS before, created_at AS createdAt, started_at AS startedAt, ended_at AS endedAt
+                before_snapshot AS before, created_at AS createdAt, started_at AS startedAt, ended_at AS endedAt, replaced_at AS replacedAt
          FROM runs WHERE chat_id = ? ORDER BY created_at, rowid`, id).map(({ before, ...run }) => {
         const files = hasFilesEvent.has(run.id) ? undefined : counts.get(run.id);
         return files ? { ...run, files, restorable: Boolean(before) } : run;
@@ -392,7 +392,9 @@ export async function startServer(options: ServerOptions) {
         const chat = findChat(id!);
         if (typeof body.text !== 'string' || !body.text.trim()) throw bad('Type a message');
         if (body.text.length > 200_000) throw new AppError(413, 'too_large', 'The message is longer than 200,000 characters');
-        const task = { type: 'message' as const, text: body.text, attachmentIds: body.attachmentIds ?? [] };
+        const { text, replaces } = body;
+        if (replaces !== undefined && typeof replaces !== 'string') throw bad('That message is not valid');
+        const task = { type: 'message' as const, text, attachmentIds: body.attachmentIds ?? [], replaces };
         const agent = readAgent(body.agent);
         return reply(202, { runId: await runner.send(chat.id, agent, readOptions(body), task) });
       }
@@ -456,6 +458,8 @@ export async function startServer(options: ServerOptions) {
         for (const row of rows) (row.change === 'added' ? added : row.change === 'changed' ? changed : deleted).push(row.path);
         return reply(200, { added, changed, deleted, skipped: [], restorable: hasBefore });
       }
+      case 'GET runs/:id/restore':
+        return reply(200, await runner.restorePoint(id!));
       case 'POST runs/:id/restore': {
         const { undo = false } = await readJson(req);
         if (typeof undo !== 'boolean') throw bad('The restore request is not valid');

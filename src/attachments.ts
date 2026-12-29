@@ -64,13 +64,15 @@ export function createAttachments(db: Db, dataDir: string) {
     rmSync(folderOf(row.chat_id, id), { recursive: true, force: true });
   }
 
-  /** Call inside the transaction that saves the message. */
-  function claim(chatId: string, ids: unknown, runId: string) {
-    if (!Array.isArray(ids) || ids.length > MAX_PER_MESSAGE) throw new AppError(400, 'invalid_input', `A message can have up to ${MAX_PER_MESSAGE} files`);
+  /** Gives a message its files, and copies of those sent with `fromRunId`. Call inside the transaction that saves the message. */
+  function claim(chatId: string, ids: unknown, runId: string, fromRunId?: string) {
+    const kept = fromRunId === undefined ? 0 : db.get<{ count: number }>('SELECT count(*) AS count FROM attachments WHERE run_id = ?', fromRunId)!.count;
+    if (!Array.isArray(ids) || ids.length + kept > MAX_PER_MESSAGE) throw new AppError(400, 'invalid_input', `A message can have up to ${MAX_PER_MESSAGE} files`);
     for (const id of ids) {
       const { changes } = db.run('UPDATE attachments SET run_id = ? WHERE id = ? AND chat_id = ? AND run_id IS NULL', runId, String(id), chatId);
       if (changes !== 1) throw new AppError(400, 'invalid_input', 'An attachment is missing. Attach it again');
     }
+    if (fromRunId !== undefined) copy(fromRunId, chatId, runId); // Last, because it can't be rolled back.
   }
 
   /** Gives another run its own copies of the files sent with a run. Call inside the transaction that saves that run. */

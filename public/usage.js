@@ -8,7 +8,11 @@ export function usageOfRuns(runs, events) {
   for (const { type, runId, payload } of events) if (type === 'usage') reported.set(runId, add(reported.get(runId) ?? none, payload));
   const used = new Map();
   let before; // What the open Codex session had used before this run.
-  for (const { id, agent, kind, status } of runs) {
+  let replaced = null; // When the run before this one was replaced.
+  for (const { id, agent, kind, status, replacedAt } of runs) {
+    // An edited message comes right after what it replaced, and starts new sessions.
+    if (replaced && (!replacedAt || replacedAt > replaced)) before = undefined;
+    replaced = replacedAt;
     if (status === 'queued' || status === 'running') continue;
     const total = reported.get(id);
     // Codex reports the total of its session, not of the run. A lower number means that a new session began.
