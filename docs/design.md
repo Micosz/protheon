@@ -475,3 +475,117 @@ Test through HTTP, with fake `claude`, `codex` and `agy` programs first on `PATH
 `test/app.sh` builds Samut.app on a Mac, opens a folder with it, sends a message to a fake agent and quits. CI runs it.
 
 `npm test` must use no quota, no network and no real CLI sign-in. `npm run test:sandbox` is separate: it uses the real CLIs with test files, and a person runs it. Its first part repeats the sandbox check and needs only an installed CLI. Its second part sends one short message through each real agent, checks that a planted config cannot loosen the sandbox, and checks sub-agents. That part needs a sign-in (a free ChatGPT account works for Codex) and uses a little quota.
+
+## 13. Approved designs, not built yet
+
+Nothing in this section is in the code. Each part becomes a rule when Mark merges it, and moves to its own section with the code. Measurements are in [experiments.md](experiments.md): Claude Code 2.1.358 on Linux with a stand-in API, unless it says otherwise. Repeat them on macOS before the code is merged.
+
+### Claude reads web pages (#42)
+
+> Claude gets `WebFetch` only in a chat whose Internet switch is on. Without the switch the tool is not in `--tools` at all. It runs outside the sandbox, so Samut depends on the CLI to refuse local addresses, and adds deny rules of its own.
+
+- **Off:** the arguments and settings stay exactly as they are today. The CLI refuses the call, also in a resumed session that had the tool before. In such a session the tool is still *listed* to the model, so test the refusal, not the list. **[tested]**
+- **On, chats only:** add `WebFetch` to `--tools` and to `permissions.allow`. Reviews never get it.
+- **Deny rules with it:** `WebFetch(domain:X)` for `localhost`, `*.localhost`, `*.local`, `127.*.*.*`, `[::1]`, `169.254.*.*`, `10.*.*.*`, `192.168.*.*` and `172.16.*.*` to `172.31.*.*`. The form works for exact addresses, `*.local` and `192.168.*.*` **[tested]**. Test the others with the code.
+- **What the rules cannot see:** a public name that points to this computer or to the home network. The CLI connects to it. It always uses HTTPS and checks the certificate, so an ordinary local server got a connection but no request, and nothing was read. **[tested]** A local server whose certificate this computer trusts can be read. **[tested]** That is the risk that remains.
+- **Redirects** to another host are reported to Claude, not followed. The next call goes through the rules again. **[tested]**
+- **Keep the CLI's domain check.** Before a fetch it sends the host name, not the whole address, to Anthropic ([data usage](https://code.claude.com/docs/en/data-usage)). Do not set `skipWebFetchPreflight`.
+- **The sandbox check** orders a `WebFetch` of the test server with the switch off, and fails if the server sees a connection. `npm run test:sandbox` repeats it in a resumed session.
+- **Show every address** in the chat, as text.
+
+A page can hide an instruction to put workspace data into an address and open it. This is already possible with Internet on, because commands can then reach any site. The switch's description must say that the agent may send what it reads.
+
+### Tools for Word, Excel and PowerPoint (#81)
+
+> The user may install a fixed set of libraries with one command. They live in a folder of their own in the data folder, and agents may read that folder but never change it. Samut's own process never loads them.
+
+- **Libraries:** `docx` 9.22.0, `exceljs` 4.4.0 and `pptxgenjs` 4.0.1, all MIT, in `office/` with their own `package.json` and lockfile. Force `uuid` ^11.1.1, `unzipper` ^0.12.5 and `image-size` ^2.0.3 with `overrides`: without them `npm audit` reports 5 problems, with them none. **[tested]** 78 folders, 67 MB, no install scripts, only permissive licences.
+- `exceljs` has had no release since 2024, but it is the one that also changes an existing workbook. Its code only runs inside the sandbox. If it breaks, `write-excel-file` can make new files.
+- **Not Python:** `python3` on a Mac comes from Apple's tools or Homebrew in different versions, and two of the libraries need compiled parts for the exact version. Samut already needs Node.js.
+- **Runner:** the Node.js that runs Samut, `realpathSync(process.execPath)`.
+- **Install:** `npm run install-office` runs `npm ci --ignore-scripts` into `samut-office-<hash of the lockfile>/` in the data folder. Never without the user asking. Settings says whether it is there, and gives the command.
+- **Folder name:** `claudeSettings()` protects folders by name with a pattern, so a plain name such as `office` would also lock the user's own `office` folders.
+
+| Agent | Tools folder | Node.js file |
+|---|---|---|
+| Claude | add to `readable` **[tested]** | sandbox `allowRead` only. Never `readable`: that would lock every folder named `bin` in the workspace |
+| Codex | `"read"` in the profile | `"read"` for that one file. Not tested: a Node.js in a hidden folder, as nvm has |
+| Gemini | `read_file(...)` | `read_file(...)`. Not tested |
+
+- Reviews get neither. When it is not installed, arguments and prompts do not change.
+- **The sandbox check** proves that a command can read the folder, cannot write in it, and cannot read a file next to it in the data folder. If Node.js cannot start inside one agent's sandbox, that agent does not get the tools and the page says so. Never open a wider folder to make it work.
+
+### Ask before acting (#54)
+
+> An agent never waits for permission. What it may not do is refused at once. After the run has ended, Samut shows a card with what was refused, and the user may allow it for one new run.
+
+**Why not ask during the run.** `--permission-prompts host` with `--permission-prompt-tool stdio` works without an MCP server, but with Samut's rules only a new network host is asked about. Reads and writes outside the workspace, `.git` and `dangerouslyDisableSandbox` are refused without a question, even when the host would allow everything. **[tested]** To ask about a file, `blockReadsOutsideWorkingDirectories` would have to go, and that is the rule that holds the file tools. A waiting run would also hold its folder, its process and its 60 minutes. Codex and Gemini would not fit: `agy` ends the run if a host tries to answer ([headless mode](https://antigravity.google/docs/cli/headless.md)). Asking afterwards keeps `--permission-prompts none` and every rule as it is.
+
+**What can be asked**, for Claude first:
+
+| Request | Read from | What Allow does |
+|---|---|---|
+| Read one file | `permission_denials`: `Read` and its `file_path` **[tested]** | Samut copies the file, and the new run gets the copy as an attachment |
+| Reach one site | A command's result: `deny network-outbound HOST:PORT (host is not on the allow list)` **[tested]** | The new run gets `allowedDomains: ["HOST"]`. Other hosts and local addresses stay blocked **[tested]** |
+
+Blocked reads by a command are not reported, so they give no card. The second line is only text, and a command could print a false one. That can only cause a question, never an approval.
+
+**Never offered:** running outside the sandbox, writing outside the workspace, `.git`, `.codex`, `.claude`, the data folder, backups, anything refused by the workspace rules in section 8, any path with a hidden part, a folder, a file over 25 MB, an IP address, a name without a dot, `*.local`, or a wildcard. These are refused as today, without a card.
+
+**Rules**
+
+1. A card allows its items for one run. There is no "always allow".
+2. No answer means no. A card ends when the chat gets another message, after 24 hours, or when the file has changed. No process waits, so closing the page or Samut changes nothing.
+3. Samut writes the card from checked values: the real path and size, or the host in ASCII form. It shows no text from the agent on the card.
+4. At most one card for each run, with at most 5 items, each with its own choice. A refused item is not asked again in that chat. An agent cannot start a run, so it cannot ask in a loop.
+5. Neither button has the focus, and Enter does nothing. The safe button is Don't allow.
+6. **File:** save the real path, device, inode, size and time with the request. On Allow, open it without following a link, compare them with the open file, and copy from it. A swapped file or symlink ends the request.
+7. The new run starts with a fixed message, such as "The user allowed you to read report.pdf. A copy is attached. Continue." It goes through the normal checks, queue and snapshot.
+8. Runs that nobody watches (#46) follow the same rules: the card waits, the work does not.
+
+**States**
+
+```text
+run ends → pending → allowed → new run (queued)
+                   → denied
+                   → expired   (another message, 24 hours, or the file changed)
+```
+
+**Record:** a table `requests (id, run_id, kind 'file'|'site', target, detail, status, created_at, answered_at)`, shown under the run's answer, so the user can look back. It is not in `run_events`, which lose their tools after 30 days.
+
+**API:** `GET /api/chats/:id` adds `requests`. `POST /api/runs/:id/requests` takes `{allow: [requestId]}`, answers every item of that card at once, and returns 202 `{runId}`, or 200 when nothing was allowed. A second answer gets 409. It needs the cookie and the exact `Origin`, as in section 8.
+
+```text
+┌──────────────────────────────────────────────────────────┐
+│ Claude was stopped from doing this                       │
+│                                                          │
+│ [ ] Read one file                                        │
+│     /Users/me/Documents/report.pdf · 1.2 MB              │
+│     Claude gets a copy. Its text is sent to Anthropic.   │
+│ [ ] Reach one site                                       │
+│     registry.npmjs.org                                   │
+│     Commands may also send this chat's files there.      │
+│                                                          │
+│ Only for the next run.    [Don't allow] [Allow selected] │
+└──────────────────────────────────────────────────────────┘
+```
+
+| Threat | Answer |
+|---|---|
+| A file or page tells the agent to ask for a secret file | Hidden, system and Samut's own folders are never offered. The card shows the real path |
+| Asking again and again until the user gives in | Rules 1 and 4 |
+| Misleading words on the card | Rule 3. The host is shown in ASCII, so look-alike letters show |
+| An HTML preview draws a false card | It has its own origin and no access to the API (section 8). A click there does nothing |
+| Another website sends the approval | Cookie, `Origin` and a random request ID |
+| The agent approves for itself | It has no session, and its commands cannot reach `127.0.0.1` **[tested]** |
+| The allowed site receives workspace data | Not prevented. The card says it |
+| A CLI update changes the words or the behaviour | Unknown text gives no card, and the refusal stays. The sandbox check runs before every message as today, and adds one run with one allowed host that must not reach the test server |
+
+**Other agents:** Gemini reports `denied_actions`, but Samut has not seen whether they hold a full path. Codex does not report every blocked command. Both stay as they are, and the page says that only Claude can ask.
+
+**Issues to open after approval**
+
+1. Save requests: read them from Claude's output, check them, and list them with the chat. Done when each item under "Never offered" has a test that gives no card.
+2. Allow one file. Done when tests swap the file and a symlink between the card and the answer, and both are refused.
+3. Allow one site. Done when the run after it is back to `allowedDomains: []`, and `test:sandbox` passes on a Mac.
+4. The card. Done when Enter allows nothing, a used card cannot be answered, and old answers can be read again.
