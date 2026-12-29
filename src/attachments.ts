@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { createWriteStream, existsSync, mkdirSync, realpathSync, rmSync } from 'node:fs';
+import { constants, copyFileSync, createWriteStream, existsSync, mkdirSync, realpathSync, rmSync } from 'node:fs';
 import type { IncomingMessage } from 'node:http';
 import { join } from 'node:path';
 import { Transform } from 'node:stream';
@@ -73,8 +73,30 @@ export function createAttachments(db: Db, dataDir: string) {
     }
   }
 
+  /** Gives another run its own copies of the files sent with a run. Call inside the transaction that saves that run. */
+  function copy(fromRunId: string, chatId: string, runId: string) {
+    const rows = db.all<{ id: string; chat_id: string; name: string; size: number; created_at: number }>(
+      'SELECT id, chat_id, name, size, created_at FROM attachments WHERE run_id = ? ORDER BY created_at, rowid', fromRunId);
+    const made: string[] = [];
+    try {
+      for (const row of rows) {
+        const id = randomUUID();
+        db.run('INSERT INTO attachments (id, chat_id, run_id, name, size, created_at) VALUES (?, ?, ?, ?, ?, ?)', id, chatId, runId, row.name, row.size, row.created_at);
+        const source = join(folderOf(row.chat_id, row.id), row.name);
+        if (!existsSync(source)) continue; // A restored chat has the names, not the files.
+        const folder = folderOf(chatId, id);
+        made.push(folder);
+        mkdirSync(folder, { recursive: true, mode: 0o700 });
+        copyFileSync(source, join(folder, row.name), constants.COPYFILE_EXCL | constants.COPYFILE_FICLONE);
+      }
+    } catch (error) {
+      for (const folder of made) rmSync(folder, { recursive: true, force: true });
+      throw error;
+    }
+  }
+
   return {
-    add, remove, claim,
+    add, remove, claim, copy,
     list: (chatId: string) => db.all<Attachment>(
       'SELECT id, name, size, run_id AS runId FROM attachments WHERE chat_id = ? ORDER BY created_at, rowid', chatId),
     /** Real paths of the files sent with a message. */

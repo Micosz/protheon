@@ -10,6 +10,7 @@ import { createBackups } from './backup.ts';
 import { openDb } from './db.ts';
 import { AppError } from './errors.ts';
 import { listFiles, readFileInside } from './files.ts';
+import { forkChat } from './fork.ts';
 import { createLease } from './lease.ts';
 import { createRunner, type RunEvent } from './runner.ts';
 import { listSkills } from './skills.ts';
@@ -50,6 +51,7 @@ const files: Record<string, [string, string]> = {
   '/app.js': ['app.js', 'text/javascript; charset=utf-8'],
   '/render.js': ['render.js', 'text/javascript; charset=utf-8'],
   '/find.js': ['find.js', 'text/javascript; charset=utf-8'],
+  '/composer.js': ['composer.js', 'text/javascript; charset=utf-8'],
   '/water.js': ['water.js', 'text/javascript; charset=utf-8'],
   '/figures.js': ['figures.js', 'text/javascript; charset=utf-8'],
   '/fonts/newsreader.woff2': ['fonts/newsreader.woff2', 'font/woff2'],
@@ -338,6 +340,11 @@ export async function startServer(options: ServerOptions) {
         const body = await readJson(req);
         const agent = readAgent(body.agent);
         return reply(202, { runId: await runner.send(findChat(id!).id, agent, readOptions(body), { type: 'review' }) });
+      }
+      case 'POST chats/:id/fork': {
+        const { upToRunId } = await readJson(req);
+        if (upToRunId !== undefined && typeof upToRunId !== 'string') throw bad('That answer is not valid');
+        return reply(201, { chat: findChat(forkChat(db, attachments, findChat(id!).id, upToRunId)) });
       }
       case 'GET chats/:id/files':
         return reply(200, await listFiles(findChat(id!).workspace, url.searchParams.get('path')));
