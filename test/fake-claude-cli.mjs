@@ -41,7 +41,7 @@ async function check() {
 
 if (args[0] === '--version') console.log('9.9.9 (Claude Code)');
 else if (args[0] === 'auth') {
-  print(mode === 'signed-out' ? { loggedIn: false } : { loggedIn: true, authMethod: mode === 'api-account' ? 'console' : 'claude.ai' });
+  print(mode === 'signed-out' ? { loggedIn: false } : { loggedIn: true, authMethod: mode === 'api-account' ? 'console' : 'claude.ai', subscriptionType: mode === 'max' ? 'max' : 'pro' });
 } else if (process.env.ANTHROPIC_BASE_URL) await check();
 else {
   let prompt = '';
@@ -49,7 +49,15 @@ else {
   if (prompt.includes('"initialize"')) {
     const model = (value, resolvedModel, displayName, description) => ({ value, resolvedModel, displayName, description, supportedEffortLevels: ['low', 'max'] });
     print({ type: 'system', subtype: 'ui_invalidate' });
-    print({ type: 'control_response', response: { subtype: 'success', response: { models: [
+    print({ type: 'control_response', response: { subtype: 'success', response: { models: mode === 'new-names' ? [
+      model('default', 'claude-opus-5-6', 'Default (recommended)', 'Opus 5.6 · For complex work'),
+      model('opus', 'claude-opus-5-6', 'Opus 5.6', 'For complex work'),
+      model('haiku', 'claude-haiku-5-5', 'Haiku 5.5', 'Fastest'),
+      model('claude-opus-5-5', 'claude-opus-5-5', 'Opus 5.5', 'For complex work'),
+      model('fable', 'claude-fable-5-2', 'Fable 5.2', 'For your toughest challenges'),
+      model('claude-fable-5-1', 'claude-fable-5-1', 'Fable 5.1', 'For your toughest challenges'),
+      model('claude-opus-4-6', 'claude-opus-4-6', 'Opus 4.6', 'For complex work'),
+    ] : [
       model('default', 'claude-opus-5-5', 'Default (recommended)', 'Use the default model'),
       model('opus', 'claude-opus-5-5', 'Opus', 'Opus 5.5 · For complex work · $4/$20 per Mtok'),
       model('haiku', 'claude-haiku-5-5-20261001', 'Haiku', 'Haiku 5.5 · Fastest'),

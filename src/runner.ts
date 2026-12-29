@@ -275,7 +275,7 @@ export function createRunner(options: {
       'SELECT session_id FROM agent_state WHERE chat_id = ? AND agent = ?', chatId, agentName)?.session_id ?? null;
     const { prompt_seq } = db.get<{ prompt_seq: number | null }>('SELECT prompt_seq FROM runs WHERE id = ?', runId)!;
     const attachments = prompt_seq === null ? [] : options.attachments.paths(chatId, prompt_seq);
-    const { file, args, env, cleanUp } = agent.command({ sessionId: resumed, workspace: job.workspace, runDir, network: Boolean(readChat(chatId)!.network), attachments, model: job.model, effort: job.effort, readOnly: job.kind === 'review' });
+    const { file, args, env, cleanUp, input } = agent.command({ sessionId: resumed, workspace: job.workspace, runDir, network: Boolean(readChat(chatId)!.network), attachments, model: job.model, effort: job.effort, readOnly: job.kind === 'review' });
     const text = db.get<{ text: string }>('SELECT text FROM messages WHERE chat_id = ? AND seq = ?', chatId, prompt_seq)?.text ?? REVIEW;
     const { prompt, omitted } = buildPrompt(db, {
       chatId, agentName, runDir, promptSeq: prompt_seq,
@@ -378,7 +378,8 @@ export function createRunner(options: {
     });
     child.on('close', end);
     // Claude runs text that starts with a slash as one of its own commands.
-    child.stdin.end(prompt.startsWith('/') ? `\n${prompt}` : prompt);
+    const safe = prompt.startsWith('/') ? `\n${prompt}` : prompt;
+    child.stdin.end(input ? input(safe) : safe);
   }
 
   async function recover() {

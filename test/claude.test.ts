@@ -51,7 +51,7 @@ test('Claude runs on the plan, inside the sandbox, and continues its session', a
   await app.send(chat.id, 'again');
   await app.finished(chat.id);
   const [first, second] = app.calls();
-  assert.ok(first.args.includes('--model=haiku') && second.args.includes('--resume=session-1') && !second.args.join(' ').includes('--model'));
+  assert.ok(first.args.includes('--model=haiku') && second.args.includes('--resume=session-1') && second.args.includes('--model=default'));
   assert.ok(first.args.includes('--effort=max') && !second.args.join(' ').includes('--effort'));
   for (const { args, env, tmpExists } of [first, second]) {
     assert.ok(!env.ANTHROPIC_API_KEY && tmpExists && env.TMPDIR === env.CLAUDE_CODE_TMPDIR && env.TMPDIR.length < 30);
@@ -96,13 +96,33 @@ test('the models come from the CLI, with their versions and the older ones', asy
   const app = await startClaude(t);
   const { claude, codex } = (await app.request('GET', 'models')).body;
   assert.deepEqual(claude.slice(0, 2), [
-    { id: 'claude-opus-5-5', family: 'Opus', version: '5.5', about: 'For complex work', efforts: ['low', 'max'], standard: true },
-    { id: 'claude-opus-5', family: 'Opus', version: '5', about: 'For complex work', efforts: ['low', 'max'], standard: false },
+    { id: 'claude-opus-5-5', family: 'Opus', version: '5.5', about: 'For complex work', efforts: ['low', 'max'], standard: true, locked: false },
+    { id: 'claude-opus-5', family: 'Opus', version: '5', about: 'For complex work', efforts: ['low', 'max'], standard: false, locked: false },
   ]);
   assert.deepEqual(claude.slice(2).map((model: any) => `${model.id} ${model.version}`),
-    ['claude-opus-4-8 4.8', 'claude-opus-4-7 4.7', 'claude-haiku-5-5-20261001 5.5', 'claude-haiku-4-5 4.5', 'claude-new-7 7']);
+    ['claude-opus-4-8 4.8', 'claude-opus-4-7 4.7', 'claude-new-7 7']);
   assert.equal(claude.at(-1).about, 'Requires usage credits');
   assert.deepEqual(codex, []);
+  app.mode('new-names'); // Claude Code 2.1.358 puts the version in the name and lists the older ones itself.
+  assert.deepEqual((await createClaude(join(app.root, 'data')).models())?.map(({ family, version, about, standard }) => [family, version, about, standard]),
+    [['Opus', '5.6', 'For complex work', true], ['Opus', '5.5', 'For complex work', false], ['Fable', '5.2', 'Locked. Needs Claude Max or Ultra', false], ['Fable', '5.1', 'Locked. Needs Claude Max or Ultra', false], ['Opus', '4.6', 'For complex work', false]]);
+});
+
+test('Fable needs a Max or Ultra plan', async (t) => {
+  const app = await startClaude(t);
+  const chat = await app.createChat();
+  for (const model of ['fable', 'claude-fable-5-2']) {
+    await app.send(chat.id, 'hello', { model });
+    assert.equal((await app.finished(chat.id)).runs.at(-1).errorCode, 'model_locked');
+  }
+  assert.deepEqual(app.calls(), []);
+  app.mode('max'); // The plan was upgraded while Samut was open.
+  await app.send(chat.id, 'hello', { model: 'fable' });
+  assert.equal((await app.finished(chat.id)).runs.at(-1).status, 'succeeded');
+  app.mode('good');
+  await app.send(chat.id, 'hello');
+  await app.finished(chat.id);
+  assert.ok(app.calls()[1].args.includes('--model=default')); // Or the session would go on with Fable.
 });
 
 test('a lost session is rebuilt, and quota comes from the last answer', async (t) => {

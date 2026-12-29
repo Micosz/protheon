@@ -1,0 +1,27 @@
+import assert from 'node:assert/strict';
+import { DatabaseSync } from 'node:sqlite';
+import { test } from 'node:test';
+import { migrate, migrations } from '../src/db.ts';
+
+test('an older database keeps every row when Gemini is added', () => {
+  const sql = new DatabaseSync(':memory:');
+  for (const step of migrations.slice(0, 2)) sql.exec(step);
+  sql.exec(`PRAGMA user_version = 2;
+    INSERT INTO chats VALUES ('c', 'title', '/w', 0, 1, 2, 1);
+    INSERT INTO runs (id, chat_id, agent, model, kind, status, prompt_seq, created_at, effort) VALUES ('z', 'c', 'codex', 'm', 'chat', 'succeeded', 1, 3, 'high'), ('a', 'c', 'claude', NULL, 'chat', 'failed', 1, 4, NULL);
+    INSERT INTO messages VALUES ('c', 1, 'z', 'user', 'chat', 'hello', 0, 5), ('c', 2, 'z', 'codex', 'chat', 'hi', 1, 6);
+    INSERT INTO agent_state VALUES ('c', 'codex', 's', 2);
+    INSERT INTO run_events (run_id, type, payload, created_at) VALUES ('z', 'text', '{}', 7);
+    INSERT INTO attachments VALUES ('f', 'c', 'z', 'n', 1, 8);`);
+  const read = () => ['chats', 'runs', 'messages', 'agent_state', 'run_events', 'attachments'].map((table) => sql.prepare(`SELECT * FROM ${table} ORDER BY rowid`).all());
+  const before = read();
+  migrate(sql);
+  assert.deepEqual(read(), before);
+  assert.equal(sql.prepare('PRAGMA foreign_key_check').get(), undefined);
+
+  sql.exec("INSERT INTO runs (id, chat_id, agent, kind, status, created_at) VALUES ('g', 'c', 'gemini', 'chat', 'queued', 9)");
+  assert.throws(() => sql.exec("INSERT INTO runs (id, chat_id, agent, kind, status, created_at) VALUES ('h', 'c', 'gemini', 'chat', 'queued', 9)"), /UNIQUE/);
+  assert.throws(() => sql.exec("UPDATE messages SET author = 'other'"), /CHECK/);
+  sql.exec("DELETE FROM chats WHERE id = 'c'"); // Still takes everything with it.
+  assert.deepEqual(read(), [[], [], [], [], [], []]);
+});

@@ -14,6 +14,6 @@ await runCli(() => ({
   dataDir: dataDir ?? join(root, 'data'),
   workspacesDir: workspacesDir ?? join(root, 'workspaces'),
   port: readPort(),
-  agents: { claude: fakeCodex, codex: fakeCodex },
+  agents: { claude: fakeCodex, codex: fakeCodex, gemini: fakeCodex },
   forbidden: defaultForbidden(homedir()).filter((path) => path !== '/private'), // The temporary folder is inside it.
 }));

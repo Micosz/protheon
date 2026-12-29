@@ -11,8 +11,8 @@ import { createClaudeParser } from './claude-output.ts';
 import { AppError } from './errors.ts';
 import { childEnv } from './process-group.ts';
 
-// shortcut: the CLI lists only the newest version of each family. Add a version here when a newer one replaces it.
-const olderVersions: Record<string, string[]> = { Opus: ['5.5', '5', '4.8', '4.7'], Fable: ['5.1', '5'], Sonnet: ['5.5', '5'], Haiku: ['4.5'] };
+// shortcut: CLIs before 2.1.358 may list only the newest version of each family. Remove this when nobody has one.
+const olderVersions: Record<string, string[]> = { Opus: ['5.5', '5', '4.8', '4.7'], Fable: ['5.1', '5'], Sonnet: ['5.5', '5'] };
 
 const kept = ['.git', '.codex', '.claude'];
 
@@ -66,6 +66,7 @@ const quote = (text: string) => `'${text.replaceAll("'", `'\\''`)}'`;
 
 export function createClaude(dataDir: string): Agent {
   const { parse, quota } = createClaudeParser(join(dataDir, 'claude-quota.json'));
+  let hasFable = false; // On other plans the CLI bills Fable to usage credits without asking. Set by every check.
 
   const claude = (args: string[], env: Record<string, string>, cwd: string, input = 'check') => new Promise<{ missing: boolean; output: string }>((resolve) => {
     execFile('claude', args, { cwd, env: { ...childEnv(cwd), ...env }, timeout: 20_000, killSignal: 'SIGKILL', maxBuffer: 10_000_000 },
@@ -138,6 +139,7 @@ for d in ${kept.join(' ')}; do mkdir $d; echo x > $d/planted; done
       if (!account?.loggedIn || account.authMethod !== 'claude.ai') {
         return problem('agent_signed_out', 'Claude Code is not signed in to an account with a plan. Run this in Terminal', 'claude auth login');
       }
+      hasFable = /max|ultra/i.test(account.subscriptionType);
       return { version: version.output };
     } finally {
       rmSync(root, { recursive: true, force: true });
@@ -151,17 +153,18 @@ for d in ${kept.join(' ')}; do mkdir $d; echo x > $d/planted; done
     try {
       const answer = output.split('\n').map((line) => JSON.parse(line)).find((line) => line.type === 'control_response').response.response;
       const standard = answer.models.find((model: any) => model.value === 'default')?.resolvedModel;
-      return answer.models.filter((model: any) => model.value !== 'default').flatMap((model: any) => {
+      const listed: AgentModel[] = answer.models.filter((model: any) => model.value !== 'default').map((model: any) => {
         const id = String(model.resolvedModel ?? model.value);
-        const family = String(model.displayName);
         const version = /-(\d+(?:-\d{1,2})?)(?!\d)/.exec(id)?.[1]?.replace('-', '.') ?? '';
+        const family = String(model.displayName).replace(` ${version}`, ''); // Newer CLIs say "Opus 5.6", older ones "Opus".
         // "Fable 5.2 · For your toughest challenges · $8/$40 per Mtok": the version and the price are shown elsewhere or not charged.
-        const about = String(model.description ?? '').split(' · ').slice(1).filter((part) => !part.includes('$')).join(' · ');
-        const newest = { id, family, version, about, efforts: model.supportedEffortLevels ?? [], standard: id === standard };
-        return [newest, ...(olderVersions[family] ?? []).filter((older) => Number(older) < Number(version)).map((older) => ({
-          ...newest, id: `claude-${family.toLowerCase()}-${older.replace('.', '-')}`, version: older, standard: false, efforts: family === 'Haiku' ? [] : newest.efforts,
-        }))];
-      });
+        const about = String(model.description ?? '').split(' · ').filter((part) => part !== `${family} ${version}` && !part.includes('$')).join(' · ');
+        const locked = family === 'Fable' && !hasFable;
+        return { id, family, version, about: locked ? 'Locked. Needs Claude Max or Ultra' : about, locked, efforts: model.supportedEffortLevels ?? [], standard: id === standard };
+      }).filter((model: AgentModel) => model.family !== 'Haiku'); // Left out on purpose. Its full name still works.
+      return listed.flatMap((model) => (listed.filter(({ family }) => family === model.family).length > 1 ? [model]
+        : [model, ...(olderVersions[model.family] ?? []).filter((older) => Number(older) < Number(model.version)).map((older) => (
+          { ...model, id: `claude-${model.family.toLowerCase()}-${older.replace('.', '-')}`, version: older, standard: false }))]));
     } catch {
       return null;
     }
@@ -175,7 +178,9 @@ for d in ${kept.join(' ')}; do mkdir $d; echo x > $d/planted; done
     command: ({ sessionId, model, effort, ...access }) => {
       // Claude stops protecting files outside a folder with one of these in its path, so it refuses every command there.
       if (/[*?[\]]/.test(access.workspace)) throw new AppError(400, 'invalid_workspace', "Claude can't use a folder with * ? [ or ] anywhere in its path. Rename it, or use Codex");
-      return build(access, ['--include-partial-messages', ...(effort ? [`--effort=${effort}`] : []), ...(model ? [`--model=${model}`] : []), ...(sessionId ? [`--resume=${sessionId}`] : [])]);
+      if (model && /fable/i.test(model) && !hasFable) throw new AppError(403, 'model_locked', 'Fable costs extra on this Claude plan, so Samut locks it. Choose another model, or use Claude Max or Ultra');
+      // Without a name, a continued session would keep the model it used last.
+      return build(access, ['--include-partial-messages', ...(effort ? [`--effort=${effort}`] : []), `--model=${model ?? 'default'}`, ...(sessionId ? [`--resume=${sessionId}`] : [])]);
     },
   };
 }

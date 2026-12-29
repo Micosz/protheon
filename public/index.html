@@ -28,6 +28,7 @@
         <input id="search" type="search" aria-label="Search every chat" placeholder="Search every chat" autocomplete="off" spellcheck="false" hidden>
       </div>
       <div id="chats"></div>
+      <template id="bin"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 6h12M8 6V4h4v2M5.500 6l.7 10h7.600l.7-10M8.500 9v4.500M11.500 9v4.500"/></svg></template>
       <section id="setup" aria-label="Agents that are not ready" hidden>
         <div id="agent-problems"></div>
         <button id="check-again" type="button">Check again</button>
@@ -77,7 +78,7 @@
       <form id="composer">
         <ul id="attached" aria-label="Attached files"></ul>
         <label class="unseen" for="text">Message</label>
-        <textarea id="text" rows="1" maxlength="200000" placeholder="Ask Claude or Codex" aria-describedby="hint"></textarea>
+        <textarea id="text" rows="1" maxlength="200000" placeholder="Ask Claude, Codex or Gemini" aria-describedby="hint"></textarea>
         <p id="pdf-hint" class="notice" hidden>The agent may not be able to read a PDF without poppler. Install it with <code>brew install poppler</code>, or attach a DOCX or a picture.</p>
         <div class="tools">
           <button id="attach" class="icon" type="button" aria-label="Attach files" title="Attach files"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 4v12M4 10h12"/></svg></button>
@@ -85,8 +86,8 @@
           <button id="folder" class="chip" type="button"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M2.500 5h5l1.500 2h8.500v8.500h-15z"/></svg><span id="folder-name"></span></button>
           <label class="chip" title="Let commands that the agent runs use the internet"><input id="network" class="unseen" type="checkbox"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 17a7 7 0 1 0 0-14 7 7 0 0 0 0 14zM3 10h14M10 3c4.500 4.500 4.500 9.500 0 14M10 3c-4.500 4.500-4.500 9.500 0 14"/></svg>Internet</label>
           <span class="space"></span>
-          <fieldset id="agents"><legend class="unseen">Send to</legend></fieldset>
           <button id="tune" class="chip" type="button" popovertarget="tuner" title="Model and effort"><span id="tuned"></span><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M6 11.500l4-4 4 4"/></svg></button>
+          <fieldset id="agents"><legend class="unseen">Send to</legend></fieldset>
           <button id="stop" class="round" type="button" aria-label="Stop" title="Stop" hidden><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M6 6h8v8H6z" fill="currentColor"/></svg></button>
           <button id="send" class="round" type="submit" aria-label="Send" title="Send"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 16V4.500M5 9.500l5-5 5 5"/></svg></button>
         </div>

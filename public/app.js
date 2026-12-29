@@ -2,9 +2,9 @@ import { renderText } from './render.js';
 import { createWater } from './water.js';
 
 const $ = (id) => document.getElementById(id);
-const names = { user: 'You', claude: 'Claude', codex: 'Codex' };
+const names = { user: 'You', claude: 'Claude', codex: 'Codex', gemini: 'Gemini' };
 let models = {}; // What each agent offers. Empty until its CLI has answered.
-const chosen = { claude: { model: '', effort: '' }, codex: { model: '', effort: '' } };
+const chosen = { claude: { model: '', effort: '' }, codex: { model: '', effort: '' }, gemini: { model: '', effort: '' } };
 const efforts = { low: 'Low', medium: 'Medium', high: 'High', xhigh: 'Extra', max: 'Max' };
 const tools = {
   Read: ['Reading', 'Read'], Glob: ['Finding files', 'Found files'], Grep: ['Searching in files', 'Searched files for'], WebSearch: ['Searching the web', 'Searched the web for'],
@@ -111,9 +111,15 @@ async function loadChats() {
     const button = element('button', { type: 'button' }, element('span', { textContent: chat.title }));
     if (chat.id === current?.chat.id) button.setAttribute('aria-current', 'true');
     if (chat.active) button.append(element('i', { className: 'zero', title: 'Working', role: 'img', ariaLabel: 'Working' }));
-    button.addEventListener('click', guard(() => openChat(chat.id)));
+    button.addEventListener('click', guard(async () => {
+      await openChat(chat.id);
+      if (document.body.classList.contains('nav-peek') && !$('search').hidden) await closeSearch();
+    }));
+    const remove = element('button', { type: 'button', className: 'icon', title: 'Delete chat', ariaLabel: `Delete “${chat.title}”`, disabled: readOnly || Boolean(chat.active) });
+    remove.append($('bin').content.cloneNode(true));
+    remove.addEventListener('click', guard(() => deleteChat(chat)));
     const name = groupOf(chat);
-    groups.set(name, [...groups.get(name) ?? [], element('li', {}, button)]);
+    groups.set(name, [...groups.get(name) ?? [], element('li', {}, button, remove)]);
   }
   $('chats').replaceChildren(...[...groups].map(([name, items]) => element('section', {}, element('h2', { textContent: name }), element('ul', {}, ...items))));
   if (!found.length) $('chats').append(element('p', { className: 'notice', textContent: query ? 'No chat has these words' : 'No chats yet' }));
@@ -276,7 +282,8 @@ function answerNodes(run, events, messages) {
 }
 
 function reviewButton(run) {
-  const reviewer = agents.find(({ name }) => name !== run.agent);
+  const others = agents.filter(({ name }) => name !== run.agent);
+  const reviewer = others.find(({ available }) => available) ?? others[0];
   const button = element('button', { type: 'button', className: 'quiet', textContent: `Ask ${names[reviewer.name]} to review`, disabled: readOnly || !reviewer.available });
   if (!reviewer.available) button.title = `${names[reviewer.name]} can't review: ${reviewer.problem.message}`;
   button.addEventListener('click', guard(async () => {
@@ -416,6 +423,7 @@ const modelName = (id) => {
 function drawTuner() {
   const mine = chosen[agent];
   const offered = models[agent] ?? [];
+  if (offered.some((model) => model.locked && model.id === mine.model)) mine.model = '';
   const standard = offered.find((model) => model.standard);
   const other = mine.model && !offered.some((model) => model.id === mine.model);
   const using = offered.find((model) => model.id === mine.model) ?? (mine.model ? null : standard);
@@ -423,8 +431,8 @@ function drawTuner() {
   if (!levels.includes(mine.effort)) mine.effort = '';
 
   const focused = $('tuner').contains(document.activeElement) && document.activeElement.id;
-  const option = (kind, value, label) => {
-    const input = element('input', { type: 'radio', name: `next-${kind}`, id: `${kind}-${value || 'standard'}`, value, className: 'unseen', checked: value === mine[kind] });
+  const option = (kind, value, label, disabled = false) => {
+    const input = element('input', { type: 'radio', name: `next-${kind}`, id: `${kind}-${value || 'standard'}`, value, className: 'unseen', checked: value === mine[kind], disabled });
     input.addEventListener('change', () => { mine[kind] = value; drawTuner(); });
     return element('label', {}, input, label);
   };
@@ -435,7 +443,7 @@ function drawTuner() {
     row('Default', standard ? `Now ${nameOf(standard)}` : `Chosen by ${names[agent]}`, option('model', '', 'Auto')),
     ...[...new Set(offered.map((model) => model.family))].map((family) => {
       const versions = offered.filter((model) => model.family === family);
-      return row(family, versions[0].about, ...versions.map(({ id, version }) => option('model', id, version || 'Latest')));
+      return row(family, versions[0].about, ...versions.map(({ id, version, locked }) => option('model', id, version || 'Latest', locked)));
     }), custom);
   $('efforts').hidden = !levels.length;
   $('efforts').replaceChildren($('efforts').querySelector('legend'), ...['', ...levels].map((level) => option('effort', level, efforts[level] ?? 'Auto')));
@@ -480,7 +488,7 @@ function openWater() {
   $('sheets').setAttribute('aria-label', chats.length ? 'Latest chats' : 'Ideas to start with');
   for (const { id, title, updatedAt } of chats.slice(0, 6)) sheet(new Date(updatedAt).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' }), title, () => openChat(id));
   if (!chats.length) for (const idea of ideas) sheet('Try this', idea.trim(), () => { $('text').value = idea; $('text').focus(); fit(); drawComposer(); });
-  $('count').textContent = chats.length ? `${chats.length} ${chats.length === 1 ? 'chat' : 'chats'}, kept on this computer` : 'Claude and Codex in one notebook';
+  $('count').textContent = chats.length ? `${chats.length} ${chats.length === 1 ? 'chat' : 'chats'}, kept on this computer` : 'Claude, Codex and Gemini in one notebook';
   water ??= createWater($('water'));
   if (!water) return;
   $('home').classList.add('drawn');
@@ -790,11 +798,13 @@ $('network').addEventListener('change', guard(async () => {
     await openChat(id); // Always show what is really saved.
   }
 }));
-$('delete').addEventListener('click', guard(async () => {
-  if (!confirm(`Delete “${current.chat.title}” and its whole history? The files in its folder stay.`)) return;
-  await api('DELETE', `chats/${current.chat.id}`);
-  await goHome();
-}));
+async function deleteChat({ id, title }) {
+  if (!confirm(`Delete “${title}” and its whole history? The files in its folder stay.`)) return;
+  await api('DELETE', `chats/${id}`);
+  if (current?.chat.id === id) await goHome();
+  else await loadChats();
+}
+$('delete').addEventListener('click', guard(() => deleteChat(current.chat)));
 $('menu').addEventListener('click', (event) => { if (event.target.closest('button')) $('menu').open = false; });
 document.addEventListener('pointerdown', (event) => { if (!$('menu').contains(event.target)) $('menu').open = false; });
 
@@ -923,18 +933,21 @@ document.addEventListener('visibilitychange', guard(async () => {
 
 /* Search and the side bar */
 
+const narrow = matchMedia('(max-width: 860px)');
 $('open-search').addEventListener('click', () => {
-  document.body.classList.remove('nav-closed');
-  if (innerWidth <= 860) document.body.classList.add('nav-open');
+  if (narrow.matches) document.body.classList.add('nav-open');
+  else if (document.body.classList.contains('nav-closed')) document.body.classList.add('nav-peek'); // Over the page, which stays still.
   $('search').hidden = false;
   $('open-search').hidden = true;
   $('search').focus();
 });
 const closeSearch = guard(async () => {
+  const searched = $('search').value;
   $('search').value = '';
   $('search').hidden = true;
   $('open-search').hidden = false;
-  await loadChats();
+  if (searched) await loadChats(); // Not otherwise: a new list would swallow the click that closed the search.
+  setTimeout(() => { if (!$('nav').matches(':hover, :focus-within')) document.body.classList.remove('nav-peek'); });
 });
 let typing;
 $('search').addEventListener('input', () => {
@@ -943,7 +956,6 @@ $('search').addEventListener('input', () => {
 });
 $('search').addEventListener('keydown', (event) => { if (event.key === 'Escape') closeSearch(); });
 $('search').addEventListener('blur', () => { if (!$('search').value) closeSearch(); });
-const narrow = matchMedia('(max-width: 860px)');
 function toggleNav() {
   document.body.classList.remove('nav-peek');
   document.body.classList.toggle(narrow.matches ? 'nav-open' : 'nav-closed');
@@ -956,9 +968,12 @@ for (const id of ['edge', 'nav']) {
     clearTimeout(hiding);
     if (id === 'edge' && event.pointerType === 'mouse' && !event.buttons) document.body.classList.add('nav-peek');
   });
-  $(id).addEventListener('pointerleave', () => { hiding = setTimeout(() => document.body.classList.remove('nav-peek'), 220); }); // A hand can slip.
+  $(id).addEventListener('pointerleave', () => { hiding = setTimeout(() => { if ($('search').hidden) document.body.classList.remove('nav-peek'); }, 220); }); // A hand can slip.
 }
-$('desk').addEventListener('pointerdown', () => document.body.classList.remove('nav-open'));
+$('desk').addEventListener('pointerdown', () => {
+  document.body.classList.remove('nav-open');
+  if (document.body.classList.contains('nav-peek') && !$('search').hidden) closeSearch();
+});
 $('toggle-nav').addEventListener('click', toggleNav);
 $('show-nav').addEventListener('click', toggleNav);
 /** Samut.app has these in its menu. */
@@ -1114,6 +1129,7 @@ $('check-again').addEventListener('click', guard(async () => {
   try {
     showAgents(await api('POST', 'status'));
     guard(showQuota)();
+    guardQuietly(loadModels)();
     $('live').textContent = 'Checked';
     draw();
   } finally {
@@ -1134,7 +1150,7 @@ await guard(async () => {
   }
   let available;
   try {
-    opening?.step(0.1, 'Checking Claude and Codex');
+    opening?.step(0.1, 'Checking Claude, Codex and Gemini');
     const status = await whenReady();
     setTheme(status.theme);
     document.body.classList.toggle('nav-closed', status.sidebar === 'closed');

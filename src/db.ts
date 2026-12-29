@@ -2,7 +2,8 @@ import { chmodSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 
-const migrations = [`
+/** Exported for the test of the upgrade. */
+export const migrations = [`
 CREATE TABLE chats (
   id TEXT PRIMARY KEY,
   title TEXT NOT NULL,
@@ -70,6 +71,56 @@ CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL) STRICT;
 `, `
 ALTER TABLE runs ADD COLUMN effort TEXT;
 ALTER TABLE chats ADD COLUMN starred INTEGER NOT NULL DEFAULT 0 CHECK (starred IN (0, 1));
+`, `
+CREATE TABLE new_runs (
+  id TEXT PRIMARY KEY,
+  chat_id TEXT NOT NULL REFERENCES chats(id) ON DELETE CASCADE,
+  agent TEXT NOT NULL CHECK (agent IN ('claude', 'codex', 'gemini')),
+  model TEXT,
+  kind TEXT NOT NULL CHECK (kind IN ('chat', 'review')),
+  status TEXT NOT NULL CHECK (status IN
+    ('queued', 'running', 'succeeded', 'failed', 'stopped', 'quota_exhausted')),
+  error_code TEXT,
+  error_message TEXT,
+  prompt_seq INTEGER,
+  before_snapshot TEXT,
+  after_snapshot TEXT,
+  pid INTEGER,
+  pid_started TEXT,
+  created_at INTEGER NOT NULL,
+  started_at INTEGER,
+  ended_at INTEGER,
+  effort TEXT
+) STRICT;
+INSERT INTO new_runs SELECT * FROM runs ORDER BY rowid;
+DROP TABLE runs;
+ALTER TABLE new_runs RENAME TO runs;
+CREATE UNIQUE INDEX one_active_run_per_chat
+  ON runs(chat_id) WHERE status IN ('queued', 'running');
+CREATE TABLE new_messages (
+  chat_id TEXT NOT NULL REFERENCES chats(id) ON DELETE CASCADE,
+  seq INTEGER NOT NULL,
+  run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+  author TEXT NOT NULL CHECK (author IN ('user', 'claude', 'codex', 'gemini')),
+  kind TEXT NOT NULL CHECK (kind IN ('chat', 'review')),
+  text TEXT NOT NULL,
+  partial INTEGER NOT NULL DEFAULT 0 CHECK (partial IN (0, 1)),
+  created_at INTEGER NOT NULL,
+  PRIMARY KEY (chat_id, seq)
+) STRICT;
+INSERT INTO new_messages SELECT * FROM messages ORDER BY rowid;
+DROP TABLE messages;
+ALTER TABLE new_messages RENAME TO messages;
+CREATE TABLE new_agent_state (
+  chat_id TEXT NOT NULL REFERENCES chats(id) ON DELETE CASCADE,
+  agent TEXT NOT NULL CHECK (agent IN ('claude', 'codex', 'gemini')),
+  session_id TEXT,
+  seen_seq INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (chat_id, agent)
+) STRICT;
+INSERT INTO new_agent_state SELECT * FROM agent_state;
+DROP TABLE agent_state;
+ALTER TABLE new_agent_state RENAME TO agent_state;
 `];
 
 function inTransaction<T>(sql: DatabaseSync, work: () => T): T {
@@ -87,11 +138,17 @@ function inTransaction<T>(sql: DatabaseSync, work: () => T): T {
 export function migrate(sql: DatabaseSync) {
   const { user_version: version } = sql.prepare('PRAGMA user_version').get() as { user_version: number };
   if (version > migrations.length) throw new Error('This data is from a newer version of Samut. Update Samut');
-  for (let i = version; i < migrations.length; i++) {
-    inTransaction(sql, () => {
-      sql.exec(migrations[i]!);
-      sql.exec(`PRAGMA user_version = ${i + 1}`);
-    });
+  // Dropping a table that is being rebuilt would otherwise delete every row that points to it. SQLite ignores this inside a transaction.
+  sql.exec('PRAGMA foreign_keys = OFF');
+  try {
+    for (let i = version; i < migrations.length; i++) {
+      inTransaction(sql, () => {
+        sql.exec(migrations[i]!);
+        sql.exec(`PRAGMA user_version = ${i + 1}`);
+      });
+    }
+  } finally {
+    sql.exec('PRAGMA foreign_keys = ON');
   }
 }
 
