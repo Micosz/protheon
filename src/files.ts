@@ -23,7 +23,7 @@ function inside(path: string | null): string {
 export async function listFiles(workspace: string, path: string | null) {
   const folder = join(workspace, inside(path));
   try {
-    // An agent can plant a symlink, and Samut has no sandbox of its own.
+    // An agent can plant a symlink, and Protheon has no sandbox of its own.
     if (realpathSync.native(folder) !== folder) throw missing();
     const entries = (await readdir(folder, { withFileTypes: true }))
       .filter((entry) => (entry.isDirectory() || entry.isFile()) && !SKIP.has(entry.name.toLowerCase()) && entry.name !== '.DS_Store')

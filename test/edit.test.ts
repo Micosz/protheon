@@ -122,8 +122,8 @@ test('a skill of a replaced message is no longer used', async (t) => {
   writeFileSync(join(skill, 'SKILL.md'), '---\nname: old\ndescription: x\n---\n');
   const chat = await app.createChat();
   const { runs } = await ask(app, chat.id, '/old do it');
-  assert.match(seen(await ask(app, chat.id, '[inspect]')).prompt, /Added by Samut/);
-  assert.doesNotMatch(seen(await ask(app, chat.id, '[inspect]', { replaces: runs[0].id })).prompt, /Added by Samut/);
+  assert.match(seen(await ask(app, chat.id, '[inspect]')).prompt, /Added by Protheon/);
+  assert.doesNotMatch(seen(await ask(app, chat.id, '[inspect]', { replaces: runs[0].id })).prompt, /Added by Protheon/);
 });
 
 test('replaced messages come back from a backup, still replaced', async (t) => {

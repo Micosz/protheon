@@ -1,6 +1,6 @@
 /**
  * The first page's scene, in plain WebGL 2: a bright lagoon with the name on its floor.
- * Samut sounds like both notebook and ocean in Thai. Everything to read or press is on the page, over the water.
+ * The name comes from Proteus, the sea god who changes shape. Everything to read or press is on the page, over the water.
  */
 const RIPPLES = 10;
 const LEAVES = 7;
@@ -154,7 +154,7 @@ void main() {
   vec2 fromMiddle = p - vec2(wide * .5 - origin, .45);
   float reach = length(fromMiddle / vec2(wide, 1.));
   float melt = 0.;
-  if (ring >= 0.) { // While Samut opens, a brush draws a zero and the ice melts under it.
+  if (ring >= 0.) { // While Protheon opens, a brush draws a zero and the ice melts under it.
     vec2 z = fromMiddle / min(1., wide * 1.3) * vec2(1.32, 1.) + (cloud(p * 7.) - .5) * .02;
     float off = abs(length(z) - .25);
     float along = fract(atan(-z.x, z.y) / 6.2832 + .5);
@@ -231,9 +231,9 @@ export function createWater(canvas, greeting) {
     pen.fillStyle = '#fff';
     pen.textAlign = 'center';
     pen.font = 'italic 500 560px Newsreader, serif';
-    const size = Math.min(1, 1380 / pen.measureText('Samut').width) * 560;
+    const size = Math.min(1, 1380 / pen.measureText('Protheon').width) * 560;
     pen.font = `italic 500 ${size}px Newsreader, serif`;
-    pen.fillText('Samut', 768, 320 + size * 0.31);
+    pen.fillText('Protheon', 768, 320 + size * 0.31);
     gl.bindTexture(gl.TEXTURE_2D, gl.createTexture());
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, page);
     gl.generateMipmap(gl.TEXTURE_2D);
@@ -355,7 +355,7 @@ export function createWater(canvas, greeting) {
   async function begin() {
     if (!ready) {
       ready = true;
-      await document.fonts.load('italic 500 560px Newsreader', 'Samut').catch(() => {});
+      await document.fonts.load('italic 500 560px Newsreader', 'Protheon').catch(() => {});
       writeWord();
     }
     measure();
