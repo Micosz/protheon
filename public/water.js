@@ -61,7 +61,7 @@ vec2 slope(vec2 p) {
     vec4 r = ripples[i];
     vec2 d = p - r.xy;
     float l = length(d) + 1e-4, x = l - r.z * .34;
-    s += d / l * cos(x * 62.) * exp(-x * x * 160. - r.z * 1.3) * r.w * .16 * smoothstep(0., .03, l);
+    s += d / l * cos(x * 62.) * exp(-x * x * 160. - r.z * 1.3) * r.w * .16 * smoothstep(0., .03, l) * smoothstep(0., .09, r.z);
   }
   return s;
 }
@@ -202,17 +202,32 @@ void main() {
     melt = (1. - smoothstep(brush * .55, brush * 1.5 + .001, off)) * step(0., ends);
     reach = off * 1.1;
   }
-  float frost = .62 * cloud(p * 3.4 + 9.) + .2 * noise(p * 17.) + .3 * reach - open * 1.12 + .06 - melt * 1.1;
+  float openEase = open * open * (3. - 2. * open);
+  float frost = .62 * cloud(p * 3.4 + 9.) + .2 * noise(p * 17.) + .3 * reach - openEase * 1.12 + .06 - melt * 1.1;
   if (frost > -.16) {
     vec3 paper = mix(vec3(1), vec3(.047, .082, .071), night);
     float crack = 1. - smoothstep(.0, .09, border(p * 9. + cloud(p * 5.) * 1.6, 1.));
-    if (ring >= 0.) paper = mix(paper, mix(vec3(.70, .90, .82), vec3(.10, .24, .20), night), (.62 * cloud(p * 2.2 + 4.) + .3 * noise(p * 31.) * cloud(p * 5.)) * (1. - .75 * crack) * (1. - open));
+    if (ring >= 0.) paper = mix(paper, mix(vec3(.70, .90, .82), vec3(.10, .24, .20), night), (.62 * cloud(p * 2.2 + 4.) + .3 * noise(p * 31.) * cloud(p * 5.)) * (1. - .75 * crack) * (1. - openEase));
     float rim = smoothstep(-.16, .02, frost);
     c = mix(c, mix(paper, sun, .5 * night), rim * (.3 + .6 * crack));
     c = mix(c, paper, smoothstep(-.01, .1, frost));
   }
   color = vec4(c + (hash(gl_FragCoord.xy) - .5) / 160., 1);
 }`;
+
+/** Critically-damped spring: smooth acceleration and deceleration with zero overshoot. */
+function damp(current, target, velocity, smoothTime, dt) {
+  const omega = 2 / Math.max(0.001, smoothTime);
+  const x = omega * dt;
+  const exp = 1 / (1 + x + 0.48 * x * x + 0.235 * x * x * x);
+  const change = current - target;
+  const temp = (velocity + omega * change) * dt;
+  return [target + (change + temp) * exp, (velocity - omega * temp) * exp];
+}
+
+const HOME_LEAVES = [[0.03, 0.05], [0.3, 0.03], [0.72, 0.06], [0.97, 0.4], [0.27, 0.56], [0.76, 0.55], [0.04, 0.6]];
+const CHAT_LEAVES = [[0.03, 0.14], [0.96, 0.20], [0.05, 0.48], [0.95, 0.56], [0.04, 0.80], [0.96, 0.84], [0.07, 0.32]];
+const WORK_LEAVES = [[0.04, 0.06], [0.24, 0.04], [0.52, 0.05], [0.78, 0.06], [0.95, 0.12], [0.14, 0.18], [0.88, 0.18]];
 
 /** Returns null when WebGL 2 is missing. The page then keeps its still picture. */
 export function createWater(canvas, greeting) {
@@ -241,7 +256,8 @@ export function createWater(canvas, greeting) {
   const still = matchMedia('(prefers-reduced-motion: reduce)');
   const ripples = new Float32Array(RIPPLES * 4);
   const leaves = new Float32Array(LEAVES * 4);
-  const fish = Array.from({ length: FISH }, (_, i) => ({ x: i ? 0.8 : 0.2, y: 0.4, heading: i ? 3 : 0.3, stroke: i, speed: 0.05, toX: 0.5, toY: 0.5, until: 0 }));
+  const leafState = Array.from({ length: LEAVES }, (_, i) => ({ x: 0, y: 0, vx: 0, vy: 0, angle: i * 2.3, va: 0, ready: false }));
+  const fish = Array.from({ length: FISH }, (_, i) => ({ x: i ? 0.8 : 0.2, y: 0.4, heading: i ? 3 : 0.3, turn: 0, stroke: i, speed: 0.05, cadence: 4.2, toX: 0.5, toY: 0.5, until: 0 }));
   let [wide, high] = [1, 1];
   let shore = 0.6; // Where the greeting starts. The name, the fish and the leaves stay above it.
   let left = 0; // How far the canvas reaches under the side bar.
@@ -255,18 +271,19 @@ export function createWater(canvas, greeting) {
   let target = 1;
   let ring = -1; // How much of the zero is drawn, or -1 once the water is open.
   let clock = 4;
-  let night = 0;
-  let toNight = 0;
+  let [night, nightVel, toNight] = [0, 0, 0];
   let mode = 'home';
-  let [chatMix, workMix, toChat, toWork] = [0, 0, 0, 0];
-  let [scrollVal, toScroll] = [0, 0];
+  let [chatMix, chatVel, toChat] = [0, 0, 0];
+  let [workMix, workVel, toWork] = [0, 0, 0];
+  let [scrollVal, scrollVel, toScroll] = [0, 0, 0];
   const aura = [0.14, 0.54, 0.45, 0];
+  const auraVel = [0, 0, 0, 0];
   const toAura = [0.14, 0.54, 0.45, 0];
   let calm = 0; // Seconds since the reader did anything.
   let next = 0;
   let dropped = [0, 0];
   let settled = () => {};
-  const pointer = { x: 0, y: 0, toX: 0, toY: 0 };
+  const pointer = { x: 0, y: 0, vx: 0, vy: 0, toX: 0, toY: 0 };
 
   function writeWord() {
     const page = Object.assign(document.createElement('canvas'), { width: 1536, height: 640 });
@@ -296,10 +313,36 @@ export function createWater(canvas, greeting) {
     next = (next + 1) % RIPPLES;
   }
 
-  function move(dt) {
+  function updateLeaves(dt, snap = false) {
+    const span = wide / high;
+    const homeWeight = Math.max(0, 1 - chatMix - workMix);
+    for (let i = 0; i < LEAVES; i++) {
+      const side = HOME_LEAVES[i][0] * homeWeight + CHAT_LEAVES[i][0] * chatMix + WORK_LEAVES[i][0] * workMix;
+      const lineBase = Math.min(HOME_LEAVES[i][1], shore - 0.07) * homeWeight + CHAT_LEAVES[i][1] * chatMix + WORK_LEAVES[i][1] * workMix;
+      // Continuous scroll drift weighted by chatMix prevents leaves from jumping mid-transition.
+      const drifted = lineBase - scrollVal * 0.22 * chatMix;
+      const wrapped = (((drifted + 0.08) % 1.16) + 1.16) % 1.16 - 0.08;
+      const tx = side * span + Math.sin(clock * 0.09 + i * 1.9) * 0.025;
+      const ty = wrapped + Math.cos(clock * 0.11 + i * 2.7) * 0.018;
+      const ta = i * 2.3 + Math.sin(clock * 0.13 + i) * 0.4;
+      const leaf = leafState[i];
+      if (snap || !leaf.ready || Math.abs(ty - leaf.y) > 0.65) {
+        Object.assign(leaf, { x: tx, y: ty, vx: 0, vy: 0, angle: ta, va: 0, ready: true });
+      } else {
+        [leaf.x, leaf.vx] = damp(leaf.x, tx, leaf.vx, 0.26, dt);
+        [leaf.y, leaf.vy] = damp(leaf.y, ty, leaf.vy, 0.26, dt);
+        [leaf.angle, leaf.va] = damp(leaf.angle, ta, leaf.va, 0.3, dt);
+      }
+      leaves.set([leaf.x, leaf.y, leaf.angle, 0.024 + (i % 3) * 0.008], i * 4);
+    }
+  }
+
+  function move(dt, rawDt) {
     const span = wide / high;
     clock += dt;
     for (let i = 2; i < RIPPLES * 4; i += 4) ripples[i] += dt;
+    const turnEase = 1 - Math.exp(-dt * 3.4);
+    const speedEase = 1 - Math.exp(-dt * 2.4);
     for (const [i, one] of fish.entries()) {
       if (clock > one.until || Math.hypot(one.toX - one.x, one.toY - one.y) < 0.08) {
         if (mode === 'chat') {
@@ -317,14 +360,18 @@ export function createWater(canvas, greeting) {
       }
       const wanted = Math.atan2(one.toY - one.y, one.toX - one.x);
       const off = Math.atan2(Math.sin(wanted - one.heading), Math.cos(wanted - one.heading));
-      one.heading += Math.max(-1.1, Math.min(1.1, off)) * dt * 0.9;
-      one.speed += (0.05 + Math.min(0.06, Math.abs(off) * 0.03) - one.speed) * dt;
+      const wantedTurn = Math.max(-1.15, Math.min(1.15, off)) * 0.95;
+      one.turn += (wantedTurn - one.turn) * turnEase;
+      one.heading += one.turn * dt;
+      one.speed += (0.05 + Math.min(0.06, Math.abs(off) * 0.03) - one.speed) * speedEase;
       one.x += Math.cos(one.heading) * one.speed * dt;
       one.y += Math.sin(one.heading) * one.speed * dt;
-      one.stroke += dt * (2 + one.speed * 45);
+      one.cadence += (2 + one.speed * 45 + Math.abs(one.turn) * 2.6 - one.cadence) * speedEase;
+      one.stroke += dt * one.cadence;
     }
-    pointer.x += (pointer.toX - pointer.x) * (1 - Math.exp(-dt * 4));
-    pointer.y += (pointer.toY - pointer.y) * (1 - Math.exp(-dt * 4));
+    [pointer.x, pointer.vx] = damp(pointer.x, pointer.toX, pointer.vx, 0.22, rawDt);
+    [pointer.y, pointer.vy] = damp(pointer.y, pointer.toY, pointer.vy, 0.22, rawDt);
+    updateLeaves(rawDt);
   }
 
   function draw(most) {
@@ -333,16 +380,7 @@ export function createWater(canvas, greeting) {
     if (!w || !h) return;
     if (canvas.width !== w || canvas.height !== h) for (const each of [canvas, scene]) Object.assign(each, { width: w, height: h });
     const span = wide / high;
-    const homePos = [[0.03, 0.05], [0.3, 0.03], [0.72, 0.06], [0.97, 0.4], [0.27, 0.56], [0.76, 0.55], [0.04, 0.6]];
-    const chatPos = [[0.03, 0.14], [0.96, 0.20], [0.05, 0.48], [0.95, 0.56], [0.04, 0.80], [0.96, 0.84], [0.07, 0.32]];
-    const workPos = [[0.04, 0.06], [0.24, 0.04], [0.52, 0.05], [0.78, 0.06], [0.95, 0.12], [0.14, 0.18], [0.88, 0.18]];
-    const homeWeight = Math.max(0, 1 - chatMix - workMix);
-    for (let i = 0; i < LEAVES; i++) {
-      const side = homePos[i][0] * homeWeight + chatPos[i][0] * chatMix + workPos[i][0] * workMix;
-      const lineBase = Math.min(homePos[i][1], shore - 0.07) * homeWeight + chatPos[i][1] * chatMix + workPos[i][1] * workMix;
-      const wrapped = chatMix > 0.5 ? ((lineBase - scrollVal * 0.22) % 1 + 1) % 1 : lineBase;
-      leaves.set([side * span + Math.sin(clock * 0.09 + i * 1.9) * 0.025, wrapped + Math.cos(clock * 0.11 + i * 2.7) * 0.018, i * 2.3 + Math.sin(clock * 0.13 + i) * 0.4, 0.024 + (i % 3) * 0.008], i * 4);
-    }
+    if (!leafState[0].ready) updateLeaves(0.016, true);
     const half = Math.min(span * 0.4, 0.62);
     // Cover the full 45rem reading column plus padding so water never bleeds under chat text.
     const colHalf = Math.min(span * 0.52, 396 / high);
@@ -374,19 +412,20 @@ export function createWater(canvas, greeting) {
     if (dt > 0.05 && ++slow % 4 === 0) sharpness = Math.max(0.5, sharpness * 0.75); // Fewer pixels when the computer can't keep up.
     calm += dt;
     open = target ? Math.min(1, open + dt / 1.7) : Math.max(0, open - dt / 0.5);
-    const ease = 1 - Math.exp(-dt * 5.5);
-    night += (toNight - night) * ease;
-    chatMix += (toChat - chatMix) * ease;
-    workMix += (toWork - workMix) * ease;
-    scrollVal += (toScroll - scrollVal) * (1 - Math.exp(-dt * 9));
-    for (let i = 0; i < 4; i++) aura[i] += (toAura[i] - aura[i]) * ease;
-    if (Math.abs(toChat - chatMix) < 0.002) chatMix = toChat;
-    if (Math.abs(toWork - workMix) < 0.002) workMix = toWork;
-    if (Math.abs(toScroll - scrollVal) < 0.001) scrollVal = toScroll;
-    if (Math.abs(toAura[3] - aura[3]) < 0.002) aura[3] = toAura[3];
+    [night, nightVel] = damp(night, toNight, nightVel, 0.34, dt);
+    [chatMix, chatVel] = damp(chatMix, toChat, chatVel, 0.24, dt);
+    [workMix, workVel] = damp(workMix, toWork, workVel, 0.24, dt);
+    [scrollVal, scrollVel] = damp(scrollVal, toScroll, scrollVel, 0.14, dt);
+    for (let i = 0; i < 4; i++) [aura[i], auraVel[i]] = damp(aura[i], toAura[i], auraVel[i], 0.36, dt);
+    if (Math.abs(toNight - night) < 0.001 && Math.abs(nightVel) < 0.001) [night, nightVel] = [toNight, 0];
+    if (Math.abs(toChat - chatMix) < 0.001 && Math.abs(chatVel) < 0.001) [chatMix, chatVel] = [toChat, 0];
+    if (Math.abs(toWork - workMix) < 0.001 && Math.abs(workVel) < 0.001) [workMix, workVel] = [toWork, 0];
+    if (Math.abs(toScroll - scrollVal) < 0.001 && Math.abs(scrollVel) < 0.001) [scrollVal, scrollVel] = [toScroll, 0];
+    if (Math.abs(toAura[3] - aura[3]) < 0.001 && Math.abs(auraVel[3]) < 0.001) [aura[3], auraVel[3]] = [toAura[3], 0];
     const flow = Math.min(1, Math.max(0, (RESTS_AFTER + 4 - calm) / 4));
-    move(dt * flow);
-    const transitioning = open !== target || chatMix !== toChat || workMix !== toWork || scrollVal !== toScroll || aura[3] !== toAura[3] || Math.abs(toNight - night) > 0.002;
+    move(dt * flow, dt);
+    const leavesMoving = leafState.some((leaf) => Math.hypot(leaf.vx, leaf.vy) > 0.002);
+    const transitioning = open !== target || chatMix !== toChat || workMix !== toWork || scrollVal !== toScroll || aura[3] !== toAura[3] || night !== toNight || leavesMoving;
     const moving = transitioning || ((target || ring >= 0) && flow > 0);
     draw(moving ? sharpness : 2);
     if (open === 1) ring = -1;
@@ -397,8 +436,13 @@ export function createWater(canvas, greeting) {
     calm = 0;
     if (!showing || document.hidden) return;
     if (still.matches) {
-      open = target; night = toNight; chatMix = toChat; workMix = toWork; scrollVal = toScroll;
-      for (let i = 0; i < 4; i++) aura[i] = toAura[i];
+      open = target;
+      [night, nightVel] = [toNight, 0];
+      [chatMix, chatVel] = [toChat, 0];
+      [workMix, workVel] = [toWork, 0];
+      [scrollVal, scrollVel] = [toScroll, 0];
+      for (let i = 0; i < 4; i++) [aura[i], auraVel[i]] = [toAura[i], 0];
+      updateLeaves(0.016, true);
       if (open) ring = -1;
       return draw(2);
     }
