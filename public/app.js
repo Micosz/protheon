@@ -830,8 +830,53 @@ function fit() {
 $('text').addEventListener('input', () => {
   fit();
   drawComposer();
+  showSkills().catch(() => {}); // The message can still be sent.
   if (!current) water?.nudge();
 });
+
+/* Skills: "/" at the start of a message lists them */
+
+let skills = null; // Read again each time the list opens, because Claude Code may have downloaded new ones.
+const listedSkills = () => [...$('skills').querySelectorAll('[role=option]')];
+function closeSkills() {
+  skills = null;
+  $('skills').hidden = true;
+  $('text').removeAttribute('aria-activedescendant');
+}
+function markSkill(option) {
+  for (const other of listedSkills()) other.ariaSelected = String(other === option);
+  $('text').setAttribute('aria-activedescendant', option.id);
+  option.scrollIntoView({ block: 'nearest' });
+}
+function pickSkill(name) {
+  $('text').value = `/${name} `;
+  closeSkills();
+  $('text').focus();
+  fit();
+  drawComposer();
+}
+async function showSkills() {
+  const typed = () => /^\/(\S*)$/.exec($('text').value)?.[1].toLowerCase();
+  if (typed() === undefined) return closeSkills();
+  skills ??= api('GET', 'skills');
+  const { skills: all } = await skills;
+  const word = typed(); // It may have changed while the list was on its way.
+  if (word === undefined || document.activeElement !== $('text')) return closeSkills();
+  const at = ({ name }) => name.toLowerCase().indexOf(word);
+  const found = all.filter((skill) => at(skill) >= 0).sort((a, b) => Number(at(a) > 0) - Number(at(b) > 0));
+  $('skills').replaceChildren(...found.map(({ name, description }, index) => {
+    const option = element('li', { id: `skill-${index}`, role: 'option' }, element('b', { textContent: `/${name}` }), element('small', { textContent: description }));
+    option.addEventListener('pointerdown', (event) => event.preventDefault()); // The message keeps the focus.
+    option.addEventListener('pointermove', () => { if (option.ariaSelected !== 'true') markSkill(option); });
+    option.addEventListener('click', () => pickSkill(name));
+    return option;
+  }));
+  if (!all.length) $('skills').append(element('li', { className: 'notice', textContent: 'No skills on this computer yet. Run claude in Terminal once while signed in, and it downloads the ones in your Claude account' }));
+  $('skills').hidden = !$('skills').children.length;
+  if (found.length) markSkill(listedSkills()[0]);
+  else $('text').removeAttribute('aria-activedescendant');
+}
+$('text').addEventListener('blur', closeSkills);
 
 /** The first line of the message, cut where a character ends. */
 function titleFrom(text) {
@@ -925,7 +970,16 @@ document.addEventListener('drop', guard(async (event) => {
 }));
 $('text').addEventListener('keydown', (event) => {
   // Enter also ends a word in some input methods. 229 is how WebKit says so.
-  if (event.key !== 'Enter' || event.shiftKey || event.altKey || event.isComposing || event.keyCode === 229) return;
+  if (event.isComposing || event.keyCode === 229) return;
+  if (!$('skills').hidden) {
+    const options = listedSkills();
+    const now = options.findIndex((option) => option.ariaSelected === 'true');
+    const step = { ArrowDown: 1, ArrowUp: -1 }[event.key];
+    if (event.key === 'Escape') { event.preventDefault(); return closeSkills(); }
+    if (options.length && step) { event.preventDefault(); return markSkill(options.at((now + step) % options.length)); }
+    if (options.length && !event.shiftKey && (event.key === 'Enter' || event.key === 'Tab')) { event.preventDefault(); return options[now].click(); }
+  }
+  if (event.key !== 'Enter' || event.shiftKey || event.altKey) return;
   event.preventDefault();
   if (!$('send').hidden) $('composer').requestSubmit();
 });

@@ -8,6 +8,7 @@ import type { Db } from './db.ts';
 import { AppError } from './errors.ts';
 import { buildPrompt } from './history.ts';
 import { childEnv, killTree, signalGroup, startTime, stopLeftover } from './process-group.ts';
+import { useSkills } from './skills.ts';
 import type { Snapshots } from './snapshot.ts';
 import { overlaps, recheckWorkspace, type WorkspaceRules } from './workspace.ts';
 
@@ -277,11 +278,13 @@ export function createRunner(options: {
     const attachments = prompt_seq === null ? [] : options.attachments.paths(chatId, prompt_seq);
     const { file, args, env, cleanUp, input } = agent.command({ sessionId: resumed, workspace: job.workspace, runDir, network: Boolean(readChat(chatId)!.network), attachments, model: job.model, effort: job.effort, readOnly: job.kind === 'review' });
     const text = db.get<{ text: string }>('SELECT text FROM messages WHERE chat_id = ? AND seq = ?', chatId, prompt_seq)?.text ?? REVIEW;
+    const asked = prompt_seq === null ? [] : db.all<{ text: string }>("SELECT text FROM messages WHERE chat_id = ? AND author = 'user' AND seq <= ? ORDER BY seq", chatId, prompt_seq);
+    const skills = useSkills(rules.home, asked.map((message) => message.text), runDir);
     const { prompt, omitted } = buildPrompt(db, {
       chatId, agentName, runDir, promptSeq: prompt_seq,
-      request: attachments.length
+      request: (attachments.length
         ? `${text}\n\nFiles attached to this message (read-only):\n${attachments.map((path) => `- ${path}`).join('\n')}`
-        : text,
+        : text) + skills,
     });
 
     if (!job.launched) {
