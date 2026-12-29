@@ -221,6 +221,16 @@ article:not(.user) > h2 { display: flex; align-items: baseline; gap: 10px; margi
 article.claude > h2 { color: var(--claude); }
 article.codex > h2 { color: var(--codex); }
 article.gemini > h2 { color: var(--gemini); }
+.figure { flex: none; width: 82px; height: 94px; margin: -10px -6px -3px -12px; }
+/* After an agent's first answer, its figure stands in front of the text. */
+article:has(> h2 > .figure.small) { position: relative; padding-left: 48px; }
+.figure.small { position: absolute; left: -4px; top: -12px; width: 42px; height: 48px; margin: 0; }
+.figure.small:has(~ small) { top: -2px; }
+article > h2:has(.figure.small) { margin-bottom: 0; }
+article > h2:has(.figure.small) + * { margin-top: 0; }
+article > h2:has(.figure) { align-items: flex-end; }
+.figure ~ small { padding-bottom: 10px; }
+.figure.small ~ small { padding: 2px 0 4px; }
 article h2 small { color: var(--faint); font: 400 .8rem/1 var(--body); }
 :is(article:not(.user), .live, .paper) > :is(p, ul, ol, blockquote, .code, .table, hr) { margin-block: 0 .9em; }
 :is(article, .live, .paper) :is(h3, h4, h5, h6) { margin: 1.4em 0 .4em; font-family: var(--serif); font-weight: 500; line-height: 1.25; letter-spacing: -.01em; text-wrap: balance; }

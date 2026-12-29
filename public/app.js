@@ -1,5 +1,6 @@
 import { renderText } from './render.js';
 import { createWater } from './water.js';
+import { createFigures } from './figures.js';
 
 const $ = (id) => document.getElementById(id);
 const names = { user: 'You', claude: 'Claude', codex: 'Codex', gemini: 'Gemini' };
@@ -302,6 +303,18 @@ function reviewButton(run) {
 
 const atEnd = () => $('log').scrollHeight - $('log').scrollTop - $('log').clientHeight < 80;
 
+let figures; // Made with the first answer. Null where they can't be drawn, and then the name is written.
+function speaker(run, label) {
+  if (figures === undefined) figures = createFigures();
+  const figure = figures?.(run.agent, active(run));
+  if (figure) {
+    figure.title = names[run.agent];
+    // Only the first answer of each agent gets the large one.
+    if (current.runs.find(({ agent }) => agent === run.agent) !== run) figure.classList.add('small');
+  }
+  return element('h2', {}, ...(figure ? [figure] : []), element('span', { className: figure ? 'unseen' : '', textContent: names[run.agent] }), ...(label ? [' ', element('small', { textContent: label })] : []));
+}
+
 function runNode(run) {
   const { messages, events, attachments } = current;
   const mine = messages.filter((message) => message.runId === run.id);
@@ -314,7 +327,7 @@ function runNode(run) {
       element('p', { textContent: asked.text }),
       ...attachments.filter((file) => file.runId === run.id).map((file) => element('p', { className: 'notice', textContent: `Attached: ${file.name}` })))] : []),
     element('article', { className: run.agent },
-      element('h2', {}, names[run.agent], ...(label ? [element('small', { textContent: label })] : [])),
+      speaker(run, label),
       ...answerNodes(run, events.filter((event) => event.runId === run.id), mine)));
 }
 

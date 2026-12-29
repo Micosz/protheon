@@ -27,6 +27,7 @@ One Node.js process (Node 26 or later, macOS only) serves the page and API on `1
 | `app.js` | The page: chats, the open chat, files, settings |
 | `render.js` | Markdown to DOM nodes. It takes the document as an argument, so tests can use a stand-in |
 | `water.js` | The water on the first page, in plain WebGL 2. The latest chats float on it as real buttons, which it only rocks. While Samut opens it lies under ice, and a zero melts into it as far as the start has come. It stops drawing after 20 seconds without the reader, and returns null without WebGL 2 |
+| `figures.js` | Claude, Codex and Gemini as standing figures in place of the name over each answer, in plain WebGL 2. An agent's first answer in a chat gets a large one above it, and the rest a small one in front of the text. The shapes are written in the shader, so there are no model files. They breathe, blink, look toward the pointer and hop while their agent works. They stop after 20 seconds without the reader unless an agent works, and on a computer that can't keep up. Without WebGL 2 the name is written instead |
 | `fonts/` | Newsreader and Noto Serif Thai for titles and questions, Google Sans Code for code and numbers (OFL) |
 
 | Path | Contents |
