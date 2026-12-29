@@ -21,7 +21,7 @@ try {
   // Part 2 borrows a signed-in home. It never opens the files in it.
   const signedIn = process.env.SAMUT_TEST_CODEX_HOME ?? join(homedir(), 'Library/Application Support/Samut/codex-home');
   if (!existsSync(signedIn)) {
-    console.log('ข้าม: ส่งข้อความจริง เพราะยังไม่ได้ล็อกอิน Codex สำหรับ Samut');
+    console.log('ข้าม: ส่งข้อความจริง เพราะยังไม่ได้ล็อกอิน Codex สำหรับ Protheon');
   } else {
     const codex = { ...isolated, check: async () => ({ version: status.version }), command: (run: Parameters<typeof isolated.command>[0]) => ({ ...isolated.command(run), env: { CODEX_HOME: signedIn } }) };
     server = await startServer({ ...testOptions(root), dataDir, agents: { codex }, stopDelayMs: 5000 });

@@ -65,7 +65,7 @@ test('any leak in the sandbox check disables Gemini', async (t) => {
   const app = await startGemini(t);
   const chat = await app.createChat();
   for (const mode of ['reads', 'read-tool', 'write-tool', 'folders', 'no-attachment', 'review-writes', 'git', 'network', 'broken-sandbox', 'one-turn']) {
-    app.mode(mode); // The CLI changed after Samut started.
+    app.mode(mode); // The CLI changed after Protheon started.
     const sent = await app.send(chat.id, 'hello');
     assert.deepEqual([sent.status, sent.body.error?.code], [503, 'sandbox_failed'], mode);
   }

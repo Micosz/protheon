@@ -3,11 +3,11 @@
   <source media="(prefers-color-scheme: dark) and (prefers-reduced-motion: reduce)" srcset="docs/images/banner-dark.jpg">
   <source media="(prefers-reduced-motion: reduce)" srcset="docs/images/banner-light.jpg">
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/banner-dark.webp">
-  <img src="docs/images/banner-light.webp" width="100%" alt="Samut">
+  <img src="docs/images/banner-light.webp" width="100%" alt="Protheon">
 </picture>
 </h1>
 
-**สมุดเล่มเดียวที่ Claude, Codex และ Gemini เขียนร่วมกัน** Samut (สมุด) เป็นแอปบน Mac ที่ให้คุณสลับ AI กลางแชตได้ โดยตัวที่มาใหม่อ่านบทสนทนาเดิมต่อได้เลย ใช้แพ็กเกจที่คุณมีอยู่แล้ว และประวัติแชตเก็บในเครื่องคุณ
+**สมุดเล่มเดียวที่ Claude, Codex และ Gemini เขียนร่วมกัน** Protheon (โพรธีออน) เป็นแอปบน Mac ที่ให้คุณสลับ AI กลางแชตได้ โดยตัวที่มาใหม่อ่านบทสนทนาเดิมต่อได้เลย ใช้แพ็กเกจที่คุณมีอยู่แล้ว และประวัติแชตเก็บในเครื่องคุณ
 
 [ติดตั้ง](#ติดตั้ง) · [ทำอะไรได้บ้าง](#ทำอะไรได้บ้าง) · [ความปลอดภัย](#ความปลอดภัย) · [สำหรับนักพัฒนา](#สำหรับนักพัฒนา)
 
@@ -30,7 +30,7 @@ cd samut
 npm run install-app
 ```
 
-ได้ Samut.app ใน Applications ไม่ต้องรัน `npm install` เพราะ Samut ไม่ใช้ไลบรารีอื่นตอนทำงาน
+ได้ Protheon.app ใน Applications ไม่ต้องรัน `npm install` เพราะ Protheon ไม่ใช้ไลบรารีอื่นตอนทำงาน
 
 **2. ติดตั้ง AI ที่จะใช้** ตัวเดียวก็พอ
 
@@ -40,22 +40,23 @@ npm run install-app
 | [Codex CLI](https://github.com/openai/codex) | ChatGPT แบบฟรีก็ได้ | `npm install -g @openai/codex` |
 | Gemini ผ่าน [Antigravity CLI](https://antigravity.google/docs/cli/reference/) | Google | `curl -fsSL https://antigravity.google/cli/install.sh \| bash` |
 
-**3. เปิด Samut แล้วล็อกอิน** ด้านล่างของแถบซ้ายจะบอกคำสั่งล็อกอินของตัวที่ยังไม่พร้อม คัดลอกไปรันใน Terminal แล้วกด **Check again** ต้องใช้คำสั่งจากในแอป เพราะ Codex และ Gemini ล็อกอินแยกไว้สำหรับ Samut
+**3. เปิด Protheon แล้วล็อกอิน** ด้านล่างของแถบซ้ายจะบอกคำสั่งล็อกอินของตัวที่ยังไม่พร้อม คัดลอกไปรันใน Terminal แล้วกด **Check again** ต้องใช้คำสั่งจากในแอป เพราะ Codex และ Gemini ล็อกอินแยกไว้สำหรับ Protheon
 
 <details>
 <summary><b>อัปเดต ใช้ในเบราว์เซอร์ และแก้ปัญหา</b></summary>
 
-- **อัปเดต:** ปิด Samut (⌘Q) รัน `git pull` แล้ว `npm run install-app` ในโฟลเดอร์ samut
+- **อัปเดต:** ปิด Protheon (⌘Q) รัน `git pull` แล้ว `npm run install-app` ในโฟลเดอร์ samut
+- **เคยติดตั้งตอนที่ยังชื่อ Samut:** อัปเดตตามข้อบน ตัวติดตั้งจะเอา Samut.app ออกให้ แชตและการล็อกอินเดิมอยู่ครบ เพราะโฟลเดอร์ข้อมูลยังใช้ชื่อเดิม
 - **ใช้ในเบราว์เซอร์แทนแอป:** รัน `npm start` ไม่ต้องมี Command Line Tools ถ้าปิดหน้าไปแล้ว กด Enter ใน Terminal เพื่อเปิดใหม่
 - **ย้ายโฟลเดอร์ samut หรือเปลี่ยนรุ่น Node.js แล้วแอปไม่เปิด:** รัน `npm run install-app` อีกครั้ง เพราะแอปจำที่อยู่ของทั้งสองอย่างไว้
-- **ขึ้นว่า `Port 4777 is in use` หรือ `Samut is already open`:** มี Samut เปิดอยู่แล้ว ปิดตัวเดิมก่อน
-- **แอปหยุดเอง:** ดูสาเหตุที่ `~/Library/Logs/Samut.log`
+- **ขึ้นว่า `Port 4777 is in use` หรือ `Protheon is already open`:** มี Protheon เปิดอยู่แล้ว ปิดตัวเดิมก่อน
+- **แอปหยุดเอง:** ดูสาเหตุที่ `~/Library/Logs/Protheon.log`
 
 </details>
 
 ### ลองเล่นก่อนโดยไม่ต้องมีบัญชี
 
-`npm run dev:fake` เปิด Samut ในเบราว์เซอร์กับ AI จำลอง ไม่เสียโควตา ใส่คำเหล่านี้ในข้อความเพื่อจำลองเหตุการณ์: `[slow]` ทำงานนาน, `[edit]` แก้ไฟล์, `[fail]` ล้มเหลว, `[stubborn]` ไม่ยอมหยุดง่าย ๆ
+`npm run dev:fake` เปิด Protheon ในเบราว์เซอร์กับ AI จำลอง ไม่เสียโควตา ใส่คำเหล่านี้ในข้อความเพื่อจำลองเหตุการณ์: `[slow]` ทำงานนาน, `[edit]` แก้ไฟล์, `[fail]` ล้มเหลว, `[stubborn]` ไม่ยอมหยุดง่าย ๆ
 
 ## ทำอะไรได้บ้าง
 
@@ -94,7 +95,7 @@ npm run install-app
 
 ## สถานะ
 
-Samut ยังอยู่ระหว่างสร้าง เวอร์ชัน 1 (แชต) ใช้งานได้แล้ว เวอร์ชัน 2 จะให้ Claude วางแผน แบ่งงานให้ตัวอื่น แล้วตรวจผล ดูแผนที่ [Issues](https://github.com/Micosz/samut/issues)
+Protheon ยังอยู่ระหว่างสร้าง เวอร์ชัน 1 (แชต) ใช้งานได้แล้ว เวอร์ชัน 2 จะให้ Claude วางแผน แบ่งงานให้ตัวอื่น แล้วตรวจผล ดูแผนที่ [Issues](https://github.com/Micosz/samut/issues)
 
 | AI | ลองจริงแล้ว | ยังไม่ได้ลอง |
 |---|---|---|
@@ -108,16 +109,16 @@ Samut ยังอยู่ระหว่างสร้าง เวอร์�
 
 ```mermaid
 flowchart LR
-  you["Samut.app<br>หรือเบราว์เซอร์"] <--> samut["Samut<br>127.0.0.1"]
-  samut <--> book[("สมุดกลาง<br>SQLite")]
-  samut --> box
+  you["Protheon.app<br>หรือเบราว์เซอร์"] <--> server["Protheon<br>127.0.0.1"]
+  server <--> book[("สมุดกลาง<br>SQLite")]
+  server --> box
   subgraph box["sandbox"]
     agents["claude · codex · agy"]
   end
   box <--> work["โฟลเดอร์งาน"]
 ```
 
-ทุกข้อความลงใน "สมุดกลาง" เมื่อเปลี่ยน AI Samut จะส่งส่วนที่ตัวนั้นยังไม่เคยอ่านไปให้ด้วย
+ทุกข้อความลงใน "สมุดกลาง" เมื่อเปลี่ยน AI Protheon จะส่งส่วนที่ตัวนั้นยังไม่เคยอ่านไปให้ด้วย
 
 | ข้อมูล | เก็บที่ |
 |---|---|
@@ -126,9 +127,9 @@ flowchart LR
 
 ## ความปลอดภัย
 
-- **AI ทำงานโดยไม่ถามก่อน** แต่ถูกจำกัดด้วย sandbox ให้อ่านและเขียนได้เฉพาะโฟลเดอร์งานกับไฟล์ระบบที่จำเป็น Samut ทดสอบ sandbox ก่อนรับทุกข้อความ และปิดตัวที่ไม่ผ่าน
+- **AI ทำงานโดยไม่ถามก่อน** แต่ถูกจำกัดด้วย sandbox ให้อ่านและเขียนได้เฉพาะโฟลเดอร์งานกับไฟล์ระบบที่จำเป็น Protheon ทดสอบ sandbox ก่อนรับทุกข้อความ และปิดตัวที่ไม่ผ่าน
 - **คำสั่งที่ AI รันออกเน็ตไม่ได้** จนกว่าคุณจะเปิด Internet ในแชตนั้น
-- **Samut ไม่อ่านและไม่เก็บรหัสผ่านหรือ token** โปรแกรมของแต่ละค่ายเป็นผู้เก็บเอง
+- **Protheon ไม่อ่านและไม่เก็บรหัสผ่านหรือ token** โปรแกรมของแต่ละค่ายเป็นผู้เก็บเอง
 - **ข้อความและไฟล์ที่ AI อ่านถูกส่งให้ผู้ให้บริการ AI** และไฟล์สำรองไม่ได้เข้ารหัส
 
 sandbox ลดความเสี่ยงแต่ไม่รับประกัน อย่าเปิดโฟลเดอร์ที่ไม่ไว้ใจ อ่านกฎทั้งหมดและวิธีแจ้งช่องโหว่ที่ [SECURITY.md](SECURITY.md)
@@ -147,7 +148,7 @@ npm test                  # ใช้ AI จำลอง ไม่ต้อง�
 |---|---|
 | `src/` | server ฐานข้อมูล และตัวรันงาน (TypeScript) |
 | `public/` | หน้าเว็บ (JavaScript ไม่มีขั้นตอน build) |
-| `app/` | หน้าต่างแอป (Swift) และตัวสร้าง Samut.app |
+| `app/` | หน้าต่างแอป (Swift) และตัวสร้าง Protheon.app |
 | `test/` | เทสต์และ AI จำลอง |
 | `docs/` | เอกสารออกแบบ [ผลทดลอง](docs/experiments.md) และภาพในหน้านี้ |
 | `experiments/` | สคริปต์ทดลองที่รันซ้ำได้ |

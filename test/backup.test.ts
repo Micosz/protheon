@@ -87,7 +87,7 @@ test('damaged, newer and unfinished backups are refused, with local data unchang
   assert.ok(!readdirSync(app.options.dataDir).some((name) => /\.tmp$|^before-restore/.test(name)));
 });
 
-test('the backup folder stays away from agents and from Samut\'s own data', async (t) => {
+test('the backup folder stays away from agents and from Protheon\'s own data', async (t) => {
   const app = await startWithFolder(t);
   const work = join(app.root, 'work');
   mkdirSync(join(work, 'inner'), { recursive: true });

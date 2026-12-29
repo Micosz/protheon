@@ -12,7 +12,7 @@ export type AgentOutput =
 
 export const MAX_OUTPUT = 20_000;
 
-/** Turns one parsed line of `codex exec --json` into Samut events. Unknown lines give none. */
+/** Turns one parsed line of `codex exec --json` into Protheon events. Unknown lines give none. */
 export function parseCodex(line: any): AgentOutput[] {
   const item = line?.item;
   switch (line?.type) {

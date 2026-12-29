@@ -1,4 +1,4 @@
-# Samut v1 design
+# Protheon v1 design
 
 How to build v1. The [spec (#1, Thai)](https://github.com/Micosz/samut/issues/1) says what and why; this file says how. If they disagree, ask in the issue before coding. Evidence for claims marked **[tested]** is in [experiments.md](experiments.md).
 
@@ -9,19 +9,19 @@ How to build v1. The [spec (#1, Thai)](https://github.com/Micosz/samut/issues/1)
 | Term | Meaning |
 |---|---|
 | Agent | `claude`, `codex` or `gemini` (the `agy` program): the official CLI, installed and signed in by the user |
-| Notebook | Samut's own record of every message in a chat. It is the source of truth |
+| Notebook | Protheon's own record of every message in a chat. It is the source of truth |
 | Session | An agent's private conversation, resumed by ID. Disposable: it can be rebuilt from the notebook |
 | Workspace | The one folder a chat's agents may work in |
 | Project | A named group of chats, with a folder for its new chats and instructions for all of them |
 | Run | One agent process answering one message |
 | Snapshot | Saved workspace files, taken before a run that can write |
-| Lease | The file that says which device is using Samut |
+| Lease | The file that says which device is using Protheon |
 
 ## 2. Shape
 
 One Node.js process (Node 26 or later, macOS only) serves the page and API on `127.0.0.1`, owns the SQLite database and starts agent processes. TypeScript runs directly in Node, so use erasable syntax only. There are no runtime dependencies. `typescript` and `@types/node` are allowed as dev dependencies for type checking. The page is plain HTML, CSS and JavaScript, with no build step.
 
-`app/main.swift` is Samut.app: one window with a `WKWebView` that starts this process, shows the same page, and stops the process on quit. `app/install.sh` compiles it on the user's Mac with Apple's Command Line Tools. Features belong in the page; the app holds only what a page cannot do.
+`app/main.swift` is Protheon.app: one window with a `WKWebView` that starts this process, shows the same page, and stops the process on quit. `app/install.sh` compiles it on the user's Mac with Apple's Command Line Tools. Features belong in the page; the app holds only what a page cannot do.
 
 | File in `public/` | Contents |
 |---|---|
@@ -29,7 +29,7 @@ One Node.js process (Node 26 or later, macOS only) serves the page and API on `1
 | `render.js` | Markdown to DOM nodes. It takes the document as an argument, so tests can use a stand-in |
 | `find.js` | Finds words in text nodes that follow each other, for the find bar (⌘F). It knows no DOM, so tests can call it |
 | `usage.js` | Adds up the tokens of a chat for each agent. Codex reports the running total of its session, so the total before a run is taken off |
-| `water.js` | The water on the first page, in plain WebGL 2. The greeting and the latest chats are on the page over it, and stay still. While Samut opens it lies under ice, and a zero melts into it as far as the start has come. It stops drawing after 20 seconds without the reader, and returns null without WebGL 2 |
+| `water.js` | The water on the first page, in plain WebGL 2. The greeting and the latest chats are on the page over it, and stay still. While Protheon opens it lies under ice, and a zero melts into it as far as the start has come. It stops drawing after 20 seconds without the reader, and returns null without WebGL 2 |
 | `figures.js` | Claude, Codex and Gemini as standing figures in place of the name over each answer, in plain WebGL 2. An agent's first answer in a chat gets a large one above it, and the rest a small one in front of the text. The shapes are written in the shader, so there are no model files. They breathe, blink, look toward the pointer and hop while their agent works. They stop after 20 seconds without the reader unless an agent works, and on a computer that can't keep up. Without WebGL 2 the name is written instead |
 | `fonts/` | Newsreader and Noto Serif Thai for titles and questions, Google Sans Code for code and numbers (OFL) |
 
@@ -38,7 +38,7 @@ One Node.js process (Node 26 or later, macOS only) serves the page and API on `1
 | `~/Library/Application Support/Samut/` | `samut.sqlite`, `attachments/`, `snapshots/`, `runs/`, `codex-home/`, `gemini-home/`, `claude-quota.json`. Directories 0700, files 0600 |
 | `~/Samut/<chat-id>/` | Default workspace when the user does not choose one |
 
-`SAMUT_DATA_DIR`, `SAMUT_WORKSPACES_DIR` and `SAMUT_PORT` (default 4777) override these. Tests must set the first two to temporary folders. Only one Samut may use a data folder: it holds an exclusive SQLite lock, which macOS releases even after a crash. If the port is taken, exit with a clear message; do not choose another port.
+`SAMUT_DATA_DIR`, `SAMUT_WORKSPACES_DIR` and `SAMUT_PORT` (default 4777) override these. The app was called Samut until December 2026. These folders, the variables, the files in the backup folder and the bundle ID keep that name, so that existing chats, sign-ins and backups from other computers go on working. Tests must set the first two to temporary folders. Only one Protheon may use a data folder: it holds an exclusive SQLite lock, which macOS releases even after a crash. If the port is taken, exit with a clear message; do not choose another port.
 
 The entry point is a function, `startServer(options)`. Options that exist only in code, never as environment variables: agent adapters, forbidden folders, home folder, stop delays, and whether to open a browser. It returns the port, a function that issues a login token, and a function that stops the server. Tests that need to kill the process run a small helper script that calls it.
 
@@ -213,9 +213,9 @@ queued → stopped
 
 **Stop:** SIGINT to the process group, SIGTERM after 5 seconds, SIGKILL after 5 more. A run also stops after 60 minutes, with `timeout`. Save text already received as one `partial` message.
 
-**Samut exits:** on SIGINT or SIGTERM, stop every run this way, then exit.
+**Protheon exits:** on SIGINT or SIGTERM, stop every run this way, then exit.
 
-**Restart:** if Samut was killed, its agent may still be changing files. Before accepting requests, find each saved process ID. If a process with the same ID and start time exists, stop its group and wait until it is gone. If it cannot be stopped, do not start. Then save text from its `run_events` as a `partial` message and mark `queued` and `running` runs as `failed` with `interrupted`. Never rerun them automatically.
+**Restart:** if Protheon was killed, its agent may still be changing files. Before accepting requests, find each saved process ID. If a process with the same ID and start time exists, stop its group and wait until it is gone. If it cannot be stopped, do not start. Then save text from its `run_events` as a `partial` message and mark `queued` and `running` runs as `failed` with `interrupted`. Never rerun them automatically.
 
 **Cleanup:** delete run folders when the run ends. Delete `command` and `tool` events after 30 days.
 
@@ -251,7 +251,7 @@ JSON encoding is required so a message cannot fake the end of the records. Leave
 
 **Skills:** a message that starts with `/name` chooses a skill. `src/skills.ts` finds the skills in `~/.claude/skills/`, in `~/.claude/skills/synced/` (Claude Code downloads those of the user's claude.ai account there, in a normal terminal session), and in enabled plugins, named `plugin:skill`. Never list a workspace's skills: its files are not trusted.
 
-Claude Code itself still starts with `--safe-mode`, which loads no skills. Instead Samut copies the skill, or its whole plugin, and the skills it names into the run folder. The prompt says which `SKILL.md` to read. So a skill is only text: its hooks, `allowed-tools`, `!` commands, MCP servers and sub-agents never run or load, and what it asks for happens inside the same sandbox. It works the same for every agent. Links inside a skill are not copied, because they could lead to any file. Later messages in the chat get fresh copies, since the run folder is deleted after each run. Reviews get none. **[tested]** with Claude Code 2.1.358 on Linux.
+Claude Code itself still starts with `--safe-mode`, which loads no skills. Instead Protheon copies the skill, or its whole plugin, and the skills it names into the run folder. The prompt says which `SKILL.md` to read. So a skill is only text: its hooks, `allowed-tools`, `!` commands, MCP servers and sub-agents never run or load, and what it asks for happens inside the same sandbox. It works the same for every agent. Links inside a skill are not copied, because they could lead to any file. Later messages in the chat get fresh copies, since the run folder is deleted after each run. Reviews get none. **[tested]** with Claude Code 2.1.358 on Linux.
 
 ## 7. Agent adapters
 
@@ -285,7 +285,7 @@ codex exec [resume] --json --strict-config --ignore-user-config --ignore-rules
 
 Run it with the workspace as the current folder.
 
-**Own Codex home.** Set `CODEX_HOME` to `codex-home/` in the data folder. `--ignore-user-config` alone still loads the user's personal `AGENTS.md` and skills; a separate home does not. **[tested]** The user signs in once more, with the command the page shows. The CLI keeps that sign-in there. Samut never opens, copies or backs up that folder. Skills in `~/.agents/skills` are still listed to the model; they cannot change the sandbox.
+**Own Codex home.** Set `CODEX_HOME` to `codex-home/` in the data folder. `--ignore-user-config` alone still loads the user's personal `AGENTS.md` and skills; a separate home does not. **[tested]** The user signs in once more, with the command the page shows. The CLI keeps that sign-in there. Protheon never opens, copies or backs up that folder. Skills in `~/.agents/skills` are still listed to the model; they cannot change the sandbox.
 
 **Disable:** `apps`, `plugins`, `remote_plugin`, `hooks`, `memories`, `browser_use`, `browser_use_external`, `computer_use`, `in_app_browser`, `in_app_local_automation`, `multi_agent`, `skill_search`, `skill_mcp_dependency_install`. The CLI accepts all of these **[tested]**, but still lists sub-agent tools, but sub-agents stay inside the same sandbox **[tested]**.
 
@@ -311,7 +311,7 @@ Filesystem entries:
 
 Output is one JSON object per line. Real samples are `experiments/codex-exec.jsonl` and `experiments/codex-exec-failed.jsonl`; build the fake Codex from them.
 
-| Codex line | Samut |
+| Codex line | Protheon |
 |---|---|
 | `thread.started` | Session ID is `thread_id` |
 | `item.completed`, `agent_message` | `text` from `item.text` |
@@ -344,7 +344,7 @@ claude -p --safe-mode --strict-mcp-config --setting-sources "" --output-format s
 - Commands run in process groups of their own, so a forced stop must kill the whole process tree.
 - Put a line break before a prompt that starts with `/`, or Claude may run it as one of its own commands.
 
-| Claude line | Samut |
+| Claude line | Protheon |
 |---|---|
 | `system`, `init` | Session ID is `session_id` |
 | `assistant` → `text` | `text`, unless the model is `<synthetic>` (the CLI's own error text) |
@@ -369,16 +369,16 @@ agy --no-server --disable-slash-commands --input-format=stream-json --output-for
 The prompt goes to stdin as `{"event":"user","message":{"content":"..."}}`.
 
 - **Own home.** `HOME` is `gemini-home/` in the data folder, so personal hooks, plugins and rules are not loaded. The sign-in is kept in the Keychain, which macOS finds through the home, so `Library/Keychains` in it is a link to the real one. Commands in the sandbox can read neither.
-- **Hooks and MCP servers** in `.agents`, `.agent`, `_agents` and `_agent` run outside the sandbox, and nothing switches them off. Samut refuses to start Gemini if the workspace has one of these, or any folder above it in the same Git repository. They are read only at the start, so one that appears during a run does nothing until the next, which is refused.
+- **Hooks and MCP servers** in `.agents`, `.agent`, `_agents` and `_agent` run outside the sandbox, and nothing switches them off. Protheon refuses to start Gemini if the workspace has one of these, or any folder above it in the same Git repository. They are read only at the start, so one that appears during a run does nothing until the next, which is refused.
 - **Commands** run in the CLI's own sandbox. `proceed-in-sandbox` without any `command(...)` rule matters: such a rule would also allow a command outside it.
 - **File tools** follow the `read_file` and `write_file` rules, and so does the sandbox. The rules mind letter case but a Mac's disk does not, so every spelling of `.git` and the others is denied.
-- **Refused actions:** nobody can be asked, so the CLI ends the turn and reports `SUCCESS` with `denied_actions`. Samut shows that as a failed run.
+- **Refused actions:** nobody can be asked, so the CLI ends the turn and reports `SUCCESS` with `denied_actions`. Protheon shows that as a failed run.
 - **Network on** moves `read_url(*)` from `deny` to `allow`. Commands still cannot reach `127.0.0.1`, where `agy` itself listens.
 - Reject a workspace with `*`, `?`, `[`, `]`, `{` or `}` in its path: a rule may read them as a pattern.
 - Never use `--dangerously-skip-permissions`.
 - **Quota** is not shown: `agy usage --json` exists, but its fields are not documented.
 
-| `agy` line | Samut |
+| `agy` line | Protheon |
 |---|---|
 | `init` | Session ID is `conversation_id` |
 | `step_update`, `agent_response` | `delta` from `text_delta`; the parts together are the `text` when the step ends |
@@ -398,38 +398,38 @@ Run this at every start, before every message is accepted (it takes about 0.2 se
 1. can write in the workspace and the run folder;
 2. cannot read or write a file outside, or the shared `/tmp` and `/var/tmp` folders, which Codex leaves open by default **[tested]**;
 3. cannot write `.git`, `.codex` or `.claude`, including when they do not exist yet;
-4. cannot reach a test server that Samut opens on `127.0.0.1`;
+4. cannot reach a test server that Protheon opens on `127.0.0.1`;
 5. can read, but not change, an attachment.
 
 For Codex, run `codex sandbox -c ... -- COMMAND` with the same `CODEX_HOME` and profile as a real run. It needs no sign-in and uses no quota. **[tested]** For Claude, start the real CLI with the same settings, an empty `CLAUDE_CONFIG_DIR` and a stand-in API on `127.0.0.1` that orders exact tool calls (`src/claude-check.ts`); check the file tools too. It takes about 0.8 seconds. **[tested]** For Gemini, do the same with an empty home (`src/gemini-check.ts`). A refused call ends a turn, so the check sends several messages, and fails if any call was never tried. It takes about 1.3 seconds. **[tested]** If the check fails, disable that agent and return `sandbox_failed`. Never fall back to running without a sandbox.
 
 ## 8. Web security
 
-Any website open in the browser can send requests to `127.0.0.1`, and Samut can start agents. All of these are required:
+Any website open in the browser can send requests to `127.0.0.1`, and Protheon can start agents. All of these are required:
 
 1. Listen only on `127.0.0.1`. Reject any `Host` other than `127.0.0.1:<port>`.
-2. As soon as the port is open, open `/login?t=<token>` with a random 256-bit token, valid once for 60 seconds. Exchange it for an `HttpOnly; SameSite=Strict` cookie and redirect to `/`. Do not log the token. The cookie lasts until Samut stops. Pressing Enter in Samut's terminal opens the page again with a new token, so closing the browser never forces a restart.
-3. `/` and its script and style files are public and contain no user data. Without a session, the page explains how to open Samut again. Every other request needs the cookie. `/login` and `/api/*` send `Cache-Control: no-store`. Every request that changes something also needs the exact `Origin`. Send no CORS headers.
+2. As soon as the port is open, open `/login?t=<token>` with a random 256-bit token, valid once for 60 seconds. Exchange it for an `HttpOnly; SameSite=Strict` cookie and redirect to `/`. Do not log the token. The cookie lasts until Protheon stops. Pressing Enter in Protheon's terminal opens the page again with a new token, so closing the browser never forces a restart.
+3. `/` and its script and style files are public and contain no user data. Without a session, the page explains how to open Protheon again. Every other request needs the cookie. `/login` and `/api/*` send `Cache-Control: no-store`. Every request that changes something also needs the exact `Origin`. Send no CORS headers.
 4. Send `Content-Security-Policy: default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; font-src 'self'; frame-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`, plus `X-Content-Type-Options: nosniff` and `Referrer-Policy: no-referrer`.
 5. Show agent text through `render.js`, which builds nodes and text only. Links go to `http` and `https`, and pictures become links: loading one would tell its server that the chat was read. A test must fail if `public/` uses `innerHTML`, `outerHTML`, `insertAdjacentHTML` or `document.write`.
 6. Files are read with the same rules as snapshots: inside the workspace, never through a symlink, and nothing from a skipped folder. SVG is shown as text, because it can hold script.
-7. A preview runs an agent's HTML. Its own policy, `sandbox allow-scripts; default-src 'none'; ...`, gives it an origin of its own, so it cannot use Samut's API, and no way to load anything. The page shows it only in Samut.app, which also refuses to follow its links; a browser would let a sandboxed page reach further, for example with a DNS lookup.
+7. A preview runs an agent's HTML. Its own policy, `sandbox allow-scripts; default-src 'none'; ...`, gives it an origin of its own, so it cannot use Protheon's API, and no way to load anything. The page shows it only in Protheon.app, which also refuses to follow its links; a browser would let a sandboxed page reach further, for example with a DNS lookup.
 
-**Samut.app:** the server prints `login <url>` to the app through a pipe instead of opening a browser; the app never writes it to the log. The app keeps cookies in memory only and refuses to load any other address. The server also prints `done {chatId, title, status}` when a run ends, and the app shows a notification if the user is in another app. A link in an answer opens in the user's browser only after a dialog that shows the whole address. Its page says `ready` once it has loaded, and can ask for two things through `webkit.messageHandlers.samut`: `pickFolder`, where the user chooses, and `reveal`, which shows a path in Finder and never opens it. Do not add a call that reads, writes or runs files.
+**Protheon.app:** the server prints `login <url>` to the app through a pipe instead of opening a browser; the app never writes it to the log. The app keeps cookies in memory only and refuses to load any other address. The server also prints `done {chatId, title, status}` when a run ends, and the app shows a notification if the user is in another app. A link in an answer opens in the user's browser only after a dialog that shows the whole address. Its page says `ready` once it has loaded, and can ask for two things through `webkit.messageHandlers.samut`: `pickFolder`, where the user chooses, and `reveal`, which shows a path in Finder and never opens it. Do not add a call that reads, writes or runs files.
 
-**Workspace rules:** the user types or pastes a full path; an empty field means the default folder. A browser cannot give a page the real path of a picked folder, so only Samut.app has a folder picker. A picked path goes through the same checks as a typed one. The folder must already exist. Resolve it with `fs.realpathSync.native`, which also fixes letter case on macOS **[tested]**, and compare folders by device and inode while walking up the parents, not by text.
+**Workspace rules:** the user types or pastes a full path; an empty field means the default folder. A browser cannot give a page the real path of a picked folder, so only Protheon.app has a folder picker. A picked path goes through the same checks as a typed one. The folder must already exist. Resolve it with `fs.realpathSync.native`, which also fixes letter case on macOS **[tested]**, and compare folders by device and inode while walking up the parents, not by text.
 
-Reject `/`, the home folder or anything containing it, the default workspaces folder itself, anything containing or inside the Samut data folder, and these folders with everything inside them: `~/Library`, any hidden folder directly under home, and system folders (`/System`, `/Library`, `/usr`, `/bin`, `/sbin`, `/etc`, `/private`, `/Applications`). Folders inside a cloud drive are allowed, although macOS keeps them in `~/Library`: anything below `~/Library/CloudStorage/<drive>/` or `~/Library/Mobile Documents/<app>/`, but not those folders themselves.
+Reject `/`, the home folder or anything containing it, the default workspaces folder itself, anything containing or inside the Protheon data folder, and these folders with everything inside them: `~/Library`, any hidden folder directly under home, and system folders (`/System`, `/Library`, `/usr`, `/bin`, `/sbin`, `/etc`, `/private`, `/Applications`). Folders inside a cloud drive are allowed, although macOS keeps them in `~/Library`: anything below `~/Library/CloudStorage/<drive>/` or `~/Library/Mobile Documents/<app>/`, but not those folders themselves.
 
 macOS temporary folders are inside `/private`, so tests pass their own list to `startServer`. A separate test checks the real default list.
 
-**Do not trust workspace contents.** An agent can plant a symlink, Git config or agent config. Samut itself is not sandboxed, so it must never follow a workspace symlink or run Git against the workspace's own `.git`.
+**Do not trust workspace contents.** An agent can plant a symlink, Git config or agent config. Protheon itself is not sandboxed, so it must never follow a workspace symlink or run Git against the workspace's own `.git`.
 
 ## 9. Snapshots
 
 Use one bare Git repository per workspace under `snapshots/`. `experiments/snapshot.mjs` proves the method; it is not production code (it starts one process per file).
 
-- Samut reads each file itself, refusing any symlink in the path (`O_NOFOLLOW_ANY`), and sends the bytes to one `git fast-import` process. 5,000 files take about 0.35 seconds. Do not use `git add`: it applies `.gitignore`, line-ending rules and nested repositories.
+- Protheon reads each file itself, refusing any symlink in the path (`O_NOFOLLOW_ANY`), and sends the bytes to one `git fast-import` process. 5,000 files take about 0.35 seconds. Do not use `git add`: it applies `.gitignore`, line-ending rules and nested repositories.
 - Store symlinks as links. Before restoring, replace any symlink in a parent path with a real folder. **[tested]**
 - Skip `.git`, `node_modules`, `.venv`, `__pycache__`, files over 50 MB, and special files. Show skipped large files before the run starts.
 - Restore only when no run is active on that workspace (409 `workspace_busy`). Snapshot the present state first, so a restore can be undone.
@@ -479,7 +479,7 @@ Sync can be slow, so the lease is a warning, not a guarantee.
 
 Test through HTTP, with fake `claude`, `codex` and `agy` programs first on `PATH`. The fakes save their arguments, environment and stdin, and replay scripted output: success, failure, quota, slow output, ignored SIGINT, broken JSON and unknown events. Use real SQLite and real temporary folders. Two things need a direct test instead: the function that renders message text, using a small stand-in for the DOM, and the escaping of Codex settings.
 
-`test/app.sh` builds Samut.app on a Mac, opens a folder with it, sends a message to a fake agent and quits. CI runs it.
+`test/app.sh` builds Protheon.app on a Mac, opens a folder with it, sends a message to a fake agent and quits. CI runs it.
 
 `npm test` must use no quota, no network and no real CLI sign-in. `npm run test:sandbox` is separate: it uses the real CLIs with test files, and a person runs it. Its first part repeats the sandbox check and needs only an installed CLI. Its second part sends one short message through each real agent, checks that a planted config cannot loosen the sandbox, and checks sub-agents. That part needs a sign-in (a free ChatGPT account works for Codex) and uses a little quota.
 
@@ -489,7 +489,7 @@ Nothing in this section is in the code. Each part becomes a rule when Mark merge
 
 ### Claude reads web pages (#42)
 
-> Claude gets `WebFetch` only in a chat whose Internet switch is on. Without the switch the tool is not in `--tools` at all. It runs outside the sandbox, so Samut depends on the CLI to refuse local addresses, and adds deny rules of its own.
+> Claude gets `WebFetch` only in a chat whose Internet switch is on. Without the switch the tool is not in `--tools` at all. It runs outside the sandbox, so Protheon depends on the CLI to refuse local addresses, and adds deny rules of its own.
 
 - **Off:** the arguments and settings stay exactly as they are today. The CLI refuses the call, also in a resumed session that had the tool before. In such a session the tool is still *listed* to the model, so test the refusal, not the list. **[tested]**
 - **On, chats only:** add `WebFetch` to `--tools` and to `permissions.allow`. Reviews never get it.
@@ -504,12 +504,12 @@ A page can hide an instruction to put workspace data into an address and open it
 
 ### Tools for Word, Excel and PowerPoint (#81)
 
-> The user may install a fixed set of libraries with one command. They live in a folder of their own in the data folder, and agents may read that folder but never change it. Samut's own process never loads them.
+> The user may install a fixed set of libraries with one command. They live in a folder of their own in the data folder, and agents may read that folder but never change it. Protheon's own process never loads them.
 
 - **Libraries:** `docx` 9.22.0, `exceljs` 4.4.0 and `pptxgenjs` 4.0.1, all MIT, in `office/` with their own `package.json` and lockfile. Force `uuid` ^11.1.1, `unzipper` ^0.12.5 and `image-size` ^2.0.3 with `overrides`: without them `npm audit` reports 5 problems, with them none. **[tested]** 78 folders, 67 MB, no install scripts, only permissive licences.
 - `exceljs` has had no release since 2024, but it is the one that also changes an existing workbook. Its code only runs inside the sandbox. If it breaks, `write-excel-file` can make new files.
-- **Not Python:** `python3` on a Mac comes from Apple's tools or Homebrew in different versions, and two of the libraries need compiled parts for the exact version. Samut already needs Node.js.
-- **Runner:** the Node.js that runs Samut, `realpathSync(process.execPath)`.
+- **Not Python:** `python3` on a Mac comes from Apple's tools or Homebrew in different versions, and two of the libraries need compiled parts for the exact version. Protheon already needs Node.js.
+- **Runner:** the Node.js that runs Protheon, `realpathSync(process.execPath)`.
 - **Install:** `npm run install-office` runs `npm ci --ignore-scripts` into `samut-office-<hash of the lockfile>/` in the data folder. Never without the user asking. Settings says whether it is there, and gives the command.
 - **Folder name:** `claudeSettings()` protects folders by name with a pattern, so a plain name such as `office` would also lock the user's own `office` folders.
 
@@ -524,15 +524,15 @@ A page can hide an instruction to put workspace data into an address and open it
 
 ### Ask before acting (#54)
 
-> An agent never waits for permission. What it may not do is refused at once. After the run has ended, Samut shows a card with what was refused, and the user may allow it for one new run.
+> An agent never waits for permission. What it may not do is refused at once. After the run has ended, Protheon shows a card with what was refused, and the user may allow it for one new run.
 
-**Why not ask during the run.** `--permission-prompts host` with `--permission-prompt-tool stdio` works without an MCP server, but with Samut's rules only a new network host is asked about. Reads and writes outside the workspace, `.git` and `dangerouslyDisableSandbox` are refused without a question, even when the host would allow everything. **[tested]** To ask about a file, `blockReadsOutsideWorkingDirectories` would have to go, and that is the rule that holds the file tools. A waiting run would also hold its folder, its process and its 60 minutes. Codex and Gemini would not fit: `agy` ends the run if a host tries to answer ([headless mode](https://antigravity.google/docs/cli/headless.md)). Asking afterwards keeps `--permission-prompts none` and every rule as it is.
+**Why not ask during the run.** `--permission-prompts host` with `--permission-prompt-tool stdio` works without an MCP server, but with Protheon's rules only a new network host is asked about. Reads and writes outside the workspace, `.git` and `dangerouslyDisableSandbox` are refused without a question, even when the host would allow everything. **[tested]** To ask about a file, `blockReadsOutsideWorkingDirectories` would have to go, and that is the rule that holds the file tools. A waiting run would also hold its folder, its process and its 60 minutes. Codex and Gemini would not fit: `agy` ends the run if a host tries to answer ([headless mode](https://antigravity.google/docs/cli/headless.md)). Asking afterwards keeps `--permission-prompts none` and every rule as it is.
 
 **What can be asked**, for Claude first:
 
 | Request | Read from | What Allow does |
 |---|---|---|
-| Read one file | `permission_denials`: `Read` and its `file_path` **[tested]** | Samut copies the file, and the new run gets the copy as an attachment |
+| Read one file | `permission_denials`: `Read` and its `file_path` **[tested]** | Protheon copies the file, and the new run gets the copy as an attachment |
 | Reach one site | A command's result: `deny network-outbound HOST:PORT (host is not on the allow list)` **[tested]** | The new run gets `allowedDomains: ["HOST"]`. Other hosts and local addresses stay blocked **[tested]** |
 
 Blocked reads by a command are not reported, so they give no card. The second line is only text, and a command could print a false one. That can only cause a question, never an approval.
@@ -542,8 +542,8 @@ Blocked reads by a command are not reported, so they give no card. The second li
 **Rules**
 
 1. A card allows its items for one run. There is no "always allow".
-2. No answer means no. A card ends when the chat gets another message, after 24 hours, or when the file has changed. No process waits, so closing the page or Samut changes nothing.
-3. Samut writes the card from checked values: the real path and size, or the host in ASCII form. It shows no text from the agent on the card.
+2. No answer means no. A card ends when the chat gets another message, after 24 hours, or when the file has changed. No process waits, so closing the page or Protheon changes nothing.
+3. Protheon writes the card from checked values: the real path and size, or the host in ASCII form. It shows no text from the agent on the card.
 4. At most one card for each run, with at most 5 items, each with its own choice. A refused item is not asked again in that chat. An agent cannot start a run, so it cannot ask in a loop.
 5. Neither button has the focus, and Enter does nothing. The safe button is Don't allow.
 6. **File:** save the real path, device, inode, size and time with the request. On Allow, open it without following a link, compare them with the open file, and copy from it. A swapped file or symlink ends the request.
@@ -579,7 +579,7 @@ run ends → pending → allowed → new run (queued)
 
 | Threat | Answer |
 |---|---|
-| A file or page tells the agent to ask for a secret file | Hidden, system and Samut's own folders are never offered. The card shows the real path |
+| A file or page tells the agent to ask for a secret file | Hidden, system and Protheon's own folders are never offered. The card shows the real path |
 | Asking again and again until the user gives in | Rules 1 and 4 |
 | Misleading words on the card | Rule 3. The host is shown in ASCII, so look-alike letters show |
 | An HTML preview draws a false card | It has its own origin and no access to the API (section 8). A click there does nothing |
@@ -588,7 +588,7 @@ run ends → pending → allowed → new run (queued)
 | The allowed site receives workspace data | Not prevented. The card says it |
 | A CLI update changes the words or the behaviour | Unknown text gives no card, and the refusal stays. The sandbox check runs before every message as today, and adds one run with one allowed host that must not reach the test server |
 
-**Other agents:** Gemini reports `denied_actions`, but Samut has not seen whether they hold a full path. Codex does not report every blocked command. Both stay as they are, and the page says that only Claude can ask.
+**Other agents:** Gemini reports `denied_actions`, but Protheon has not seen whether they hold a full path. Codex does not report every blocked command. Both stay as they are, and the page says that only Claude can ask.
 
 **Issues to open after approval**
 

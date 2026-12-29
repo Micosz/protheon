@@ -1,6 +1,6 @@
-# Samut: rules for coding agents
+# Protheon: rules for coding agents
 
-Samut is a local macOS app for one user. It runs the `claude`, `codex` and `agy` CLIs in sandboxes and keeps one shared chat history.
+Protheon is a local macOS app for one user. It runs the `claude`, `codex` and `agy` CLIs in sandboxes and keeps one shared chat history.
 
 ## Before you write code
 1. Read the GitHub issue you were given, with its comments. It is the scope.
@@ -10,7 +10,7 @@ Samut is a local macOS app for one user. It runs the `claude`, `codex` and `agy`
 ## Never
 - Weaken a sandbox rule, a permission list, a CSP or a path check. If a rule cannot be met, stop and ask.
 - Add a runtime dependency or a build step.
-- Create `.agents`, `.agent`, `_agents` or `_agent` in this repository. Samut refuses to run Gemini in a folder that has one.
+- Create `.agents`, `.agent`, `_agents` or `_agent` in this repository. Protheon refuses to run Gemini in a folder that has one.
 - Use `innerHTML`, `outerHTML`, `insertAdjacentHTML` or `document.write`.
 - Edit a migration that is already in `main`. Add a new one at the end of `migrations`.
 - Read or change `~/Library/Application Support/Samut/`. It holds the user's real chats.

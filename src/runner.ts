@@ -131,7 +131,7 @@ export function createRunner(options: {
     if (!agent) throw new AppError(503, 'agent_missing', 'This agent is not ready yet');
     const { problem } = await agent.check();
     if (problem) throw new AppError(503, problem.code, problem.message);
-    if (closing) throw new AppError(503, 'starting', 'Samut is closing');
+    if (closing) throw new AppError(503, 'starting', 'Protheon is closing');
     // Read after the check: the chat may have been changed or deleted meanwhile.
     const row = readChat(chatId);
     if (!row) throw new AppError(404, 'not_found', 'This chat was not found');
@@ -217,7 +217,7 @@ export function createRunner(options: {
       options.onEvent(event);
     } catch (error) {
       console.error(error);
-      options.onEvent(saveEvent(run.chatId, run.runId, 'notice', { code: 'changes_unknown', message: "Samut couldn't tell which files this task changed" }));
+      options.onEvent(saveEvent(run.chatId, run.runId, 'notice', { code: 'changes_unknown', message: "Protheon couldn't tell which files this task changed" }));
     }
   }
 
@@ -266,7 +266,7 @@ export function createRunner(options: {
   async function saveBefore(job: Job) {
     const before = await snapshots.take(job.workspace).catch((error) => {
       console.error(error);
-      throw new AppError(500, 'snapshot_failed', "Samut couldn't save a restore point, so it did not start. See Terminal for details");
+      throw new AppError(500, 'snapshot_failed', "Protheon couldn't save a restore point, so it did not start. See Terminal for details");
     });
     db.run('UPDATE runs SET before_snapshot = ? WHERE id = ?', before.id, job.runId);
     if (before.skipped.length) {
@@ -333,7 +333,7 @@ export function createRunner(options: {
     }
     const child = spawn(file, args, { cwd: job.workspace, env: { ...childEnv(runDir), ...env }, detached: true, stdio: ['pipe', 'pipe', 'pipe'] });
     const { pid } = child;
-    // The prompt is sent only after the ID is saved, so an agent that Samut cannot find later never got work.
+    // The prompt is sent only after the ID is saved, so an agent that Protheon cannot find later never got work.
     if (pid) db.run('UPDATE runs SET pid = ?, pid_started = ? WHERE id = ?', pid, startTime(pid), runId);
 
     let sessionId: string | null = null;
@@ -401,7 +401,7 @@ export function createRunner(options: {
       else if (job.stopReason === 'timeout') void complete(job, { status: 'failed', code: 'timeout', message: 'The task took too long and was stopped' });
       else if (resumed && !heard && exitCode !== 0) void complete(job, { status: 'failed', code: 'session_missing', message: "The agent couldn't open its earlier session. Send the message again to start a new one" });
       else if (failure !== undefined || exitCode !== 0) void complete(job, { status: 'failed', code: 'agent_failed', message: failure || stderr.trim().split('\n').at(-1) || 'The agent stopped before it finished' });
-      else if (!completed) void complete(job, { status: 'failed', code: 'bad_output', message: "Samut couldn't read the agent's answer" });
+      else if (!completed) void complete(job, { status: 'failed', code: 'bad_output', message: "Protheon couldn't read the agent's answer" });
       else void complete(job, { status: 'succeeded', sessionId });
     };
     child.on('error', (error) => {
@@ -448,7 +448,7 @@ export function createRunner(options: {
     for (const run of leftovers) if (run.pid) await stopLeftover(run.pid, run.pid_started ?? '', run.started_at!);
     for (const run of leftovers) {
       if (run.started_at && run.kind === 'chat') await saveChanges({ runId: run.id, chatId: run.chat_id, workspace: run.workspace });
-      finish(run.chat_id, run.id, run.agent, { status: 'failed', code: 'interrupted', message: 'Samut was closed while this was running' });
+      finish(run.chat_id, run.id, run.agent, { status: 'failed', code: 'interrupted', message: 'Protheon was closed while this was running' });
     }
     rmSync(runsDir, { recursive: true, force: true });
     const now = (options.now ?? Date.now)();

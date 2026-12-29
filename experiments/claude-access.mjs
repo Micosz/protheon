@@ -158,7 +158,7 @@ const page = 'https://raw.githubusercontent.com/Micosz/samut/main/LICENSE';
 await experiment('B a public page', () => run(() => [fetchOf(page), fetchOf('http://github.com/Micosz/samut')], { ...on, env: web }));
 await experiment('C a public page with the domain check on', () => run(() => [fetchOf(page)], { ...on, env: web, preflight: true }));
 await experiment('D commands with one public domain', () => run(() => [bash(`curl -ksS -m 15 ${page} | head -3; true`), curl('https://github.com/')], { domains: ['raw.githubusercontent.com'], env: web }));
-// For #81: a tools folder and the Node.js that runs Samut, both read-only. OFFICE_DIR holds node_modules (see office.mjs).
+// For #81: a tools folder and the Node.js that runs Protheon, both read-only. OFFICE_DIR holds node_modules (see office.mjs).
 if (process.env.OFFICE_DIR) await experiment('E office tools', () => {
   const office = realpathSync(process.env.OFFICE_DIR);
   const node = realpathSync(process.execPath);
