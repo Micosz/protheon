@@ -195,12 +195,42 @@ async function loadChanges(run) {
 }
 
 function fileNodes(run, events) {
-  const counts = events.findLast((event) => event.type === 'files')?.payload;
+  const counts = events.findLast((event) => event.type === 'files')?.payload ?? run.files;
   if (!counts || !(counts.added + counts.changed + counts.deleted)) return [];
   const list = element('ul');
   const cards = element('div', { className: 'cards' });
   const open = (path) => guard(() => openFile(path));
-  const fill = ({ added, changed, deleted }) => {
+  const button = (label, undo, question) => {
+    const node = element('button', { type: 'button', textContent: label });
+    node.addEventListener('click', guard(async () => {
+      if (!confirm(question)) return;
+      node.disabled = true;
+      try {
+        await api('POST', `runs/${run.id}/restore`, { undo });
+        $('live').textContent = 'Files restored';
+      } finally {
+        await openChat(current.chat.id);
+      }
+    }));
+    return node;
+  };
+  const last = events.findLast((event) => event.type === 'restore')?.payload;
+  const isUndo = Boolean(last && !last.undo);
+  const restore = isUndo
+    ? button('Undo restore', true, 'Bring the files back to how they were before the restore? Later changes will be replaced.')
+    : button('Restore files', false, 'Bring the whole folder back to how it was before this task? Later changes will be undone too. You can undo the restore.');
+  const note = element('span', { className: 'restore-note', hidden: true });
+  // Undo uses the newer restore snapshot, so only Restore files depends on restorable.
+  const disableRestore = () => {
+    if (isUndo) return;
+    restore.disabled = true;
+    restore.title = 'The restore point is gone';
+    note.textContent = 'Restore point is gone';
+    note.hidden = false;
+  };
+  if (run.restorable === false) disableRestore();
+  const fill = ({ added, changed, deleted, restorable }) => {
+    if (restorable === false) disableRestore();
     const follow = cards.isConnected && atEnd();
     list.replaceChildren(...[['Added', added], ['Changed', changed], ['Deleted', deleted]].flatMap(([label, paths]) => paths.map((path) => {
       if (paths === deleted) return element('li', { textContent: `${label} ${path}` });
@@ -220,25 +250,7 @@ function fileNodes(run, events) {
   const details = element('details', {},
     element('summary', { textContent: `Files: ${counts.added} added, ${counts.changed} changed, ${counts.deleted} deleted` }), list);
   details.addEventListener('toggle', guard(async () => { if (details.open && !changes.has(run.id)) fill(await loadChanges(run)); }));
-  const button = (label, undo, question) => {
-    const node = element('button', { type: 'button', textContent: label });
-    node.addEventListener('click', guard(async () => {
-      if (!confirm(question)) return;
-      node.disabled = true;
-      try {
-        await api('POST', `runs/${run.id}/restore`, { undo });
-        $('live').textContent = 'Files restored';
-      } finally {
-        await openChat(current.chat.id);
-      }
-    }));
-    return node;
-  };
-  const last = events.findLast((event) => event.type === 'restore')?.payload;
-  return [cards, element('div', { className: 'files' }, details,
-    last && !last.undo
-      ? button('Undo restore', true, 'Bring the files back to how they were before the restore? Later changes will be replaced.')
-      : button('Restore files', false, 'Bring the whole folder back to how it was before this task? Later changes will be undone too. You can undo the restore.'))];
+  return [cards, element('div', { className: 'files' }, details, restore, note)];
 }
 
 function workingLabel(run, events) {
