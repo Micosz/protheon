@@ -172,20 +172,19 @@ void main() {
   }
   c += pow(max(dot(normalize(vec3(-g * 9., 1.)), normalize(vec3(-.42, .5, .75))), 0.), 70.) * mix(.28, .32, night) * (1. - shallow * .8);
 
-  // Chat opens a clean paper channel down the middle while keeping calm lagoon margins and top waterline.
+  // Chat opens a solid, clean paper channel down the middle while keeping calm lagoon margins.
   if (scene.x > .001) {
     float cx = abs(p.x - wide * .5);
-    float edgeFade = smoothstep(column * .84, column + .18, cx);
-    float topWater = (1. - smoothstep(.02, .12, p.y)) * (.24 + glow * .18);
-    float chatPaper = clamp(1. - max(edgeFade, topWater), 0., 1.);
-    vec3 margin = mix(c, paperCol, mix(.28, .18, night));
-    vec3 chatColor = mix(margin, paperCol, chatPaper * mix(.96, .95, night));
+    float edgeFade = smoothstep(column, column + .15, cx);
+    float chatPaper = 1. - edgeFade;
+    vec3 margin = mix(c, paperCol, mix(.24, .16, night));
+    vec3 chatColor = mix(margin, paperCol, chatPaper);
     c = mix(c, chatColor, scene.x);
   }
-  // All work gathers the lagoon into a top banner that feathers softly into paper below.
+  // All work gathers the lagoon into a top banner that feathers cleanly into solid paper below.
   if (scene.y > .001) {
-    float workPaper = smoothstep(bannerH * .72, bannerH + .14, p.y);
-    vec3 workColor = mix(c, paperCol, workPaper * mix(.97, .96, night));
+    float workPaper = smoothstep(bannerH * .76, bannerH + .1, p.y);
+    vec3 workColor = mix(c, paperCol, workPaper);
     c = mix(c, workColor, scene.y);
   }
 
@@ -345,7 +344,8 @@ export function createWater(canvas, greeting) {
       leaves.set([side * span + Math.sin(clock * 0.09 + i * 1.9) * 0.025, wrapped + Math.cos(clock * 0.11 + i * 2.7) * 0.018, i * 2.3 + Math.sin(clock * 0.13 + i) * 0.4, 0.024 + (i % 3) * 0.008], i * 4);
     }
     const half = Math.min(span * 0.4, 0.62);
-    const colHalf = Math.min(span * 0.44, 370 / high);
+    // Cover the full 45rem reading column plus padding so water never bleeds under chat text.
+    const colHalf = Math.min(span * 0.52, 396 / high);
     gl.viewport(0, 0, w, h);
     gl.scissor(open === 1 ? Math.max(0, left - 80) * scale : 0, 0, w, h); // Nothing shows under the side bar. It moves up to 80 points in a frame.
     gl.uniform2f(places.size, w, h);
@@ -474,6 +474,7 @@ export function createWater(canvas, greeting) {
       if (page === 'home') toScroll = 0;
       await begin();
       target = 1;
+      if (page !== 'home') { open = 1; ring = -1; }
       for (const one of fish) one.until = 0;
       wake();
     },
