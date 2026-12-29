@@ -50,6 +50,7 @@ const files: Record<string, [string, string]> = {
   '/app.js': ['app.js', 'text/javascript; charset=utf-8'],
   '/render.js': ['render.js', 'text/javascript; charset=utf-8'],
   '/find.js': ['find.js', 'text/javascript; charset=utf-8'],
+  '/usage.js': ['usage.js', 'text/javascript; charset=utf-8'],
   '/water.js': ['water.js', 'text/javascript; charset=utf-8'],
   '/figures.js': ['figures.js', 'text/javascript; charset=utf-8'],
   '/fonts/newsreader.woff2': ['fonts/newsreader.woff2', 'font/woff2'],
