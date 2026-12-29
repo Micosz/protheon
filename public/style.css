@@ -219,6 +219,9 @@ body.entering #nav { translate: -100% 0; }
 .editor textarea:focus-visible { outline-offset: -2px; }
 .editor .notice { margin: 0; }
 .editor .actions { font: 1rem/1.5 var(--body); letter-spacing: 0; }
+.editor .check { font: .87rem/1.5 var(--body); letter-spacing: 0; }
+.editor .check:has(:disabled) { color: var(--faint); }
+.restored { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; font: 1rem/1.5 var(--body); letter-spacing: 0; }
 .replaced { margin-bottom: 44px; padding-left: 16px; border-left: 2px solid var(--rule); }
 .replaced > summary { color: var(--faint); font-size: .87rem; }
 .replaced[open] > summary { margin-bottom: 24px; }
