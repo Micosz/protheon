@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 // @ts-ignore: a plain browser module
-import { quotaWarning } from '../public/composer.js';
+import { fileWord, matching, quotaWarning, quoted } from '../public/composer.js';
 
 const now = 1_000_000;
 const window = (usedPercent: number, resetsAt: number | null = now + 1, minutes = 300) => ({ minutes, usedPercent, resetsAt });
@@ -47,4 +47,37 @@ test('a closed warning stays away until the window resets or the limit is reache
   assert.equal(again(95, { until: now, full: false }), true);
   assert.equal(again(100, { until: now + 1, full: false }), true);
   assert.equal(again(100, { until: now + 1, full: true }), false);
+});
+
+test('the file being typed is found at the caret', () => {
+  /** `|` is the caret. The answer is the part that will be replaced, its folder and its name. */
+  const word = (text: string, entered = '') => {
+    const caret = text.indexOf('|');
+    const plain = text.replace('|', '');
+    const found = fileWord(plain, caret, entered);
+    return found && [plain.slice(found.start, found.end), found.folder, found.name];
+  };
+  assert.deepEqual(word('@|'), ['@', '', '']);
+  assert.deepEqual(word('read @no| and stop'), ['@no', '', 'no']);
+  assert.deepEqual(word('แก้@|'), ['@', '', '']);
+  assert.deepEqual(word('แก้@|ให้หน่อย'), ['@', '', '']); // The sentence that follows stays.
+  assert.deepEqual(word('ดู@งาน/บัน|'), ['@งาน/บัน', 'งาน', 'บัน']);
+  assert.deepEqual(word('@src/ru|'), ['@src/ru', 'src', 'ru']);
+  assert.deepEqual(word('@src/deep/|'), ['@src/deep/', 'src/deep', '']);
+  assert.deepEqual(word('@sr|c/runner.ts, please'), ['@src/runner.ts', '', 'sr']);
+  assert.deepEqual(word('`a.ts` แล้ว @b|'), ['@b', '', 'b']);
+  assert.deepEqual(word('ถาม@ทีมแล้ว@b|'), ['@b', '', 'b']);
+  assert.deepEqual(word('@node_modules/@types/no|'), ['@node_modules/@types/no', 'node_modules/@types', 'no']);
+  assert.deepEqual(word('@icon@2|'), ['@icon@2', '', 'icon@2']);
+  for (const text of ['mark@example.com|', '1@|', 'no word|', '@a |', '@a\n|', '|@a']) assert.equal(word(text), null, text);
+  assert.deepEqual(word('ดู @my files/a|', 'my files/'), ['@my files/a', 'my files', 'a']);
+  assert.equal(word('ดู @my files/a |', 'my files/'), null);
+  assert.equal(word('ดู @my fil|', 'my files/'), null);
+});
+
+test('names that start with the typed part come first, and a backtick in a name is kept', () => {
+  const items = ['docs', 'src', 'My-docs.md', 'Docs.md'].map((name) => ({ name }));
+  assert.deepEqual(matching(items, 'DOC').map(({ name }: { name: string }) => name), ['docs', 'Docs.md', 'My-docs.md']);
+  assert.deepEqual(matching(items, ''), items);
+  assert.deepEqual([quoted('งาน/a b.md'), quoted('a`b.md')], ['`งาน/a b.md`', '``a`b.md``']);
 });
