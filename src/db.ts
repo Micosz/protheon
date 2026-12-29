@@ -121,6 +121,15 @@ CREATE TABLE new_agent_state (
 INSERT INTO new_agent_state SELECT * FROM agent_state;
 DROP TABLE agent_state;
 ALTER TABLE new_agent_state RENAME TO agent_state;
+`, `
+CREATE TABLE projects (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  workspace TEXT NOT NULL,
+  instructions TEXT NOT NULL,
+  created_at INTEGER NOT NULL
+) STRICT;
+ALTER TABLE chats ADD COLUMN project_id TEXT REFERENCES projects(id) ON DELETE SET NULL;
 `];
 
 function inTransaction<T>(sql: DatabaseSync, work: () => T): T {

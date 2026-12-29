@@ -12,6 +12,7 @@ How to build v1. The [spec (#1, Thai)](https://github.com/Micosz/samut/issues/1)
 | Notebook | Samut's own record of every message in a chat. It is the source of truth |
 | Session | An agent's private conversation, resumed by ID. Disposable: it can be rebuilt from the notebook |
 | Workspace | The one folder a chat's agents may work in |
+| Project | A named group of chats, with a folder for its new chats and instructions for all of them |
 | Run | One agent process answering one message |
 | Snapshot | Saved workspace files, taken before a run that can write |
 | Lease | The file that says which device is using Samut |
@@ -45,12 +46,21 @@ The entry point is a function, `startServer(options)`. Options that exist only i
 PRAGMA foreign_keys = ON;
 PRAGMA journal_mode = WAL;
 
+CREATE TABLE projects (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  workspace TEXT NOT NULL,
+  instructions TEXT NOT NULL,
+  created_at INTEGER NOT NULL
+) STRICT;
+
 CREATE TABLE chats (
   id TEXT PRIMARY KEY,
   title TEXT NOT NULL,
   workspace TEXT NOT NULL,
   network INTEGER NOT NULL DEFAULT 0 CHECK (network IN (0, 1)),
   starred INTEGER NOT NULL DEFAULT 0 CHECK (starred IN (0, 1)),
+  project_id TEXT REFERENCES projects(id) ON DELETE SET NULL,
   created_at INTEGER NOT NULL,
   updated_at INTEGER NOT NULL
 ) STRICT;
@@ -133,13 +143,16 @@ JSON in and out, with camelCase field names. Errors are `{"error":{"code":"...",
 | `POST /api/status` | Checks the agents again, then returns the same as `GET` |
 | `GET /api/skills` | `{skills: [{name, description}]}`, read from disk each time |
 | `GET /api/chats?q=` | List, newest activity first. `q` searches titles and messages |
-| `POST /api/chats` | `{title?, workspace?}` |
+| `POST /api/chats` | `{title?, workspace?, projectId?}`. Without `workspace` it uses the project's folder |
 | `GET /api/chats/:id` | Chat, messages, runs, saved run events, `latestEventId`, and `live`: the text that is being written now |
 | `GET /api/chats/:id/files?path=` | `{more, entries}` of one folder in the workspace, at most 1,000 |
 | `GET /api/chats/:id/file?path=` | `{text}` (null when it is not text), or the bytes of a PNG, JPEG, GIF or WebP |
 | `GET /api/chats/:id/preview?path=` | An HTML file, with the policy in section 8 |
-| `PATCH /api/chats/:id` | `{title?, network?, starred?, workspace?}`. `workspace` can change only before the first run, or when the folder is missing |
+| `PATCH /api/chats/:id` | `{title?, network?, starred?, projectId?, workspace?}`. `projectId` is null for no project, and moving a chat keeps its folder. `workspace` can change only before the first run, or when the folder is missing |
 | `DELETE /api/chats/:id` | Deletes history, attachments and run folders. Deletes the snapshots only if no other chat uses that workspace. Never deletes the workspace. 409 while a run is active |
+| `GET`, `POST /api/projects` | List, or create from `{name, workspace?, instructions?}` |
+| `PATCH /api/projects/:id` | The same fields. A new folder is only for new chats |
+| `DELETE /api/projects/:id` | Deletes the name and the instructions. Its chats and its folder stay |
 | `POST /api/chats/:id/messages` | `{agent, model?, effort?, text, attachmentIds?}` → 202 `{runId}` |
 | `POST /api/chats/:id/review` | `{agent, model?, effort?}` → 202 `{runId}` |
 | `POST /api/chats/:id/attachments` | Raw body, with URL-encoded `X-File-Name` → 201 `{attachment}` |
@@ -168,7 +181,7 @@ JSON in and out, with camelCase field names. Errors are `{"error":{"code":"...",
 | 500 | `internal`, `restore_failed`, `backup_failed` |
 | 503 | `starting`, `agent_missing`, `agent_signed_out`, `sandbox_failed` |
 
-Limits: message 200,000 characters, attachment 25 MB, 10 attachments per message, title 200 characters. `model` must match `^[A-Za-z0-9._\[\]-]{1,64}$`; when absent, the CLI chooses. `effort` is `low`, `medium`, `high`, `xhigh` or `max`; the page offers the levels that the model has.
+Limits: message 200,000 characters, attachment 25 MB, 10 attachments per message, title and project name 200 characters, project instructions 16,000 (the limit in the Claude app). `model` must match `^[A-Za-z0-9._\[\]-]{1,64}$`; when absent, the CLI chooses. `effort` is `low`, `medium`, `high`, `xhigh` or `max`; the page offers the levels that the model has.
 
 Run `errorCode` values: `interrupted`, `timeout`, `agent_failed`, `bad_output`, `session_missing`, `snapshot_failed`, `sandbox_failed`, `workspace_missing`, `model_locked`.
 
@@ -219,6 +232,8 @@ Current user message:
 ```
 
 JSON encoding is required so a message cannot fake the end of the records. Leave the header out when there are no unseen messages.
+
+**Project instructions** come first in the prompt, with every message and review. An agent's session may have begun before they were changed or the chat was moved, so they are not sent only once. Chats of one project share a folder, so their runs take turns.
 
 **Long history:** the records may use up to 100,000 characters. If they do not fit, keep the first unseen user message and as many recent whole messages as fit. Write the complete records to `history.jsonl` in the run folder, which the agent may read, and name that file in the prompt. Show in the chat how many messages were left out. No extra model call is made. If the newest record alone is too long, put it only in the file.
 
@@ -417,7 +432,7 @@ An agent out of quota gives the run status `quota_exhausted`. Show the reset tim
 
 The live database never sits in a synced folder. A backup is made with `VACUUM INTO` a local temporary file, checked with `PRAGMA integrity_check`, copied under a temporary name, then renamed to `samut-<time>-<backup-id>.sqlite`. Inside it, record its ID, its parent backup ID and the device name. Keep the newest 14.
 
-Backups hold chats, runs and messages. Remove `run_events` from the copy before saving it. Backups do not hold attachments, workspaces, snapshots or sign-ins. They are not encrypted, and the settings page must say so.
+Backups hold projects, chats, runs and messages. Remove `run_events` from the copy before saving it. Backups do not hold attachments, workspaces, snapshots or sign-ins. They are not encrypted, and the settings page must say so.
 
 **Lease:** `samut-lease.json` in the backup folder holds `{deviceId, deviceName, heartbeatAt, released, term}`. Each takeover raises `term`, so a device ignores a lower one: it is an old heartbeat that arrived late. Refresh it every 60 seconds and release it on a clean exit after a final backup. With no backup folder, there is no lease.
 

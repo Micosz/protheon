@@ -23,6 +23,7 @@ export function listSkills(home: string): Skill[] {
   const add = (name: string, folder: string, root?: string) => {
     try {
       const real = realpathSync.native(folder);
+      if (root && relative(root, real).startsWith('..')) return; // Only the plugin's own files are copied for the agent.
       const text = readFileSync(join(real, 'SKILL.md'), 'utf8');
       if (!found.has(name) && field(text, 'user-invocable') !== 'false') found.set(name, { name, description: field(text, 'description'), folder: real, root: root ?? real });
     } catch {} // Not a skill.
@@ -38,9 +39,7 @@ export function listSkills(home: string): Skill[] {
     if (typeof plugin?.name !== 'string') continue;
     const root = realpathSync.native(path);
     const listed = [plugin.skills ?? []].flat().map((folder) => join(root, String(folder)));
-    for (const folder of [...folders(join(root, 'skills')), ...listed.flatMap((path) => [path, ...folders(path)])]) {
-      if (!relative(root, folder).startsWith('..')) add(`${plugin.name}:${basename(folder)}`, folder, root);
-    }
+    for (const folder of [...folders(join(root, 'skills')), ...listed.flatMap((path) => [path, ...folders(path)])]) add(`${plugin.name}:${basename(folder)}`, folder, root);
   }
   return [...found.values()];
 }

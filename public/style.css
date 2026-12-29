@@ -97,9 +97,13 @@ input:not([type=radio], [type=checkbox]), select { min-height: 36px; padding: 4p
 #chats [aria-current] { background: var(--pale); font-weight: 600; }
 [data-theme=dark] #chats [aria-current] { background: var(--rule); }
 #chats .icon { position: absolute; inset: 0 3px auto auto; opacity: 0; }
-#chats li:is(:hover, :focus-within) .icon:enabled { opacity: 1; }
-#chats li:is(:hover, :focus-within) button:not(.icon) { padding-right: 40px; }
+#chats li:is(:hover, :focus-within) > .icon:enabled { opacity: 1; }
+#chats li:is(:hover, :focus-within) > button:not(.icon) { padding-right: 40px; }
 @media (hover: none) { #chats .icon:enabled { opacity: 1; } #chats li button:not(.icon) { padding-right: 40px; } }
+#chats .projects h2 { display: flex; align-items: center; justify-content: space-between; padding: 6px 3px 2px 12px; }
+#chats .projects .add { position: static; opacity: 1; font-size: 1.2rem; }
+#chats .projects svg { width: 18px; height: 18px; }
+#chats .projects li ul { margin-left: 17px; padding-left: 6px; border-left: 1px solid var(--rule); }
 #chats .notice { padding: 14px 12px; }
 #setup { display: grid; gap: 8px; max-height: 40vh; overflow-y: auto; padding: 12px; border-top: 1px solid var(--rule); font-size: .87rem; }
 #agent-problems { display: grid; gap: 12px; }
@@ -151,7 +155,7 @@ body:is(.nav-peek, .nav-open) #nav { transition-property: translate, box-shadow;
 .menu > div { position: absolute; right: 0; top: calc(100% + 8px); display: grid; min-width: 13rem; padding: 6px; background: var(--ground); border: 1px solid var(--rule); border-radius: 12px; box-shadow: 0 12px 36px var(--shade); }
 .menu > div button { border-color: transparent; border-radius: 7px; text-align: left; }
 .menu > div button:hover:not(:disabled) { background: var(--soft); border-color: transparent; }
-#delete { color: var(--bad); }
+#delete, #project-delete { color: var(--bad); }
 
 #lease, #missing { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; width: min(var(--column), 100% - 32px); margin: 0 auto 10px; padding: 10px 16px; background: var(--ground); border: 1px solid var(--water); border-radius: 12px; position: relative; z-index: 2; }
 .retry { display: flex; flex-wrap: wrap; gap: 8px; }
@@ -387,8 +391,11 @@ dialog form { display: grid; gap: 12px; }
 dialog h2 { font: 400 2.1rem/1.2 var(--serif); letter-spacing: -.02em; }
 dialog h3 { margin-top: 12px; font: 500 1.3rem/1.3 var(--serif); }
 dialog label { display: block; }
-#title-field, #workspace-field { display: grid; gap: 6px; }
+#title-field, #workspace-field, #project-field { display: grid; gap: 6px; }
 dialog input:not([type=radio], [type=checkbox]) { width: 100%; }
+dialog :is(textarea, select) { width: 100%; }
+dialog textarea { padding: 8px 12px; border: 1px solid var(--edge); border-radius: 8px; background: var(--ground); resize: vertical; }
+#project-delete { margin-right: auto; }
 .pick { display: flex; gap: 8px; }
 .pick button { flex: none; }
 #theme { display: flex; flex-wrap: wrap; gap: 4px 20px; margin: 0; padding: 0; border: 0; }

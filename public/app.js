@@ -14,8 +14,9 @@ const tools = {
 const native = window.webkit?.messageHandlers?.samut; // Only inside Samut.app.
 const active = (run) => run?.status === 'running' || run?.status === 'queued';
 let current = null; // The open chat, as sent by GET /api/chats/:id. Null on the first page.
-let draft = { folder: '', network: false, files: [] }; // For the chat that the first message will create.
+let draft = { project: null, folder: '', network: false, files: [] }; // For the chat that the first message will create.
 let chats = [];
+let projects = [];
 let agents = [];
 let agent = 'claude';
 let readOnly = false;
@@ -100,29 +101,59 @@ function groupOf(chat) {
   return ages.find(([limit]) => days <= limit)[1];
 }
 
+const projectOf = (chat) => projects.find(({ id }) => id === chat.projectId);
+
+function chatNode(chat) {
+  const button = element('button', { type: 'button' }, element('span', { textContent: chat.title }));
+  if (chat.id === current?.chat.id) button.setAttribute('aria-current', 'true');
+  if (chat.active) button.append(workingMark());
+  button.addEventListener('click', guard(async () => {
+    await openChat(chat.id);
+    if (document.body.classList.contains('nav-peek') && !$('search').hidden) await closeSearch();
+  }));
+  const remove = iconButton('bin', 'Delete chat', `Delete “${chat.title}”`, guard(() => deleteChat(chat)));
+  remove.disabled ||= Boolean(chat.active);
+  return element('li', {}, button, remove);
+}
+const workingMark = () => element('i', { className: 'zero', title: 'Working', role: 'img', ariaLabel: 'Working' });
+function iconButton(icon, title, ariaLabel, action) {
+  const button = element('button', { type: 'button', className: 'icon', title, ariaLabel, disabled: readOnly });
+  button.append($(icon).content.cloneNode(true));
+  button.addEventListener('click', action);
+  return button;
+}
+
+/** The open project shows its chats. */
+function projectsNode() {
+  const open = current ? current.chat.projectId : draft.project;
+  const add = element('button', { type: 'button', className: 'icon add', title: 'New project', ariaLabel: 'New project', textContent: '+', disabled: readOnly });
+  add.addEventListener('click', () => editProject(null));
+  return element('section', { className: 'projects' }, element('h2', {}, 'Projects', add), element('ul', {}, ...projects.map((project) => {
+    const mine = chats.filter((chat) => chat.projectId === project.id);
+    const button = element('button', { type: 'button', ariaExpanded: String(project.id === open) }, $('case').content.cloneNode(true), element('span', { textContent: project.name }));
+    if (!current && project.id === open) button.setAttribute('aria-current', 'true');
+    if (project.id !== open && mine.some((chat) => chat.active)) button.append(workingMark());
+    button.addEventListener('click', guard(() => goHome(project)));
+    return element('li', {}, button, iconButton('pencil', 'Edit project', `Edit “${project.name}”`, () => editProject(project)),
+      ...(project.id === open && mine.length ? [element('ul', {}, ...mine.map(chatNode))] : []));
+  })));
+}
+
 let searches = 0;
 async function loadChats() {
   const request = ++searches;
   const query = $('search').value.trim();
-  const { chats: found } = await api('GET', `chats${query ? `?q=${encodeURIComponent(query)}` : ''}`);
+  const [{ chats: found }, saved] = await Promise.all([api('GET', `chats${query ? `?q=${encodeURIComponent(query)}` : ''}`), api('GET', 'projects')]);
   if (request !== searches) return;
+  projects = saved.projects;
   if (!query) chats = found;
+  const listed = query ? found : found.filter((chat) => chat.starred || !chat.projectId); // The others are under their project.
   const groups = new Map();
-  for (const chat of [...found.filter((item) => item.starred), ...found.filter((item) => !item.starred)]) {
-    const button = element('button', { type: 'button' }, element('span', { textContent: chat.title }));
-    if (chat.id === current?.chat.id) button.setAttribute('aria-current', 'true');
-    if (chat.active) button.append(element('i', { className: 'zero', title: 'Working', role: 'img', ariaLabel: 'Working' }));
-    button.addEventListener('click', guard(async () => {
-      await openChat(chat.id);
-      if (document.body.classList.contains('nav-peek') && !$('search').hidden) await closeSearch();
-    }));
-    const remove = element('button', { type: 'button', className: 'icon', title: 'Delete chat', ariaLabel: `Delete “${chat.title}”`, disabled: readOnly || Boolean(chat.active) });
-    remove.append($('bin').content.cloneNode(true));
-    remove.addEventListener('click', guard(() => deleteChat(chat)));
+  for (const chat of [...listed.filter((item) => item.starred), ...listed.filter((item) => !item.starred)]) {
     const name = groupOf(chat);
-    groups.set(name, [...groups.get(name) ?? [], element('li', {}, button, remove)]);
+    groups.set(name, [...groups.get(name) ?? [], chatNode(chat)]);
   }
-  $('chats').replaceChildren(...[...groups].map(([name, items]) => element('section', {}, element('h2', { textContent: name }), element('ul', {}, ...items))));
+  $('chats').replaceChildren(...(query ? [] : [projectsNode()]), ...[...groups].map(([name, items]) => element('section', {}, element('h2', { textContent: name }), element('ul', {}, ...items))));
   if (!found.length) $('chats').append(element('p', { className: 'notice', textContent: query ? 'No chat has these words' : 'No chats yet' }));
 }
 
@@ -360,7 +391,8 @@ function draw() {
   const follow = atEnd();
   const opened = new Set([...log.querySelectorAll('details')].flatMap((node, i) => (node.open ? [i] : [])));
   $('title').textContent = chat.title;
-  $('workspace').textContent = ownFolder(chat.workspace) ? 'Its own folder in ~/Samut' : chat.workspace;
+  const project = projectOf(chat);
+  $('workspace').textContent = (project ? `${project.name} · ` : '') + (ownFolder(chat.workspace) ? `${chat.workspace === project?.workspace ? 'The project folder' : 'Its own folder'} in ~/Samut` : chat.workspace);
   $('workspace').title = chat.workspace;
   $('star').setAttribute('aria-pressed', chat.starred);
   log.replaceChildren(...runs.map(runNode));
@@ -370,7 +402,7 @@ function draw() {
   $('missing').hidden = !chat.workspaceMissing;
   $('reveal').hidden = !native || chat.workspaceMissing;
   $('delete').disabled = readOnly || runs.some(active);
-  for (const id of ['rename', 'star', 'choose-folder']) $(id).disabled = readOnly;
+  for (const id of ['rename', 'star', 'move', 'choose-folder']) $(id).disabled = readOnly;
   if (readOnly) log.querySelectorAll('.retry button, .files > button').forEach((button) => { button.disabled = true; });
 }
 
@@ -404,7 +436,8 @@ function drawComposer() {
   }));
   $('pdf-hint').hidden = !files.some((file) => /\.pdf$/i.test(file.name));
   const folder = current ? current.chat.workspace : draft.folder;
-  $('folder-name').textContent = !folder ? 'New folder' : ownFolder(folder) ? 'Its own folder' : folder.split('/').at(-1);
+  const project = projectOf(current ? current.chat : { projectId: draft.project });
+  $('folder-name').textContent = !folder ? 'New folder' : ownFolder(folder) ? (folder === project?.workspace ? 'Project folder' : 'Its own folder') : folder.split('/').at(-1);
   $('folder').title = folder || 'Samut will make a new folder in ~/Samut. Click to choose one of yours.';
   $('network').checked = current ? current.chat.network : draft.network;
   for (const id of ['network', 'attach', 'folder']) $(id).disabled = readOnly;
@@ -497,11 +530,14 @@ function sheet(small, text, action) {
   $('sheets').append(item);
 }
 function openWater() {
+  const project = projectOf({ projectId: draft.project });
+  const latest = project ? chats.filter((chat) => chat.projectId === project.id) : chats;
+  $('greeting').textContent = project?.name ?? 'What shall we write today?';
   $('sheets').replaceChildren();
-  $('sheets').setAttribute('aria-label', chats.length ? 'Latest chats' : 'Ideas to start with');
-  for (const { id, title, updatedAt } of chats.slice(0, 6)) sheet(new Date(updatedAt).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' }), title, () => openChat(id));
-  if (!chats.length) for (const idea of ideas) sheet('Try this', idea.trim(), () => { $('text').value = idea; $('text').focus(); fit(); drawComposer(); });
-  $('count').textContent = chats.length ? `${chats.length} ${chats.length === 1 ? 'chat' : 'chats'}, kept on this computer` : 'Claude, Codex and Gemini in one notebook';
+  $('sheets').setAttribute('aria-label', latest.length ? 'Latest chats' : 'Ideas to start with');
+  for (const { id, title, updatedAt } of latest.slice(0, 6)) sheet(new Date(updatedAt).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' }), title, () => openChat(id));
+  if (!latest.length) for (const idea of ideas) sheet('Try this', idea.trim(), () => { $('text').value = idea; $('text').focus(); fit(); drawComposer(); });
+  $('count').textContent = latest.length ? `${latest.length} ${latest.length === 1 ? 'chat' : 'chats'}${project ? ' in this project' : ', kept on this computer'}` : project ? 'No chats in this project yet' : 'Claude, Codex and Gemini in one notebook';
   water ??= createWater($('water'));
   if (!water) return;
   $('home').classList.add('drawn');
@@ -569,7 +605,10 @@ async function whenReady() {
   }
 }
 
-async function goHome() {
+/** The first page, or the page of a project. */
+async function goHome(project = null) {
+  if (project) Object.assign(draft, { project: project.id, folder: project.workspace });
+  else if (draft.project) Object.assign(draft, { project: null, folder: '' });
   loading++;
   stream?.close();
   current = null;
@@ -720,17 +759,22 @@ $('panel-reveal').addEventListener('click', guard(() => native.postMessage({ do:
 
 /* Folders and names */
 
+/** Finder and Terminal often add quotes around a copied path. */
+const readPath = (id) => $(id).value.trim().replace(/^(['"])(.*)\1$/, '$2');
+
 let saveDialog = null;
 function ask(heading, field, value, save) {
   saveDialog = save;
   $('dialog-title').textContent = heading;
   $('title-field').hidden = field !== 'title';
   $('workspace-field').hidden = field !== 'workspace';
+  $('project-field').hidden = field !== 'project';
   const input = $(`chat-${field}`);
   input.value = value;
   $('dialog-problem').textContent = '';
   $('chat-dialog').showModal();
-  input.select();
+  if (field === 'project') input.focus();
+  else input.select();
 }
 $('dialog-cancel').addEventListener('click', () => $('chat-dialog').close());
 $('chat-dialog').addEventListener('submit', async (event) => {
@@ -738,8 +782,7 @@ $('chat-dialog').addEventListener('submit', async (event) => {
   const submit = $('chat-dialog').querySelector('[type=submit]');
   submit.disabled = true;
   try {
-    // Finder and Terminal often add quotes around a copied path.
-    await saveDialog($('title-field').hidden ? $('chat-workspace').value.trim().replace(/^(['"])(.*)\1$/, '$2') : $('chat-title').value);
+    await saveDialog(!$('title-field').hidden ? $('chat-title').value : !$('project-field').hidden ? $('chat-project').value : readPath('chat-workspace'));
     $('chat-dialog').close();
   } catch (error) {
     $('dialog-problem').textContent = error.message;
@@ -780,13 +823,64 @@ $('reveal').addEventListener('click', guard(() => native.postMessage({ do: 'reve
 /** Samut.app sends these: "open folder" or a folder dropped on its Dock icon, and a click on a notification. */
 window.addEventListener('samut-folder', guard(async ({ detail }) => {
   if (readOnly || document.querySelector('dialog[open]')) return;
-  if (current) await goHome();
+  if (current || draft.project) await goHome();
   await setFolder(detail);
   $('text').focus();
 }));
 window.addEventListener('samut-chat', guard(({ detail }) => openChat(detail)));
 
-$('new-chat').addEventListener('click', guard(goHome));
+$('new-chat').addEventListener('click', guard(() => goHome()));
+$('move').addEventListener('click', () => {
+  const { id, projectId } = current.chat;
+  $('chat-project').replaceChildren(new Option('No project', ''), ...projects.map((project) => new Option(project.name, project.id)));
+  ask('Move to a project', 'project', projectId ?? '', async (value) => {
+    await api('PATCH', `chats/${id}`, { projectId: value || null });
+    await openChat(id);
+  });
+});
+
+let editing = null; // The project in the dialog. Null for a new one.
+function editProject(project) {
+  editing = project;
+  $('project-title').textContent = project ? 'Edit project' : 'New project';
+  $('project-name').value = project?.name ?? '';
+  $('project-instructions').value = project?.instructions ?? '';
+  $('project-workspace').value = project?.workspace ?? '';
+  $('project-delete').hidden = !project;
+  $('project-problem').textContent = '';
+  $('project-dialog').showModal();
+}
+async function changeProject(action) {
+  const buttons = $('project-dialog').querySelectorAll('.actions button');
+  buttons.forEach((button) => { button.disabled = true; });
+  try {
+    await action();
+    $('project-dialog').close();
+  } catch (error) {
+    $('project-problem').textContent = error.message;
+  } finally {
+    buttons.forEach((button) => { button.disabled = false; });
+  }
+}
+$('project-cancel').addEventListener('click', () => $('project-dialog').close());
+$('project-dialog').addEventListener('submit', (event) => {
+  event.preventDefault();
+  void changeProject(async () => {
+    const { project } = await api(editing ? 'PATCH' : 'POST', editing ? `projects/${editing.id}` : 'projects',
+      { name: $('project-name').value, instructions: $('project-instructions').value, workspace: readPath('project-workspace') });
+    if (!editing || (!current && draft.project === project.id)) return goHome(project);
+    await loadChats();
+    draw();
+  });
+});
+$('project-delete').addEventListener('click', () => {
+  if (!confirm(`Delete the project “${editing.name}” and its instructions? Its chats and the files in its folder stay.`)) return;
+  void changeProject(async () => {
+    await api('DELETE', `projects/${editing.id}`);
+    if (current) await openChat(current.chat.id);
+    else await goHome();
+  });
+});
 $('rename').addEventListener('click', () => {
   const { id, title } = current.chat;
   ask('Rename chat', 'title', title, async (value) => {
@@ -811,10 +905,10 @@ $('network').addEventListener('change', guard(async () => {
     await openChat(id); // Always show what is really saved.
   }
 }));
-async function deleteChat({ id, title }) {
+async function deleteChat({ id, title, projectId }) {
   if (!confirm(`Delete “${title}” and its whole history? The files in its folder stay.`)) return;
   await api('DELETE', `chats/${id}`);
-  if (current?.chat.id === id) await goHome();
+  if (current?.chat.id === id) await goHome(projectOf({ projectId }));
   else await loadChats();
 }
 $('delete').addEventListener('click', guard(() => deleteChat(current.chat)));
@@ -898,6 +992,7 @@ $('composer').addEventListener('submit', guard(async (event) => {
   if (!text.trim() || sending || $('send').disabled) return;
   if (!agents.some((item) => item.name === agent && item.available)) throw new Error('No agent is ready yet. The bottom of the sidebar says what to do');
   const choice = { agent, ...chosen[agent] };
+  closeSkills();
   sending = true;
   drawComposer();
   let id = current?.chat.id;
@@ -906,10 +1001,10 @@ $('composer').addEventListener('submit', guard(async (event) => {
     let attachmentIds;
     if (id) attachmentIds = current.attachments.filter((file) => !file.runId).map((file) => file.id);
     else {
-      const { chat } = await api('POST', 'chats', { title: titleFrom(text), workspace: draft.folder });
+      const { chat } = await api('POST', 'chats', { title: titleFrom(text), workspace: draft.folder, projectId: draft.project });
       id = chat.id;
       const { files, network } = draft;
-      draft = { folder: '', network: false, files: [] };
+      draft = { project: null, folder: '', network: false, files: [] };
       if (network) await api('PATCH', `chats/${id}`, { network });
       attachmentIds = [];
       for (const file of files) attachmentIds.push((await upload(id, file)).attachment.id);
@@ -1167,7 +1262,7 @@ $('open-settings').addEventListener('click', () => {
 });
 $('settings-close').addEventListener('click', () => $('settings').close());
 $('settings').addEventListener('submit', inSettings(async () => {
-  const backupFolder = $('backup-folder').value.trim().replace(/^(['"])(.*)\1$/, '$2');
+  const backupFolder = readPath('backup-folder');
   showSettings(await api('PUT', 'settings', { backupFolder, dailyBackup: $('daily').checked }));
   showLease((await api('GET', 'status')).lease);
   $('live').textContent = 'Saved';

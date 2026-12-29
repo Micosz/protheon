@@ -24,6 +24,7 @@ function makeSkills(home: string) {
   write(join(plugin, 'skills', 'more', 'extra', 'SKILL.md'), skill('extra'));
   write(join(plugin, 'shared.md'), 'shared');
   write(join(home, 'outside', 'SKILL.md'), skill('not part of the plugin'));
+  symlinkSync(join(home, 'outside'), join(plugin, 'skills', 'linked'));
   for (const [name, on] of [['on', true], ['off', false]] as const) {
     write(join(claude, 'market', name, '.claude-plugin', 'plugin.json'), JSON.stringify({ name }));
     write(join(claude, 'market', name, 'skills', 'go', 'SKILL.md'), skill(`${on}`));
