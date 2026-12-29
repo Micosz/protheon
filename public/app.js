@@ -1,5 +1,6 @@
 import { renderText } from './render.js';
 import { findText } from './find.js';
+import { sumUsage, usageOfRuns } from './usage.js';
 import { createWater } from './water.js';
 import { createFigures } from './figures.js';
 import { quotaWarning } from './composer.js';
@@ -327,6 +328,8 @@ function answerNodes(run, events, messages) {
     const foot = element('footer', {}, copyButton(() => answer.text, 'Copy answer'));
     if (latest && run.kind === 'chat') foot.append(reviewButton(run));
     foot.append(branchButton(run));
+    const used = current.used.get(run.id);
+    if (used) foot.append(element('small', { textContent: tokens(used), title: tokens(used, whole) }));
     nodes.push(foot);
   }
   return nodes;
@@ -349,6 +352,20 @@ function branchButton(run) {
     }
   }));
   return button;
+}
+
+const [short, whole] = [new Intl.NumberFormat('en', { notation: 'compact' }), new Intl.NumberFormat('en')];
+const tokens = ({ inputTokens, outputTokens }, number = short, cached = 0) =>
+  `${number.format(inputTokens)} read${cached ? ` (${number.format(cached)} from cache)` : ''} · ${number.format(outputTokens)} written`;
+function drawUsage() {
+  const { runs, used } = current;
+  const { agents: users, total, missing } = sumUsage(runs, used);
+  const line = (name, one) => element('p', { title: one ? tokens(one, whole, one.cachedInputTokens) : '' }, element('b', { textContent: name }),
+    element('span', { textContent: one ? tokens(one, short, one.cachedInputTokens) : 'not reported' }));
+  $('usage').hidden = !users.length;
+  $('usage-list').replaceChildren(...users.map((user) => line(names[user.agent], user.used)),
+    ...(users.filter((user) => user.used).length > 1 ? [line('Total', total)] : []),
+    ...(missing ? [element('p', { className: 'notice', textContent: `${missing} ${missing === 1 ? 'task' : 'tasks'} did not report usage` })] : []));
 }
 
 function reviewButton(run) {
@@ -434,11 +451,13 @@ function draw() {
   $('workspace').textContent = (project ? `${project.name} · ` : '') + (ownFolder(chat.workspace) ? `${chat.workspace === project?.workspace ? 'The project folder' : 'Its own folder'} in ~/Samut` : chat.workspace);
   $('workspace').title = chat.workspace;
   $('star').setAttribute('aria-pressed', chat.starred);
+  current.used = usageOfRuns(runs, current.events);
   log.replaceChildren(...runs.map(runNode));
   log.querySelectorAll('details').forEach((node, i) => { node.open = opened.has(i); });
   if (follow) log.scrollTop = log.scrollHeight;
   findAgain();
   drawRail();
+  drawUsage();
   $('missing').hidden = !chat.workspaceMissing;
   $('reveal').hidden = !native || chat.workspaceMissing;
   $('delete').disabled = readOnly || runs.some(active);
@@ -474,7 +493,7 @@ function textBlocks() {
   const walker = document.createTreeWalker($('log'), NodeFilter.SHOW_TEXT);
   while (walker.nextNode()) {
     const { parentElement: parent } = walker.currentNode;
-    if (parent.closest('button, header, .time, article > h2, .working, .files, summary span')) continue;
+    if (parent.closest('button, header, footer, .time, article > h2, .working, .files, summary span')) continue;
     const block = parent.closest('p, h3, h4, h5, h6, li, th, td, pre, summary');
     if (block !== last) blocks.push([]);
     last = block;

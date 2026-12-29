@@ -162,6 +162,9 @@ body:is(.nav-peek, .nav-open) #nav { transition-property: translate, box-shadow;
 .menu > div button:hover:not(:disabled) { background: var(--soft); border-color: transparent; }
 #open-find { display: flex; align-items: center; justify-content: space-between; }
 #delete, #project-delete { color: var(--bad); }
+#usage { width: min(25rem, 100vw - 60px); margin-top: 6px; padding: 10px 14px 8px; border-top: 1px solid var(--rule); font-size: .87rem; }
+#usage h2 { margin-bottom: 4px; color: var(--faint); font-size: .8rem; font-weight: 500; }
+#usage-list p:not(.notice) { display: grid; grid-template-columns: 4rem 1fr; padding: 2px 0; }
 
 #lease, #missing { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; width: min(var(--column), 100% - 32px); margin: 0 auto 10px; padding: 10px 16px; background: var(--ground); border: 1px solid var(--water); border-radius: 12px; position: relative; z-index: 2; }
 .retry { display: flex; flex-wrap: wrap; gap: 8px; }
@@ -295,7 +298,8 @@ article > .retry { margin-bottom: 14px; }
 .card { display: grid; text-align: left; min-width: 13rem; max-width: 100%; padding: 14px 18px; border-radius: 3px; background: var(--ground); box-shadow: 0 8px 22px -8px var(--shade); }
 .card strong { font: 500 1.15rem/1.3 var(--serif); }
 .card span { color: var(--faint); font-size: .8rem; }
-article > footer { display: flex; align-items: center; gap: 4px; margin-left: -8px; }
+article > footer { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin-left: -8px; }
+article > footer small { margin-left: auto; color: var(--faint); font-size: .8rem; font-variant-numeric: tabular-nums; }
 
 /* Words in the open chat */
 #find { position: absolute; z-index: 3; right: 36px; top: 64px; display: flex; align-items: center; gap: 2px; padding: 5px; background: var(--ground); border: 1px solid var(--rule); border-radius: 99px; box-shadow: 0 12px 36px var(--shade); }
