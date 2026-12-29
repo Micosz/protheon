@@ -159,6 +159,7 @@ JSON in and out, with camelCase field names. Errors are `{"error":{"code":"...",
 | `GET /api/chats/:id/preview?path=` | An HTML file, with the policy in section 8 |
 | `PATCH /api/chats/:id` | `{title?, network?, starred?, projectId?, workspace?}`. `projectId` is null for no project, and moving a chat keeps its folder. `workspace` can change only before the first run, or when the folder is missing |
 | `DELETE /api/chats/:id` | Deletes history, attachments and run folders. Deletes the snapshots only if no other chat uses that workspace. Never deletes the workspace. 409 while a run is active |
+| `POST /api/chats/:id/fork` | `{upToRunId?}` → 201 `{chat}`. A new chat with a copy of the finished runs, up to and including that one. See section 6 |
 | `GET`, `POST /api/projects` | List, or create from `{name, workspace?, instructions?}` |
 | `PATCH /api/projects/:id` | The same fields. A new folder is only for new chats |
 | `DELETE /api/projects/:id` | Deletes the name and the instructions. Its chats and its folder stay |
@@ -243,6 +244,8 @@ Current user message:
 JSON encoding is required so a message cannot fake the end of the records. Leave the header out when there are no unseen messages.
 
 **Project instructions** come first in the prompt, with every message and review. An agent's session may have begun before they were changed or the chat was moved, so they are not sent only once. Chats of one project share a folder, so their runs take turns.
+
+**Branches:** a branch copies the finished runs of a chat in `rowid` order, with their messages (same `seq`) and sent attachments, under new IDs. A failed run and its retries keep their shared `prompt_seq`, so a retried partial answer stays left out. The branch keeps the workspace and project. It starts without `agent_state`, so each agent's first message there carries the whole copied history. Not copied: `run_events`, snapshots and `run_files` (files are restored from the first chat), attachments not sent yet, the star, and the network switch, which starts off.
 
 **Long history:** the records may use up to 100,000 characters. If they do not fit, keep the first unseen user message and as many recent whole messages as fit. Write the complete records to `history.jsonl` in the run folder, which the agent may read, and name that file in the prompt. Show in the chat how many messages were left out. No extra model call is made. If the newest record alone is too long, put it only in the file.
 
@@ -437,6 +440,8 @@ Use one bare Git repository per workspace under `snapshots/`. `experiments/snaps
 ## 10. Quota
 
 An agent out of quota gives the run status `quota_exhausted`. Show the reset time if known and offer two buttons: wait, or send the same message to the other agent. Never switch or retry automatically. Both use the retry request, which reuses the saved user message instead of adding a duplicate. If quota cannot be read, show "unknown" and still allow a run.
+
+The page warns above the message box when the chosen agent has used 80% or more of a limit (`quotaWarning` in `public/composer.js`). It names the fullest window and offers the ready agent that has used the least, if that is under 80%, or else one whose usage is unknown. The button only changes the choice of agent. A closed warning stays away until its window resets or the app closes, but comes back when the limit is reached. A window whose reset time has passed is ignored.
 
 ## 11. Backup and devices
 
