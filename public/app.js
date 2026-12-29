@@ -992,6 +992,7 @@ $('composer').addEventListener('submit', guard(async (event) => {
   if (!text.trim() || sending || $('send').disabled) return;
   if (!agents.some((item) => item.name === agent && item.available)) throw new Error('No agent is ready yet. The bottom of the sidebar says what to do');
   const choice = { agent, ...chosen[agent] };
+  closeSkills();
   sending = true;
   drawComposer();
   let id = current?.chat.id;
