@@ -131,6 +131,7 @@ JSON in and out, with camelCase field names. Errors are `{"error":{"code":"...",
 | `GET /api/quota` | Quota of each agent, or null. Separate because reading it can take seconds |
 | `GET /api/models` | The models each agent offers, each with its family, version, effort levels and whether the plan locks it. Empty when its CLI does not say |
 | `POST /api/status` | Checks the agents again, then returns the same as `GET` |
+| `GET /api/skills` | `{skills: [{name, description}]}`, read from disk each time |
 | `GET /api/chats?q=` | List, newest activity first. `q` searches titles and messages |
 | `POST /api/chats` | `{title?, workspace?}` |
 | `GET /api/chats/:id` | Chat, messages, runs, saved run events, `latestEventId`, and `live`: the text that is being written now |
@@ -220,6 +221,10 @@ Current user message:
 JSON encoding is required so a message cannot fake the end of the records. Leave the header out when there are no unseen messages.
 
 **Long history:** the records may use up to 100,000 characters. If they do not fit, keep the first unseen user message and as many recent whole messages as fit. Write the complete records to `history.jsonl` in the run folder, which the agent may read, and name that file in the prompt. Show in the chat how many messages were left out. No extra model call is made. If the newest record alone is too long, put it only in the file.
+
+**Skills:** a message that starts with `/name` chooses a skill. `src/skills.ts` finds the skills in `~/.claude/skills/`, in `~/.claude/skills/synced/` (Claude Code downloads those of the user's claude.ai account there, in a normal terminal session), and in enabled plugins, named `plugin:skill`. Never list a workspace's skills: its files are not trusted.
+
+Claude Code itself still starts with `--safe-mode`, which loads no skills. Instead Samut copies the skill, or its whole plugin, and the skills it names into the run folder. The prompt says which `SKILL.md` to read. So a skill is only text: its hooks, `allowed-tools`, `!` commands, MCP servers and sub-agents never run or load, and what it asks for happens inside the same sandbox. It works the same for every agent. Links inside a skill are not copied, because they could lead to any file. Later messages in the chat get fresh copies, since the run folder is deleted after each run. Reviews get none. **[tested]** with Claude Code 2.1.358 on Linux.
 
 ## 7. Agent adapters
 
