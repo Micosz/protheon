@@ -4,7 +4,7 @@ import { createServer, type IncomingMessage, type ServerResponse } from 'node:ht
 import type { AddressInfo } from 'node:net';
 import { join } from 'node:path';
 import { isUtf8 } from 'node:buffer';
-import type { AgentName, Agents, AgentStatus } from './agent.ts';
+import type { AgentModel, AgentName, Agents, AgentStatus } from './agent.ts';
 import { createAttachments } from './attachments.ts';
 import { createBackups } from './backup.ts';
 import { openDb } from './db.ts';
@@ -27,6 +27,8 @@ export type ServerOptions = {
   maxSnapshotFile?: number;
   deviceName?: string;
   leaseMs?: number;
+  /** The server takes sign-ins and shows its page, but still checks the agents. Until then the API answers `starting`. */
+  onListen?(loginUrl: string): void;
   onRunEnd?(run: { chatId: string; title: string; status: string }): void;
 };
 
@@ -40,7 +42,7 @@ const headers = {
 };
 /** A page made by an agent. It gets an origin of its own, so it cannot use Samut, and no way to load or send anything. */
 const previewPolicy = "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; base-uri 'none'; form-action 'none'; frame-ancestors 'self'";
-const themes = ['light', 'dark', 'auto'];
+const looks: Record<string, string[]> = { theme: ['light', 'dark', 'auto'], sidebar: ['open', 'closed'] }; // The first is the default.
 const files: Record<string, [string, string]> = {
   '/': ['index.html', 'text/html; charset=utf-8'],
   '/app.js': ['app.js', 'text/javascript; charset=utf-8'],
@@ -86,8 +88,8 @@ function readModel(value: unknown): string | null {
   return value;
 }
 
-function readOptions({ model, effort }: Record<string, unknown>, agent: AgentName) {
-  if (effort !== undefined && effort !== '' && !['low', 'medium', 'high', 'xhigh', ...(agent === 'claude' ? ['max'] : [])].includes(String(effort))) throw bad('That effort level is not valid');
+function readOptions({ model, effort }: Record<string, unknown>) {
+  if (effort !== undefined && effort !== '' && !['low', 'medium', 'high', 'xhigh', 'max'].includes(String(effort))) throw bad('That effort level is not valid');
   return { model: readModel(model), effort: effort ? String(effort) : null };
 }
 
@@ -107,12 +109,14 @@ export async function startServer(options: ServerOptions) {
   const streams = new Set<ServerResponse>();
   let ready = false;
 
+  const readLooks = () => Object.fromEntries(Object.entries(looks).map(([key, [standard]]) => [key, db.get<{ value: string }>('SELECT value FROM settings WHERE key = ?', key)?.value ?? standard]));
   const statuses: Partial<Record<AgentName, AgentStatus>> = {};
+  const models: Partial<Record<AgentName, AgentModel[]>> = {};
   const checkAgents = () => Promise.all(Object.entries(options.agents).map(async ([name, agent]) => {
     statuses[name as AgentName] = await agent.check();
   }));
   const readStatus = () => ({
-    theme: db.get<{ value: string }>("SELECT value FROM settings WHERE key = 'theme'")?.value ?? 'light',
+    ...readLooks(),
     lease: lease.state(),
     agents: (['claude', 'codex'] as AgentName[]).map((name) => {
       const { version, problem } = statuses[name]
@@ -191,6 +195,12 @@ export async function startServer(options: ServerOptions) {
       case 'GET quota': // Apart from the status, because reading it can take seconds.
         return reply(200, Object.fromEntries(await Promise.all(Object.entries(options.agents)
           .map(async ([name, agent]) => [name, statuses[name as AgentName]?.problem ? null : await agent.quota()]))));
+      case 'GET models': // Apart from the status for the same reason.
+        return reply(200, Object.fromEntries(await Promise.all(Object.entries(options.agents).map(async ([key, agent]) => {
+          const name = key as AgentName;
+          if (!models[name] && !statuses[name]?.problem) models[name] = await agent.models() ?? undefined;
+          return [name, models[name] ?? []];
+        }))));
       case 'GET chats': {
         const query = `%${(url.searchParams.get('q') ?? '').slice(0, 200).replace(/[\\%_]/g, '\\$&')}%`;
         return reply(200, {
@@ -256,12 +266,12 @@ export async function startServer(options: ServerOptions) {
         if (body.text.length > 200_000) throw new AppError(413, 'too_large', 'The message is longer than 200,000 characters');
         const task = { type: 'message' as const, text: body.text, attachmentIds: body.attachmentIds ?? [] };
         const agent = readAgent(body.agent);
-        return reply(202, { runId: await runner.send(chat.id, agent, readOptions(body, agent), task) });
+        return reply(202, { runId: await runner.send(chat.id, agent, readOptions(body), task) });
       }
       case 'POST chats/:id/review': {
         const body = await readJson(req);
         const agent = readAgent(body.agent);
-        return reply(202, { runId: await runner.send(findChat(id!).id, agent, readOptions(body, agent), { type: 'review' }) });
+        return reply(202, { runId: await runner.send(findChat(id!).id, agent, readOptions(body), { type: 'review' }) });
       }
       case 'GET chats/:id/files':
         return reply(200, await listFiles(findChat(id!).workspace, url.searchParams.get('path')));
@@ -284,7 +294,7 @@ export async function startServer(options: ServerOptions) {
         const run = db.get<{ chat_id: string }>('SELECT chat_id FROM runs WHERE id = ?', id!);
         if (!run) throw new AppError(404, 'not_found', 'This task was not found');
         const agent = readAgent(body.agent);
-        return reply(202, { runId: await runner.send(run.chat_id, agent, readOptions(body, agent), { type: 'retry', runId: id! }) });
+        return reply(202, { runId: await runner.send(run.chat_id, agent, readOptions(body), { type: 'retry', runId: id! }) });
       }
       case 'POST runs/:id/stop':
         if (!db.get('SELECT 1 FROM runs WHERE id = ?', id!)) throw new AppError(404, 'not_found', 'This task was not found');
@@ -314,9 +324,9 @@ export async function startServer(options: ServerOptions) {
         return reply(200, await backups.status());
       }
       case 'PATCH settings': {
-        const { theme } = await readJson(req);
-        if (!themes.includes(theme as string)) throw bad('That theme is not valid');
-        db.run("INSERT INTO settings (key, value) VALUES ('theme', ?) ON CONFLICT DO UPDATE SET value = excluded.value", theme as string);
+        const changes = Object.entries(await readJson(req));
+        if (!changes.length || !changes.every(([key, value]) => Object.hasOwn(looks, key) && looks[key]!.includes(value as string))) throw bad('That setting is not valid');
+        for (const [key, value] of changes) db.run('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT DO UPDATE SET value = excluded.value', key, value as string);
         return reply(200, readStatus());
       }
       case 'POST backups':
@@ -352,7 +362,6 @@ export async function startServer(options: ServerOptions) {
   async function handle(req: IncomingMessage, res: ServerResponse) {
     const origin = `http://127.0.0.1:${port}`;
     if (req.headers.host !== `127.0.0.1:${port}`) throw new AppError(403, 'bad_host', 'The address is not valid');
-    if (!ready) throw new AppError(503, 'starting', 'Samut is starting');
     const url = new URL(req.url ?? '/', origin);
     const file = files[url.pathname];
     if (req.method === 'GET' && file) {
@@ -376,6 +385,7 @@ export async function startServer(options: ServerOptions) {
     const cookies = (req.headers.cookie ?? '').split(/;\s*/);
     if (!cookies.includes(`samut_${port}=${session}`)) throw new AppError(401, 'no_session', 'Open Samut again from Terminal');
     if (req.method !== 'GET' && req.headers.origin !== origin) throw new AppError(403, 'bad_origin', 'The request came from another web page');
+    if (!ready) throw new AppError(503, 'starting', 'Samut is starting');
     if (!url.pathname.startsWith('/api/')) throw new AppError(404, 'not_found', 'This page was not found');
     await api(req, res, url);
   }
@@ -393,6 +403,13 @@ export async function startServer(options: ServerOptions) {
   });
 
   let port = options.port;
+  const loginUrl = () => {
+    const now = Date.now();
+    for (const [token, expires] of tokens) if (expires < now) tokens.delete(token);
+    const token = randomBytes(32).toString('base64url');
+    tokens.set(token, now + TOKEN_LIFE);
+    return `http://127.0.0.1:${port}/login?t=${token}`;
+  };
   try {
     // The port comes before recovery: if it is taken, no process has been stopped.
     await new Promise<void>((resolve, reject) => {
@@ -401,6 +418,7 @@ export async function startServer(options: ServerOptions) {
       server.listen(options.port, '127.0.0.1', resolve);
     });
     port = (server.address() as AddressInfo).port;
+    options.onListen?.(loginUrl()); // The page shows that Samut is starting.
     await runner.recover();
     attachments.cleanUp();
     await checkAgents();
@@ -420,13 +438,7 @@ export async function startServer(options: ServerOptions) {
   let stopping: Promise<void> | undefined;
   return {
     port,
-    loginUrl() {
-      const now = Date.now();
-      for (const [token, expires] of tokens) if (expires < now) tokens.delete(token);
-      const token = randomBytes(32).toString('base64url');
-      tokens.set(token, now + TOKEN_LIFE);
-      return `http://127.0.0.1:${port}/login?t=${token}`;
-    },
+    loginUrl,
     stop: () => stopping ??= (async () => {
       ready = false;
       clearInterval(hourly);

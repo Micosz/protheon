@@ -46,6 +46,17 @@ else if (args[0] === 'auth') {
 else {
   let prompt = '';
   for await (const chunk of process.stdin.setEncoding('utf8')) prompt += chunk;
+  if (prompt.includes('"initialize"')) {
+    const model = (value, resolvedModel, displayName, description) => ({ value, resolvedModel, displayName, description, supportedEffortLevels: ['low', 'max'] });
+    print({ type: 'system', subtype: 'ui_invalidate' });
+    print({ type: 'control_response', response: { subtype: 'success', response: { models: [
+      model('default', 'claude-opus-5-5', 'Default (recommended)', 'Use the default model'),
+      model('opus', 'claude-opus-5-5', 'Opus', 'Opus 5.5 · For complex work · $4/$20 per Mtok'),
+      model('haiku', 'claude-haiku-5-5-20261001', 'Haiku', 'Haiku 5.5 · Fastest'),
+      model('new', 'claude-new-7', 'New', 'New 7 · Requires usage credits'),
+    ] } } });
+    process.exit();
+  }
   appendFileSync(join(folder, 'calls.jsonl'), `${JSON.stringify({ args, prompt, env: process.env, tmpExists: existsSync(process.env.TMPDIR) })}\n`);
   const resumed = args.find((arg) => arg.startsWith('--resume='))?.slice(9);
   if (mode === 'no-session' && resumed) {

@@ -9,6 +9,8 @@ export type AgentProblem = {
 export type AgentStatus = { version: string | null; problem?: AgentProblem };
 /** Window lengths differ by plan, so they are shown as the CLI reports them. */
 export type Quota = { exhausted: boolean; windows: { minutes: number; usedPercent: number; resetsAt: number | null }[] };
+/** `family` and `version` are for people, `id` is for the CLI. `standard` is the one it uses when none is chosen. */
+export type AgentModel = { id: string; family: string; version: string; about: string; efforts: string[]; standard: boolean };
 /** What one run may touch. */
 export type RunAccess = { workspace: string; runDir: string; network: boolean; attachments: string[]; readOnly: boolean };
 export type Agent = {
@@ -16,6 +18,8 @@ export type Agent = {
   check(): Promise<AgentStatus>;
   /** Null when it cannot be read. */
   quota(): Promise<Quota | null>;
+  /** The models this account can choose, newest first in each family. Null when they cannot be read. */
+  models(): Promise<AgentModel[] | null>;
   command(run: RunAccess & { sessionId: string | null; model: string | null; effort: string | null }): { file: string; args: string[]; env?: Record<string, string>; cleanUp?: () => void };
   parse(line: unknown): AgentOutput[];
 };

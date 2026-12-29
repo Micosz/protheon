@@ -92,6 +92,19 @@ test('Claude needs a plan account and a folder it can protect', async (t) => {
   assert.deepEqual(app.calls(), []);
 });
 
+test('the models come from the CLI, with their versions and the older ones', async (t) => {
+  const app = await startClaude(t);
+  const { claude, codex } = (await app.request('GET', 'models')).body;
+  assert.deepEqual(claude.slice(0, 2), [
+    { id: 'claude-opus-5-5', family: 'Opus', version: '5.5', about: 'For complex work', efforts: ['low', 'max'], standard: true },
+    { id: 'claude-opus-5', family: 'Opus', version: '5', about: 'For complex work', efforts: ['low', 'max'], standard: false },
+  ]);
+  assert.deepEqual(claude.slice(2).map((model: any) => `${model.id} ${model.version}`),
+    ['claude-opus-4-8 4.8', 'claude-opus-4-7 4.7', 'claude-haiku-5-5-20261001 5.5', 'claude-haiku-4-5 4.5', 'claude-new-7 7']);
+  assert.equal(claude.at(-1).about, 'Requires usage credits');
+  assert.deepEqual(codex, []);
+});
+
 test('a lost session is rebuilt, and quota comes from the last answer', async (t) => {
   const app = await startClaude(t);
   const chat = await app.createChat();

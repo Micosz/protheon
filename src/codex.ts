@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSyn
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { join } from 'node:path';
-import type { Agent, AgentStatus, Quota, RunAccess } from './agent.ts';
+import type { Agent, AgentModel, AgentStatus, Quota, RunAccess } from './agent.ts';
 import { parseCodex } from './codex-output.ts';
 import { childEnv } from './process-group.ts';
 
@@ -130,11 +130,12 @@ export function createCodex(dataDir: string): Agent {
     }
   }
 
-  function quota(): Promise<Quota | null> {
-    const { promise, resolve } = Promise.withResolvers<Quota | null>();
+  /** Asks Codex's own server one thing. Null when it does not answer. */
+  function ask(method: string): Promise<any> {
+    const { promise, resolve } = Promise.withResolvers<any>();
     const child = spawn('codex', ['app-server'], { cwd: home, env: { ...childEnv(home), CODEX_HOME: home }, stdio: ['pipe', 'pipe', 'ignore'] });
     const timer = setTimeout(() => child.kill('SIGKILL'), 10_000);
-    const ask = (message: object) => child.stdin.write(`${JSON.stringify(message)}\n`);
+    const send = (message: object) => child.stdin.write(`${JSON.stringify(message)}\n`);
     child.stdin.on('error', () => {});
     child.on('error', () => resolve(null));
     child.on('close', () => { clearTimeout(timer); resolve(null); });
@@ -146,21 +147,38 @@ export function createCodex(dataDir: string): Agent {
         let message: any;
         try { message = JSON.parse(line); } catch { continue; }
         if (message.id === 1) {
-          ask({ method: 'initialized' });
-          ask({ id: 2, method: 'account/rateLimits/read' });
+          send({ method: 'initialized' });
+          send({ id: 2, method, params: {} });
         } else if (message.id === 2) {
-          resolve(message.result?.rateLimits ? readQuota(message.result) : null);
+          resolve(message.result ?? null);
           child.kill('SIGKILL');
         }
       }
     });
-    ask({ id: 1, method: 'initialize', params: { clientInfo: { name: 'samut', title: 'Samut', version: '0.1.0' } } });
+    send({ id: 1, method: 'initialize', params: { clientInfo: { name: 'samut', title: 'Samut', version: '0.1.0' } } });
     return promise;
+  }
+
+  async function quota(): Promise<Quota | null> {
+    const result = await ask('account/rateLimits/read');
+    return result?.rateLimits ? readQuota(result) : null;
+  }
+
+  async function models(): Promise<AgentModel[] | null> {
+    const list: any[] | undefined = (await ask('model/list'))?.data;
+    return list?.map(({ model, displayName, description, supportedReasoningEfforts, isDefault }) => {
+      const [, version = '', family = ''] = /^gpt-([\d.]+)(?:-(\w+))?$/.exec(model) ?? [];
+      return {
+        id: String(model), family: family ? family[0]!.toUpperCase() + family.slice(1) : version ? 'GPT' : String(displayName), version,
+        about: String(description ?? ''), efforts: (supportedReasoningEfforts ?? []).map((one: any) => one.reasoningEffort), standard: Boolean(isDefault),
+      };
+    }) ?? null;
   }
 
   return {
     check,
     quota,
+    models,
     parse: parseCodex,
     command: ({ sessionId, model, effort, ...access }) => ({
       file: 'codex',

@@ -15,7 +15,7 @@ void main() { gl_Position = vec4(vec2(gl_VertexID & 1, gl_VertexID >> 1) * 4. - 
 const fragment = `#version 300 es
 precision highp float;
 uniform vec2 size, pointer;
-uniform float time, open, night;
+uniform float time, open, night, origin, ring;
 uniform vec4 ripples[${RIPPLES}]; // place, age, strength
 uniform vec4 sheets[${SHEETS}]; // place and half size
 uniform float turns[${SHEETS}];
@@ -92,7 +92,7 @@ float slab(vec2 p, vec4 s, float a, float soft) {
 
 void main() {
   float unit = size.y;
-  vec2 p = vec2(gl_FragCoord.x, unit - gl_FragCoord.y) / unit;
+  vec2 p = vec2(gl_FragCoord.x, unit - gl_FragCoord.y) / unit - vec2(origin, 0);
   float wide = size.x / unit;
   vec2 g = slope(p);
   vec2 q = p + g * 1.15; // Where the floor seems to be, through the moving surface.
@@ -109,7 +109,7 @@ void main() {
   float light = net(q);
 
   float shade = 0.;
-  for (int i = 0; i < ${SHEETS}; i++) shade = max(shade, slab(q - vec2(.022, .05), sheets[i], turns[i], .045) * .5);
+  for (int i = 0; i < ${SHEETS}; i++) shade = max(shade, slab(q - vec2(.022, .05), sheets[i], turns[i], .045) * .5 * smoothstep(.6, 1., open));
   for (int i = 0; i < ${LEAVES}; i++) {
     vec2 d = turn(leaves[i].z) * (q - vec2(.012, .03) - leaves[i].xy) / leaves[i].w;
     shade = max(shade, (1. - smoothstep(.0, .5, length(vec2(d.x, abs(d.y) * 2.4)) - .6)) * .34);
@@ -160,10 +160,24 @@ void main() {
   c += pow(max(dot(normalize(vec3(-g * 9., 1.)), normalize(vec3(-.42, .5, .75))), 0.), 70.) * mix(.55, .2, night) * (1. - shallow * .8);
 
   // White frost lies over the page until the water is opened, and comes back when a chat takes its place.
-  float frost = .62 * cloud(p * 3.4 + 9.) + .2 * noise(p * 17.) + .3 * length((p - vec2(wide * .5, .45)) / vec2(wide, 1.)) - open * 1.12 + .06;
+  vec2 fromMiddle = p - vec2(wide * .5 - origin, .45);
+  float reach = length(fromMiddle / vec2(wide, 1.));
+  float melt = 0.;
+  if (ring >= 0.) { // While Samut opens, a brush draws a zero and the ice melts under it.
+    vec2 z = fromMiddle / min(1., wide * 1.3) * vec2(1.32, 1.) + (cloud(p * 7.) - .5) * .02;
+    float off = abs(length(z) - .25);
+    float along = fract(atan(-z.x, z.y) / 6.2832 + .5);
+    float brush = .034 + .016 * sin(along * 6.2832 + 1.) + .02 * (noise(p * 42.) - .5);
+    float ends = min(along + .06 * smoothstep(.96, 1., ring), ring - along + .06 * step(1., ring)); // Round, until they meet.
+    brush *= sqrt(clamp(ends / .03, 0., 1.));
+    melt = (1. - smoothstep(brush * .55, brush * 1.5 + .001, off)) * step(0., ends);
+    reach = off * 1.1;
+  }
+  float frost = .62 * cloud(p * 3.4 + 9.) + .2 * noise(p * 17.) + .3 * reach - open * 1.12 + .06 - melt * 1.1;
   if (frost > -.16) {
     vec3 paper = mix(vec3(1), vec3(.047, .082, .071), night);
     float crack = 1. - smoothstep(.0, .09, border(p * 9. + cloud(p * 5.) * 1.6, 1.));
+    if (ring >= 0.) paper = mix(paper, mix(vec3(.70, .90, .82), vec3(.10, .24, .20), night), (.62 * cloud(p * 2.2 + 4.) + .3 * noise(p * 31.) * cloud(p * 5.)) * (1. - .75 * crack) * (1. - open));
     float rim = smoothstep(-.16, .02, frost);
     c = mix(c, mix(paper, sun, .5 * night), rim * (.3 + .6 * crack));
     c = mix(c, paper, smoothstep(-.01, .1, frost));
@@ -191,8 +205,9 @@ export function createWater(canvas) {
     return null;
   }
   gl.useProgram(program);
+  gl.enable(gl.SCISSOR_TEST);
   const at = (name) => gl.getUniformLocation(program, name);
-  const places = Object.fromEntries(['size', 'pointer', 'time', 'open', 'night', 'ripples', 'sheets', 'turns', 'leaves', 'fish', 'wordAt'].map((name) => [name, at(name)]));
+  const places = Object.fromEntries(['size', 'pointer', 'time', 'open', 'night', 'origin', 'ring', 'ripples', 'sheets', 'turns', 'leaves', 'fish', 'wordAt'].map((name) => [name, at(name)]));
 
   const still = matchMedia('(prefers-reduced-motion: reduce)');
   const ripples = new Float32Array(RIPPLES * 4);
@@ -202,6 +217,7 @@ export function createWater(canvas) {
   const fish = Array.from({ length: FISH }, (_, i) => ({ x: i ? 0.8 : 0.2, y: 0.4, heading: i ? 3 : 0.3, stroke: i, speed: 0.05, toX: 0.5, toY: 0.5, until: 0 }));
   let sheets = [];
   let [wide, high] = [1, 1];
+  let left = 0; // How far the canvas reaches under the side bar.
   let showing = false;
   let ready = false;
   let frame = 0;
@@ -210,7 +226,10 @@ export function createWater(canvas) {
   let slow = 0;
   let open = 0;
   let target = 1;
+  let ring = -1; // How much of the zero is drawn, or -1 once the water is open.
   let clock = 4;
+  let night = 0;
+  let toNight = 0;
   let calm = 0; // Seconds since the reader did anything.
   let next = 0;
   let dropped = [0, 0];
@@ -236,7 +255,8 @@ export function createWater(canvas) {
 
   /** Reads where the page has put the sheets. */
   function measure() {
-    [wide, high] = [canvas.clientWidth, canvas.clientHeight];
+    left = -canvas.offsetLeft;
+    [wide, high] = [canvas.clientWidth - left, canvas.clientHeight];
     sheets = sheets.map(({ node }) => ({ node, x: node.offsetLeft + node.offsetWidth / 2, y: node.offsetTop + node.offsetHeight / 2, w: node.offsetWidth / 2, h: node.offsetHeight / 2, turn: Number(node.dataset.turn) }));
   }
 
@@ -283,7 +303,7 @@ export function createWater(canvas) {
 
   function draw(most) {
     const scale = Math.min(devicePixelRatio, most);
-    const [w, h] = [Math.round(wide * scale), Math.round(high * scale)];
+    const [w, h] = [Math.round((wide + left) * scale), Math.round(high * scale)];
     if (!w || !h) return;
     if (canvas.width !== w || canvas.height !== h) for (const each of [canvas, scene]) Object.assign(each, { width: w, height: h });
     const span = wide / high;
@@ -303,10 +323,14 @@ export function createWater(canvas) {
     }
     const half = Math.min(span * 0.4, 0.62);
     gl.viewport(0, 0, w, h);
+    gl.scissor(open === 1 ? Math.max(0, left - 80) * scale : 0, 0, w, h); // Nothing shows under the side bar. It moves up to 80 points in a frame.
     gl.uniform2f(places.size, w, h);
     gl.uniform2f(places.pointer, pointer.x, pointer.y);
     gl.uniform1f(places.time, clock);
     gl.uniform1f(places.open, open);
+    gl.uniform1f(places.night, night);
+    gl.uniform1f(places.origin, left / high);
+    gl.uniform1f(places.ring, ring);
     gl.uniform4fv(places.ripples, ripples);
     gl.uniform4fv(places.sheets, boxes);
     gl.uniform1fv(places.turns, turns);
@@ -325,16 +349,18 @@ export function createWater(canvas) {
     calm += dt;
     open = target ? Math.min(1, open + dt / 1.7) : Math.max(0, open - dt / 0.5);
     const flow = Math.min(1, Math.max(0, (RESTS_AFTER + 4 - calm) / 4));
+    night += (toNight - night) * (1 - Math.exp(-dt * 5));
     move(dt * flow);
-    const moving = open !== target || (target && flow > 0);
+    const moving = open !== target || ((target || ring >= 0) && flow > 0);
     draw(moving ? sharpness : 2);
+    if (open === 1) ring = -1;
     if (open === target) settled();
     if (moving && showing && !document.hidden) frame = requestAnimationFrame(step);
   }
   function wake() {
     calm = 0;
     if (!showing || document.hidden) return;
-    if (still.matches) { open = target; return draw(2); }
+    if (still.matches) { open = target; night = toNight; if (open) ring = -1; return draw(2); }
     if (frame) return;
     last = performance.now();
     frame = requestAnimationFrame(step);
@@ -343,7 +369,7 @@ export function createWater(canvas) {
   canvas.parentElement.addEventListener('pointermove', (event) => {
     if (still.matches) return;
     const box = canvas.getBoundingClientRect();
-    const [x, y] = [(event.clientX - box.left) / high, (event.clientY - box.top) / high];
+    const [x, y] = [(event.clientX - box.left - left) / high, (event.clientY - box.top) / high];
     pointer.toX = (x / (wide / high)) * 2 - 1;
     pointer.toY = y * 2 - 1;
     if (Math.hypot(x - dropped[0], y - dropped[1]) > 0.12) {
@@ -354,21 +380,40 @@ export function createWater(canvas) {
   });
   scene.addEventListener('webglcontextlost', () => { showing = false; canvas.hidden = true; });
   document.addEventListener('visibilitychange', wake);
-  new ResizeObserver(() => { if (showing) { measure(); wake(); draw(sharpness); } }).observe(canvas);
+  let size = 0;
+  new ResizeObserver(() => {
+    if (!showing) return;
+    measure();
+    wake();
+    // A new size empties the canvas. When only the side bar moves, the next frame is soon enough.
+    if (size !== (size = canvas.clientWidth * canvas.clientHeight) || still.matches) draw(sharpness);
+  }).observe(canvas.parentElement);
+
+  async function begin() {
+    if (!ready) {
+      ready = true;
+      await document.fonts.load('italic 500 560px Newsreader', 'Samut').catch(() => {});
+      writeWord();
+    }
+    if (showing) return;
+    [showing, open] = [true, 0];
+    const span = canvas.clientWidth / canvas.clientHeight;
+    fish.forEach((one, i) => Object.assign(one, { x: span * (i ? 0.72 : 0.24), y: i ? 0.42 : 0.5, until: 0 }));
+  }
 
   return {
+    /** Lies under ice, and melts a zero into it as far as this says, from 0 to 1. The next show() opens the water. */
+    async load(done) {
+      ring = done;
+      target = 0;
+      await begin();
+      measure();
+      wake();
+    },
     /** Floats these elements on the water. Each has its tilt, in degrees, in data-turn. */
     async show(nodes) {
-      if (!ready) {
-        ready = true;
-        await document.fonts.load('italic 500 560px Newsreader', 'Samut').catch(() => {});
-        writeWord();
-      }
-      if (!showing) {
-        [showing, target, open] = [true, 1, 0];
-        const span = canvas.clientWidth / canvas.clientHeight;
-        fish.forEach((one, i) => Object.assign(one, { x: span * (i ? 0.72 : 0.24), y: i ? 0.42 : 0.5, until: 0 }));
-      }
+      await begin();
+      target = 1;
       sheets = nodes.map((node) => ({ node }));
       measure();
       wake();
@@ -381,6 +426,11 @@ export function createWater(canvas) {
       setTimeout(() => settled(), 700); // A slow computer must not keep the chat waiting.
       wake();
     }),
+    /** A sheet has landed. */
+    land(node) {
+      const sheet = sheets.find((one) => one.node === node);
+      if (sheet && !still.matches) drop(sheet.x / high, sheet.y / high, 0.1);
+    },
     /** Typing sends rings from the message box, and the fish come to look. */
     nudge() {
       if (still.matches) return;
@@ -390,8 +440,9 @@ export function createWater(canvas) {
       wake();
     },
     theme(dark) {
-      gl.uniform1f(places.night, dark ? 1 : 0);
-      if (showing) wake();
+      toNight = dark ? 1 : 0;
+      if (!showing) night = toNight;
+      wake();
     },
   };
 }

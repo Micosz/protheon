@@ -12,9 +12,11 @@ if (args[0] === '--version') console.log('codex-cli 9.9.9');
 else if (args[0] === 'app-server') {
   const gone = mode === 'no-quota';
   process.stdin.setEncoding('utf8').on('data', (chunk) => {
-    for (const { id } of chunk.trim().split('\n').map((line) => JSON.parse(line))) {
+    for (const { id, method } of chunk.trim().split('\n').map((line) => JSON.parse(line))) {
       const window = { usedPercent: gone ? 100 : 7, windowDurationMins: 300, resetsAt: 1900000000 };
-      if (id) console.log(JSON.stringify({ id, result: id === 1 ? {} : { rateLimits: { primary: window, secondary: null, rateLimitReachedType: gone ? 'primary' : null } } }));
+      const model = { model: 'gpt-6.3-astra', displayName: 'GPT-6.3-Astra', description: 'Most capable', supportedReasoningEfforts: [{ reasoningEffort: 'low' }, { reasoningEffort: 'max' }], isDefault: true };
+      if (method === 'model/list') console.log(JSON.stringify({ id, result: { data: [model, { ...model, model: 'gpt-5.5', isDefault: false }, { ...model, model: 'odd', displayName: 'Odd', isDefault: false }] } }));
+      else if (id) console.log(JSON.stringify({ id, result: id === 1 ? {} : { rateLimits: { primary: window, secondary: null, rateLimitReachedType: gone ? 'primary' : null } } }));
     }
   });
 } else if (args[0] === 'login') process.exit(mode === 'signed-out' ? 1 : 0);

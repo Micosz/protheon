@@ -7,7 +7,27 @@ import { test, type TestContext } from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { startServer } from '../src/server.ts';
-import { client, start, tempFolder } from './helper.ts';
+import { fakeCodex } from './fake-agent.ts';
+import { client, start, tempFolder, testOptions } from './helper.ts';
+
+test('the page opens while the agents are still being checked', async (t) => {
+  const root = tempFolder(t);
+  let finishCheck = () => {};
+  const checked = new Promise<void>((resolve) => { finishCheck = resolve; });
+  const slow = { ...fakeCodex, check: async () => { await checked; return fakeCodex.check(); } };
+  let starting: ReturnType<typeof startServer>;
+  const url = await new Promise<string>((onListen) => { starting = startServer({ ...testOptions(root), agents: { codex: slow }, onListen }); });
+  t.after(async () => (await starting).stop());
+  const { port, origin } = new URL(url);
+  const app = await client(Number(port), url);
+  assert.equal((await fetch(origin)).status, 200);
+  const early = await app.request('GET', 'status');
+  assert.deepEqual([early.status, early.body.error.code], [503, 'starting']);
+  assert.equal((await fetch(`${origin}/api/status`)).status, 401);
+  finishCheck();
+  await starting!;
+  assert.equal((await app.request('GET', 'status')).status, 200);
+});
 
 test('a chat is saved, and a second message continues the same session', async (t) => {
   const app = await start(t);
@@ -190,9 +210,12 @@ test('chats can be searched, starred and sent with a thinking level', async (t) 
 
   assert.equal((await app.request('PATCH', `chats/${first.id}`, { starred: true })).body.chat.starred, true);
   assert.equal((await app.request('PATCH', `chats/${first.id}`, { title: 'ใหม่' })).body.chat.starred, true);
-  assert.equal((await app.send(first.id, 'x', { effort: 'max' })).status, 400); // Only Claude has it.
+  assert.equal((await app.send(first.id, 'x', { effort: 'huge' })).status, 400);
 
   assert.equal((await app.request('GET', 'status')).body.theme, 'light');
   assert.equal((await app.request('PATCH', 'settings', { theme: 'dark' })).body.theme, 'dark');
   assert.equal((await app.request('PATCH', 'settings', { theme: 'pink' })).status, 400);
+  assert.equal((await app.request('PATCH', 'settings', { sidebar: 'closed' })).body.sidebar, 'closed');
+  assert.deepEqual((({ theme, sidebar }) => [theme, sidebar])((await app.request('GET', 'status')).body), ['dark', 'closed']);
+  assert.equal((await app.request('PATCH', 'settings', { backupDir: '/' })).status, 400);
 });
