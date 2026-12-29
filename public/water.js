@@ -1,11 +1,16 @@
 /**
- * The first page's scene, in plain WebGL 2: a bright lagoon with the name on its floor.
- * The name comes from Proteus, the sea god who changes shape. Everything to read or press is on the page, over the water.
+ * The app's lagoon scene, in plain WebGL 2: a calm jade/moonlit lagoon that opens on the first page
+ * and flows behind the chat margins and All work banner. Everything to read or press stays on clean HTML above it.
  */
 const RIPPLES = 10;
 const LEAVES = 7;
 const FISH = 2;
 const RESTS_AFTER = 20; // Seconds without the reader. The water then lies still and nothing is drawn.
+const AURAS = {
+  claude: [0.85, 0.36, 0.16],
+  codex: [0.18, 0.42, 0.80],
+  gemini: [0.56, 0.32, 0.78],
+};
 
 const vertex = `#version 300 es
 void main() { gl_Position = vec4(vec2(gl_VertexID & 1, gl_VertexID >> 1) * 4. - 1., 0, 1); }`;
@@ -13,8 +18,9 @@ void main() { gl_Position = vec4(vec2(gl_VertexID & 1, gl_VertexID >> 1) * 4. - 
 // Everything is measured in heights of the scene, from its top left corner.
 const fragment = `#version 300 es
 precision highp float;
-uniform vec2 size, pointer;
-uniform float time, open, night, origin, ring;
+uniform vec2 size, pointer, scene;
+uniform float time, open, night, origin, ring, scroll, column;
+uniform vec4 aura; // rgb tint of the working agent, a strength
 uniform vec4 ripples[${RIPPLES}]; // place, age, strength
 uniform vec4 leaves[${LEAVES}]; // place, angle, half length
 uniform vec4 fish[${FISH}]; // place, heading, stroke of the tail
@@ -85,58 +91,74 @@ vec4 swimmer(vec2 p, vec4 f, vec3 main, vec3 patchy) {
 void main() {
   float unit = size.y;
   vec2 p = vec2(gl_FragCoord.x, unit - gl_FragCoord.y) / unit - vec2(origin, 0);
-  float wide = size.x / unit;
-  vec2 g = slope(p);
-  vec2 q = p + g * 1.15; // Where the floor seems to be, through the moving surface.
+  float wide = size.x / unit - origin;
+  float homeMix = clamp(1. - scene.x - scene.y, 0., 1.);
+  vec2 drift = vec2(0., scroll * (scene.x * .24 + scene.y * .16));
+  vec2 g = slope(p + drift * .5);
+  vec2 q = p + g * 1.15 + drift; // Where the floor seems to be, through the moving surface.
 
-  vec3 deep = mix(vec3(.045, .47, .39), vec3(.015, .13, .115), night);
-  vec3 mid = mix(vec3(.25, .72, .59), vec3(.03, .24, .20), night);
-  vec3 pale = mix(vec3(.895, .965, .925), vec3(.047, .082, .071), night);
-  vec3 sun = mix(vec3(.93, 1., .92), vec3(.30, .72, .60), night);
+  // Calmer emerald in Day so highlights don't glare, and lifted moonlit teal in Night so depth stays visible.
+  vec3 deep = mix(vec3(.032, .35, .30), vec3(.048, .24, .215), night);
+  vec3 mid = mix(vec3(.14, .54, .45), vec3(.095, .39, .345), night);
+  vec3 pale = mix(vec3(.885, .945, .912), vec3(.07, .128, .114), night);
+  vec3 sun = mix(vec3(.84, .95, .88), vec3(.45, .88, .78), night);
+  vec3 paperCol = mix(vec3(1.), vec3(.047, .082, .071), night);
+
+  float glow = aura.a * (.82 + .18 * sin(time * 2.1));
+  if (glow > .001) {
+    mid = mix(mid, mix(mid, aura.rgb, mix(.34, .52, night)), glow);
+    sun = mix(sun, mix(sun, aura.rgb * 1.15, .48), glow);
+  }
+
   float down = q.y + .05 * (noise(q * 2.3) - .5);
-  vec3 c = mix(deep, mid, smoothstep(-.1, .5, down));
-  c *= .9 + .2 * cloud(q * 3. + 2.);
-  float shallow = smoothstep(.34, .86, down);
+  vec3 c = mix(deep, mid, smoothstep(-.1, .55, down));
+  c *= .9 + .18 * cloud(q * 3. + 2.);
+  float bannerH = max(.11, .28 - scroll * .14);
+  float shallowHome = smoothstep(.34, .86, down);
+  float shallowChat = .16 + .18 * clamp(p.y, 0., 1.);
+  float shallowWork = smoothstep(bannerH * .45, bannerH + .14, p.y);
+  float shallow = shallowHome * homeMix + shallowChat * scene.x + shallowWork * scene.y;
   c = mix(c, pale, shallow);
   float light = net(q);
 
   float shade = 0.;
   for (int i = 0; i < ${LEAVES}; i++) {
-    vec2 d = turn(leaves[i].z) * (q - vec2(.012, .03) - leaves[i].xy) / leaves[i].w;
-    shade = max(shade, (1. - smoothstep(.0, .5, length(vec2(d.x, abs(d.y) * 2.4)) - .6)) * .34);
+    vec2 d = turn(leaves[i].z) * (p + g * 1.15 - vec2(.012, .03) - leaves[i].xy) / leaves[i].w;
+    shade = max(shade, (1. - smoothstep(.0, .5, length(vec2(d.x, abs(d.y) * 2.4)) - .6)) * .3);
   }
 
   shade *= 1. - .55 * shallow;
 
-  // The name stands on the floor as thick letters, seen from above its middle.
+  // The name stands on the floor as thick letters on the home page, fading out on other pages.
   vec2 w = (q - wordAt.xy) / wordAt.zw;
-  if (abs(w.x) < 1.25 && abs(w.y) < 1.4) {
+  if (homeMix > .01 && abs(w.x) < 1.25 && abs(w.y) < 1.4) {
     vec2 lean = (q - wordAt.xy) * .085 + vec2(-pointer.x, .55 - pointer.y) * .012;
-    shade = max(shade, textureLod(word, (w - vec2(.05, .2)) * .5 + .5, 4.5).r * .55);
+    shade = max(shade, textureLod(word, (w - vec2(.05, .2)) * .5 + .5, 4.5).r * .5 * homeMix);
     vec4 stack = vec4(0);
     for (int i = 0; i < 14; i++) {
       float depth = float(i) / 13.;
       vec2 at = (q - lean * (1. - depth) - wordAt.xy) / wordAt.zw * .5 + .5;
       float cover = smoothstep(.15, .85, texture(word, at).r);
-      vec3 side = mix(mix(vec3(.62, .87, .76), vec3(.10, .40, .33), night), mix(deep, vec3(.02, .2, .17), night), depth);
-      vec3 face = mix(vec3(.985, 1., .985), vec3(.76, .95, .87), night) - .16 * (1. - light) * vec3(.5, .2, .3);
+      vec3 side = mix(mix(vec3(.52, .78, .69), vec3(.14, .48, .40), night), mix(deep, vec3(.04, .26, .22), night), depth);
+      vec3 face = mix(vec3(.95, .98, .965), vec3(.82, .96, .90), night) - .14 * (1. - light) * vec3(.45, .2, .28);
       vec3 tone = i == 0 ? face : side;
       stack += (1. - stack.a) * cover * vec4(tone, 1);
     }
-    c *= 1. - shade * mix(vec3(.75, .42, .45), vec3(.8), night);
-    c += sun * light * mix(.3, .1, night) * (1. - shallow) * (1. - shade);
-    c = mix(c, stack.rgb / max(stack.a, .001) + light * .06, stack.a);
+    c *= 1. - shade * mix(vec3(.72, .42, .45), vec3(.75), night);
+    c += sun * light * mix(.18, .22, night) * (1. - shallow) * (1. - shade);
+    c = mix(c, stack.rgb / max(stack.a, .001) + light * .04, stack.a * homeMix);
   } else {
-    c *= 1. - shade * mix(vec3(.75, .42, .45), vec3(.8), night);
-    c += sun * light * mix(.3, .1, night) * (1. - shallow) * (1. - shade);
+    c *= 1. - shade * mix(vec3(.72, .42, .45), vec3(.75), night);
+    c += sun * light * mix(.18, .22, night) * (1. - shallow) * (1. - shade);
   }
-  c = mix(c, c * vec3(.86, .97, .93), light * shallow * .5 * (1. - night)); // The net still shows, faintly, where the water is pale.
+  c = mix(c, c * vec3(.88, .97, .93), light * shallow * .42 * (1. - night)); // The net still shows, faintly, where the water is pale.
 
+  vec2 surfaceQ = p + g * 1.15;
   for (int i = 0; i < ${FISH}; i++) {
-    float gloom = swimmer(q - vec2(.014, .034), fish[i], vec3(0), vec3(0)).a;
-    c *= 1. - gloom * .22;
-    vec4 one = swimmer(q, fish[i], i == 0 ? vec3(.98, .37, .10) : vec3(.13, .30, .62), vec3(1., .97, .92));
-    c = mix(c, one.rgb * (.86 + .3 * light) * mix(1., .72, night), one.a * .94);
+    float gloom = swimmer(surfaceQ - vec2(.014, .034), fish[i], vec3(0), vec3(0)).a;
+    c *= 1. - gloom * .2;
+    vec4 one = swimmer(surfaceQ, fish[i], i == 0 ? vec3(.95, .39, .14) : vec3(.16, .34, .68), vec3(.98, .96, .92));
+    c = mix(c, one.rgb * (.86 + .24 * light) * mix(.96, .88, night), one.a * .92);
   }
   for (int i = 0; i < ${LEAVES}; i++) { // These lie on the surface, so it doesn't bend them.
     vec2 d = turn(leaves[i].z) * (p - leaves[i].xy) / leaves[i].w;
@@ -144,14 +166,31 @@ void main() {
     if (abs(d.x) < 1.) {
       float rib = 1. - smoothstep(.0, .05, abs(d.y));
       float vein = smoothstep(.75, 1., sin((d.x * 1.3 + abs(d.y)) * 26.)) * .1;
-      vec3 leaf = mix(vec3(.36, .74, .16), vec3(.72, .92, .30), smoothstep(-.3, .4, d.y + noise(leaves[i].zz * 9.) * .4 - .2)) + rib * .16 - vein;
-      c = mix(c, leaf * mix(1., .55, night), 1. - smoothstep(-.05, .0, abs(d.y) - bow));
+      vec3 leaf = mix(vec3(.34, .70, .18), vec3(.66, .86, .30), smoothstep(-.3, .4, d.y + noise(leaves[i].zz * 9.) * .4 - .2)) + rib * .14 - vein;
+      c = mix(c, leaf * mix(.95, .76, night), 1. - smoothstep(-.05, .0, abs(d.y) - bow));
     }
   }
-  c += pow(max(dot(normalize(vec3(-g * 9., 1.)), normalize(vec3(-.42, .5, .75))), 0.), 70.) * mix(.55, .2, night) * (1. - shallow * .8);
+  c += pow(max(dot(normalize(vec3(-g * 9., 1.)), normalize(vec3(-.42, .5, .75))), 0.), 70.) * mix(.28, .32, night) * (1. - shallow * .8);
 
-  // White frost lies over the page until the water is opened, and comes back when a chat takes its place.
-  vec2 fromMiddle = p - vec2(wide * .5 - origin, .45);
+  // Chat opens a clean paper channel down the middle while keeping calm lagoon margins and top waterline.
+  if (scene.x > .001) {
+    float cx = abs(p.x - wide * .5);
+    float edgeFade = smoothstep(column * .84, column + .18, cx);
+    float topWater = (1. - smoothstep(.02, .12, p.y)) * (.24 + glow * .18);
+    float chatPaper = clamp(1. - max(edgeFade, topWater), 0., 1.);
+    vec3 margin = mix(c, paperCol, mix(.28, .18, night));
+    vec3 chatColor = mix(margin, paperCol, chatPaper * mix(.96, .95, night));
+    c = mix(c, chatColor, scene.x);
+  }
+  // All work gathers the lagoon into a top banner that feathers softly into paper below.
+  if (scene.y > .001) {
+    float workPaper = smoothstep(bannerH * .72, bannerH + .14, p.y);
+    vec3 workColor = mix(c, paperCol, workPaper * mix(.97, .96, night));
+    c = mix(c, workColor, scene.y);
+  }
+
+  // White frost lies over the page until the water is opened.
+  vec2 fromMiddle = p - vec2(wide * .5, .45);
   float reach = length(fromMiddle / vec2(wide, 1.));
   float melt = 0.;
   if (ring >= 0.) { // While Protheon opens, a brush draws a zero and the ice melts under it.
@@ -198,7 +237,7 @@ export function createWater(canvas, greeting) {
   gl.useProgram(program);
   gl.enable(gl.SCISSOR_TEST);
   const at = (name) => gl.getUniformLocation(program, name);
-  const places = Object.fromEntries(['size', 'pointer', 'time', 'open', 'night', 'origin', 'ring', 'ripples', 'leaves', 'fish', 'wordAt'].map((name) => [name, at(name)]));
+  const places = Object.fromEntries(['size', 'pointer', 'scene', 'time', 'open', 'night', 'origin', 'ring', 'scroll', 'column', 'aura', 'ripples', 'leaves', 'fish', 'wordAt'].map((name) => [name, at(name)]));
 
   const still = matchMedia('(prefers-reduced-motion: reduce)');
   const ripples = new Float32Array(RIPPLES * 4);
@@ -219,6 +258,11 @@ export function createWater(canvas, greeting) {
   let clock = 4;
   let night = 0;
   let toNight = 0;
+  let mode = 'home';
+  let [chatMix, workMix, toChat, toWork] = [0, 0, 0, 0];
+  let [scrollVal, toScroll] = [0, 0];
+  const aura = [0.14, 0.54, 0.45, 0];
+  const toAura = [0.14, 0.54, 0.45, 0];
   let calm = 0; // Seconds since the reader did anything.
   let next = 0;
   let dropped = [0, 0];
@@ -244,8 +288,8 @@ export function createWater(canvas, greeting) {
 
   function measure() {
     left = -canvas.offsetLeft;
-    [wide, high] = [canvas.clientWidth - left, canvas.clientHeight];
-    shore = greeting.offsetTop / high;
+    [wide, high] = [Math.max(1, canvas.clientWidth - left), Math.max(1, canvas.clientHeight)];
+    if (greeting.offsetTop > 0) shore = greeting.offsetTop / high;
   }
 
   function drop(x, y, strength) {
@@ -257,10 +301,19 @@ export function createWater(canvas, greeting) {
     const span = wide / high;
     clock += dt;
     for (let i = 2; i < RIPPLES * 4; i += 4) ripples[i] += dt;
-    for (const one of fish) {
+    for (const [i, one] of fish.entries()) {
       if (clock > one.until || Math.hypot(one.toX - one.x, one.toY - one.y) < 0.08) {
-        one.toX = span * (0.08 + Math.random() * 0.84);
-        one.toY = 0.1 + Math.random() * (shore - 0.22);
+        if (mode === 'chat') {
+          // Glide along the outer left and right lagoon margins, clear of the reading column.
+          one.toX = span * (i ? 0.88 + Math.random() * 0.09 : 0.03 + Math.random() * 0.09);
+          one.toY = 0.12 + Math.random() * 0.72;
+        } else if (mode === 'work') {
+          one.toX = span * (0.08 + Math.random() * 0.84);
+          one.toY = 0.05 + Math.random() * 0.16;
+        } else {
+          one.toX = span * (0.08 + Math.random() * 0.84);
+          one.toY = 0.1 + Math.random() * Math.max(0.15, shore - 0.22);
+        }
         one.until = clock + 9;
       }
       const wanted = Math.atan2(one.toY - one.y, one.toX - one.x);
@@ -281,21 +334,31 @@ export function createWater(canvas, greeting) {
     if (!w || !h) return;
     if (canvas.width !== w || canvas.height !== h) for (const each of [canvas, scene]) Object.assign(each, { width: w, height: h });
     const span = wide / high;
+    const homePos = [[0.03, 0.05], [0.3, 0.03], [0.72, 0.06], [0.97, 0.4], [0.27, 0.56], [0.76, 0.55], [0.04, 0.6]];
+    const chatPos = [[0.03, 0.14], [0.96, 0.20], [0.05, 0.48], [0.95, 0.56], [0.04, 0.80], [0.96, 0.84], [0.07, 0.32]];
+    const workPos = [[0.04, 0.06], [0.24, 0.04], [0.52, 0.05], [0.78, 0.06], [0.95, 0.12], [0.14, 0.18], [0.88, 0.18]];
+    const homeWeight = Math.max(0, 1 - chatMix - workMix);
     for (let i = 0; i < LEAVES; i++) {
-      // Around the edges, where nothing is written.
-      const [side, line] = [[0.03, 0.05], [0.3, 0.03], [0.72, 0.06], [0.97, 0.4], [0.27, 0.56], [0.76, 0.55], [0.04, 0.6]][i];
-      leaves.set([side * span + Math.sin(clock * 0.09 + i * 1.9) * 0.03, Math.min(line, shore - 0.07) + Math.cos(clock * 0.11 + i * 2.7) * 0.02, i * 2.3 + Math.sin(clock * 0.13 + i) * 0.4, 0.026 + (i % 3) * 0.009], i * 4);
+      const side = homePos[i][0] * homeWeight + chatPos[i][0] * chatMix + workPos[i][0] * workMix;
+      const lineBase = Math.min(homePos[i][1], shore - 0.07) * homeWeight + chatPos[i][1] * chatMix + workPos[i][1] * workMix;
+      const wrapped = chatMix > 0.5 ? ((lineBase - scrollVal * 0.22) % 1 + 1) % 1 : lineBase;
+      leaves.set([side * span + Math.sin(clock * 0.09 + i * 1.9) * 0.025, wrapped + Math.cos(clock * 0.11 + i * 2.7) * 0.018, i * 2.3 + Math.sin(clock * 0.13 + i) * 0.4, 0.024 + (i % 3) * 0.008], i * 4);
     }
     const half = Math.min(span * 0.4, 0.62);
+    const colHalf = Math.min(span * 0.44, 370 / high);
     gl.viewport(0, 0, w, h);
     gl.scissor(open === 1 ? Math.max(0, left - 80) * scale : 0, 0, w, h); // Nothing shows under the side bar. It moves up to 80 points in a frame.
     gl.uniform2f(places.size, w, h);
     gl.uniform2f(places.pointer, pointer.x, pointer.y);
+    gl.uniform2f(places.scene, chatMix, workMix);
     gl.uniform1f(places.time, clock);
     gl.uniform1f(places.open, open);
     gl.uniform1f(places.night, night);
     gl.uniform1f(places.origin, left / high);
     gl.uniform1f(places.ring, ring);
+    gl.uniform1f(places.scroll, scrollVal);
+    gl.uniform1f(places.column, colHalf);
+    gl.uniform4f(places.aura, aura[0], aura[1], aura[2], aura[3]);
     gl.uniform4fv(places.ripples, ripples);
     gl.uniform4fv(places.leaves, leaves);
     gl.uniform4fv(places.fish, fish.flatMap(({ x, y, heading, stroke }) => [x, y, heading, stroke]));
@@ -311,10 +374,20 @@ export function createWater(canvas, greeting) {
     if (dt > 0.05 && ++slow % 4 === 0) sharpness = Math.max(0.5, sharpness * 0.75); // Fewer pixels when the computer can't keep up.
     calm += dt;
     open = target ? Math.min(1, open + dt / 1.7) : Math.max(0, open - dt / 0.5);
+    const ease = 1 - Math.exp(-dt * 5.5);
+    night += (toNight - night) * ease;
+    chatMix += (toChat - chatMix) * ease;
+    workMix += (toWork - workMix) * ease;
+    scrollVal += (toScroll - scrollVal) * (1 - Math.exp(-dt * 9));
+    for (let i = 0; i < 4; i++) aura[i] += (toAura[i] - aura[i]) * ease;
+    if (Math.abs(toChat - chatMix) < 0.002) chatMix = toChat;
+    if (Math.abs(toWork - workMix) < 0.002) workMix = toWork;
+    if (Math.abs(toScroll - scrollVal) < 0.001) scrollVal = toScroll;
+    if (Math.abs(toAura[3] - aura[3]) < 0.002) aura[3] = toAura[3];
     const flow = Math.min(1, Math.max(0, (RESTS_AFTER + 4 - calm) / 4));
-    night += (toNight - night) * (1 - Math.exp(-dt * 5));
     move(dt * flow);
-    const moving = open !== target || ((target || ring >= 0) && flow > 0);
+    const transitioning = open !== target || chatMix !== toChat || workMix !== toWork || scrollVal !== toScroll || aura[3] !== toAura[3] || Math.abs(toNight - night) > 0.002;
+    const moving = transitioning || ((target || ring >= 0) && flow > 0);
     draw(moving ? sharpness : 2);
     if (open === 1) ring = -1;
     if (open === target) settled();
@@ -323,24 +396,31 @@ export function createWater(canvas, greeting) {
   function wake() {
     calm = 0;
     if (!showing || document.hidden) return;
-    if (still.matches) { open = target; night = toNight; if (open) ring = -1; return draw(2); }
+    if (still.matches) {
+      open = target; night = toNight; chatMix = toChat; workMix = toWork; scrollVal = toScroll;
+      for (let i = 0; i < 4; i++) aura[i] = toAura[i];
+      if (open) ring = -1;
+      return draw(2);
+    }
     if (frame) return;
     last = performance.now();
     frame = requestAnimationFrame(step);
   }
 
-  canvas.parentElement.addEventListener('pointermove', (event) => {
-    if (still.matches) return;
+  // Listen on #desk so gentle ripples also respond on chat margins and All work without blocking clicks.
+  const host = canvas.parentElement.parentElement ?? canvas.parentElement;
+  host.addEventListener('pointermove', (event) => {
+    if (still.matches || !showing) return;
     const box = canvas.getBoundingClientRect();
     const [x, y] = [(event.clientX - box.left - left) / high, (event.clientY - box.top) / high];
     pointer.toX = (x / (wide / high)) * 2 - 1;
     pointer.toY = y * 2 - 1;
-    if (Math.hypot(x - dropped[0], y - dropped[1]) > 0.12) {
+    if (Math.hypot(x - dropped[0], y - dropped[1]) > 0.14) {
       dropped = [x, y];
-      drop(x, y, 0.09); // Many of these overlap in one quick stroke.
+      drop(x, y, mode === 'home' ? 0.09 : 0.055);
     }
     wake();
-  });
+  }, { passive: true });
   scene.addEventListener('webglcontextlost', () => { showing = false; canvas.hidden = true; });
   document.addEventListener('visibilitychange', wake);
   let size = 0;
@@ -386,12 +466,38 @@ export function createWater(canvas, greeting) {
       setTimeout(() => settled(), 700); // A slow computer must not keep the chat waiting.
       wake();
     }),
-    /** Typing sends rings from the message box, and the fish come to look. */
-    nudge() {
-      if (still.matches) return;
+    /** Smoothly shifts the lagoon layout between home, chat and work. */
+    async scene(page) {
+      mode = page;
+      toChat = page === 'chat' ? 1 : 0;
+      toWork = page === 'work' ? 1 : 0;
+      if (page === 'home') toScroll = 0;
+      await begin();
+      target = 1;
+      for (const one of fish) one.until = 0;
+      wake();
+    },
+    /** Parallax offset from scrolling the chat or All work page. */
+    scroll(offset) {
+      toScroll = offset;
+      wake();
+    },
+    /** Gently tints the lagoon while an agent is working. */
+    aura(agentName) {
+      const rgb = AURAS[agentName];
+      if (rgb) {
+        toAura[0] = rgb[0]; toAura[1] = rgb[1]; toAura[2] = rgb[2]; toAura[3] = 1;
+      } else {
+        toAura[3] = 0;
+      }
+      wake();
+    },
+    /** Typing or sending sends rings from the message box, and the fish come to look. */
+    nudge(strong = false) {
+      if (still.matches || !showing) return;
       const span = wide / high;
-      drop(span * (0.3 + Math.random() * 0.4), 0.74, 0.12);
-      fish.forEach((one, i) => Object.assign(one, { toX: span * (i ? 0.62 : 0.38), toY: shore - 0.08, until: clock + 4 }));
+      drop(span * (0.3 + Math.random() * 0.4), mode === 'chat' ? 0.86 : 0.74, strong ? 0.2 : 0.12);
+      if (mode === 'home') fish.forEach((one, i) => Object.assign(one, { toX: span * (i ? 0.62 : 0.38), toY: shore - 0.08, until: clock + 4 }));
       wake();
     },
     theme(dark) {
