@@ -724,7 +724,8 @@ function showPage(page) {
   $('desk').dataset.page = page;
   if (page === 'home') water?.aura(null);
   if (page !== 'chat') water?.scroll(0);
-  openWater(page);
+  // During startup openApp() owns the ice-melt animation; switching early would race it.
+  if (!document.body.classList.contains('entering')) openWater(page);
 }
 
 /* The first page: the water, a greeting and the latest chats. It works without the water. */
@@ -773,7 +774,7 @@ function openApp() {
   let [ready, shown, hurry, last] = [0, 0, false, performance.now()];
   const hasten = () => { hurry = true; };
   document.body.classList.add('entering', 'wide');
-  water = createWater($('water'), document.querySelector('.welcome'));
+  water ??= createWater($('water'), document.querySelector('.welcome'));
   if (water) $('home').classList.add('drawn');
   for (const type of ['pointerdown', 'keydown']) addEventListener(type, hasten);
   let done;
