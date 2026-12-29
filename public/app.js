@@ -869,7 +869,8 @@ function showPage(page) {
   $('desk').dataset.page = page;
   if (page === 'home') water?.aura(null);
   if (page !== 'chat') water?.scroll(0);
-  openWater(page);
+  // During startup openApp() owns the ice-melt animation; switching early would race it.
+  if (!document.body.classList.contains('entering')) openWater(page);
 }
 
 /* The first page: the water, a greeting and the latest chats. It works without the water. */
@@ -918,7 +919,7 @@ function openApp() {
   let [ready, shown, hurry, last] = [0, 0, false, performance.now()];
   const hasten = () => { hurry = true; };
   document.body.classList.add('entering', 'wide');
-  water = createWater($('water'), document.querySelector('.welcome'));
+  water ??= createWater($('water'), document.querySelector('.welcome'));
   if (water) $('home').classList.add('drawn');
   for (const type of ['pointerdown', 'keydown']) addEventListener(type, hasten);
   let done;
@@ -927,8 +928,9 @@ function openApp() {
   const timer = setInterval(() => {
     const dt = (performance.now() - last) / 1000;
     last = performance.now();
-    if (ready < 0.7) ready += (0.7 - ready) * (1 - Math.exp(-dt / 2.5)); // Nobody knows how long the agents need, so it slows down.
-    shown = calm.matches || hurry ? ready : Math.min(ready, shown + dt / 1.5);
+    if (ready < 0.7) ready += (0.7 - ready) * (1 - Math.exp(-dt / 0.75)); // Nobody knows how long the agents need, so it slows down.
+    const pace = shown < 0.7 ? 0.85 : 1.35;
+    shown = calm.matches || hurry ? ready : Math.min(ready, shown + dt / pace);
     $('loading').firstElementChild.textContent = String(Math.floor(shown * 99)).padStart(2, '0');
     $('loading').ariaValueNow = Math.floor(shown * 100);
     guardQuietly(async () => water?.load(shown))();

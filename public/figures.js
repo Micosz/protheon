@@ -33,16 +33,18 @@ float noise(vec3 p) {
 }
 
 /** The body leans, breathes and hops. The feet stay on the floor unless it hops. */
-float hop() { return busy * .1 * abs(sin(time * 4.2)); }
+float hop() { return busy * .1 * pow(abs(sin(time * 4.2)), 1.12); }
 vec3 pose(vec3 p) {
-  p.xz = turn(.34 + look.x * .5) * p.xz;
+  // Negative angle in SDF space turns the figure's front toward +x (right) when look.x is positive.
+  p.xz = turn(-look.x * .65) * p.xz;
   p.y -= hop();
   return p;
 }
 vec3 lean(vec3 p) {
   p.y -= .3;
   p.y /= 1. + .018 * sin(time * 1.9) - busy * .05 * cos(time * 8.4);
-  p.yz = turn(look.y * -.16) * p.yz;
+  // Positive angle in SDF yz tilts the front down when look.y is positive (pointer below).
+  p.yz = turn(look.y * .24) * p.yz;
   p.xy = turn(.025 * sin(time * .9) + busy * .05 * sin(time * 4.2)) * p.xy;
   p.y += .3;
   return p;
@@ -58,7 +60,8 @@ vec2 claude(vec3 p) {
   d = join(d, box(s - vec3(.66, .88 + swing, 0), vec3(.16, .13, .15), .06), .05);
   vec3 l = vec3(abs(abs(p.x) - .33) - .13, p.y - .28, abs(p.z) - .17);
   d = join(d, box(l, vec3(.085, .285, .1), .045), .05);
-  return nearer(vec2(d, 0), vec2(box(s - vec3(.27, 1.02, .35), vec3(.058, max(.13 * (1. - blink), .016), .03), .016), 1));
+  vec3 qe = vec3(abs(q.x - look.x * .055), q.y + look.y * .04, q.z);
+  return nearer(vec2(d, 0), vec2(box(qe - vec3(.27, 1.02, .35), vec3(.058, max(.13 * (1. - blink), .016), .03), .016), 1));
 }
 
 vec2 codex(vec3 p) {
@@ -98,7 +101,8 @@ vec2 gemini(vec3 p) {
   vec3 g = vec3(abs(p.x), p.yz);
   float limbs = min(stick(s, vec3(.36, .8, .02), vec3(.56, .6 + up, .14), .062), min(stick(g, vec3(.24, .76, 0), vec3(.25, .12, 0), .072), ball(g - vec3(.26, .07, .06), vec3(.115, .075, .175))));
   all = nearer(all, vec2(limbs, 3));
-  float eyes = ball(s - vec3(.125, 1.08, .29), vec3(.05, max(.092 * (1. - blink), .014), .05));
+  vec3 qe = vec3(abs(q.x - look.x * .045), q.y + look.y * .035, q.z);
+  float eyes = ball(qe - vec3(.125, 1.08, .29), vec3(.05, max(.092 * (1. - blink), .014), .05));
   return nearer(all, vec2(eyes, 1));
 }
 
@@ -205,6 +209,16 @@ function build(gl) {
   return Object.fromEntries(['size', 'look', 'time', 'busy', 'blink', 'who'].map((name) => [name, gl.getUniformLocation(program, name)]));
 }
 
+/** Critically-damped spring: glides smoothly into motion and settles with zero overshoot. */
+function damp(current, target, velocity, smoothTime, dt) {
+  const omega = 2 / Math.max(0.001, smoothTime);
+  const x = omega * dt;
+  const exp = 1 / (1 + x + 0.48 * x * x + 0.235 * x * x * x);
+  const change = current - target;
+  const temp = (velocity + omega * change) * dt;
+  return [target + (change + temp) * exp, (velocity - omega * temp) * exp];
+}
+
 /** Returns a function that makes the figure of an agent, or null where they can't be drawn. */
 export function createFigures() {
   const scene = document.createElement('canvas');
@@ -216,27 +230,55 @@ export function createFigures() {
   const seen = new Set();
   const pointer = { x: null, y: 0 };
   let [frame, last, clock, calm, slow, lost] = [0, 0, 0, 0, 0, false];
+  let sharpness = Math.min(2, devicePixelRatio);
 
-  function paint(name, busy, node) {
+  function paint(name, busy, node, dt = 0.016) {
     const key = `${name} ${busy}`;
-    if (!kinds.has(key)) kinds.set(key, { picture: document.createElement('canvas'), look: [0, 0] });
+    if (!kinds.has(key)) {
+      // Carry over the agent's current gaze so switching busy/idle never snaps back to center.
+      const sibling = kinds.get(`${name} ${!busy}`);
+      kinds.set(key, {
+        picture: document.createElement('canvas'),
+        look: sibling ? [...sibling.look] : [0, 0],
+        lookVel: sibling ? [...sibling.lookVel] : [0, 0],
+        busyVal: busy && !still.matches && sibling ? sibling.busyVal : (busy && !still.matches ? 1 : 0),
+        busyVel: 0,
+      });
+    }
     const kind = kinds.get(key);
-    const scale = Math.max(2, Math.min(3, devicePixelRatio));
-    const [width, height] = [WIDE * scale, HIGH * scale];
+    const scale = Math.max(1, Math.min(sharpness, devicePixelRatio));
+    const [width, height] = [Math.round(WIDE * scale), Math.round(HIGH * scale)];
     if (lost) return kind.picture;
     for (const each of [scene, kind.picture]) if (each.width !== width || each.height !== height) Object.assign(each, { width, height });
-    if (node && pointer.x !== null) {
-      const box = node.getBoundingClientRect();
-      const to = [(pointer.x - box.left - box.width / 2) / 420, (pointer.y - box.top - box.height / 2) / 320];
-      to.forEach((value, i) => { kind.look[i] += (Math.max(-1, Math.min(1, value)) - kind.look[i]) * 0.12; });
+    const targetBusy = busy && !still.matches ? 1 : 0;
+    if (still.matches) {
+      kind.busyVal = targetBusy;
+      kind.busyVel = 0;
+      kind.lookVel = [0, 0];
+    } else {
+      [kind.busyVal, kind.busyVel] = damp(kind.busyVal, targetBusy, kind.busyVel, 0.24, dt);
+      if (Math.abs(targetBusy - kind.busyVal) < 0.001 && Math.abs(kind.busyVel) < 0.001) [kind.busyVal, kind.busyVel] = [targetBusy, 0];
+      if (node && pointer.x !== null) {
+        const box = node.getBoundingClientRect();
+        const to = [
+          Math.max(-1, Math.min(1, (pointer.x - box.left - box.width / 2) / 280)),
+          Math.max(-1, Math.min(1, (pointer.y - box.top - box.height / 2) / 220)),
+        ];
+        for (let i = 0; i < 2; i++) {
+          [kind.look[i], kind.lookVel[i]] = damp(kind.look[i], to[i], kind.lookVel[i], 0.16, dt);
+          if (Math.abs(to[i] - kind.look[i]) < 0.001 && Math.abs(kind.lookVel[i]) < 0.001) [kind.look[i], kind.lookVel[i]] = [to[i], 0];
+        }
+      }
     }
     const beat = (clock + order.indexOf(name) * 1.3) % 4.3; // They don't blink together.
+    const rawBlink = Math.max(0, 1 - Math.abs(beat - 4.15) / 0.11);
+    const smoothBlink = rawBlink * rawBlink * (3 - 2 * rawBlink);
     gl.viewport(0, 0, width, height);
     gl.uniform2f(places.size, width, height);
     gl.uniform2f(places.look, ...kind.look);
     gl.uniform1f(places.time, clock + order.indexOf(name) * 2.1);
-    gl.uniform1f(places.busy, busy && !still.matches ? 1 : 0);
-    gl.uniform1f(places.blink, Math.max(0, 1 - Math.abs(beat - 4.15) / 0.09));
+    gl.uniform1f(places.busy, kind.busyVal);
+    gl.uniform1f(places.blink, smoothBlink);
     gl.uniform1i(places.who, order.indexOf(name));
     gl.drawArrays(gl.TRIANGLES, 0, 3);
     const pen = kind.picture.getContext('2d');
@@ -253,25 +295,33 @@ export function createFigures() {
 
   function step(now) {
     frame = 0;
-    const dt = Math.min(0.1, (now - last) / 1000);
+    const dt = Math.min(0.1, Math.max(0.001, (now - last) / 1000));
     last = now;
-    slow = dt > 0.05 ? slow + 1 : Math.max(0, slow - 0.2);
-    clock += dt;
+    // Lower resolution when frames run slow instead of freezing the figures permanently.
+    if (dt > 0.06 && ++slow % 4 === 0) sharpness = Math.max(1, sharpness * 0.8);
     calm += dt;
+    const hasBusy = [...seen].some((node) => node.dataset.busy === 'true');
+    // Ease breathing speed down smoothly before resting instead of halting mid-frame.
+    const flow = hasBusy ? 1 : Math.min(1, Math.max(0, (RESTS_AFTER + 2.5 - calm) / 2.5));
+    clock += dt * flow;
     const drawn = new Map();
     for (const node of seen) {
       if (!node.isConnected) { seen.delete(node); eyes.unobserve(node); continue; }
       const key = `${node.dataset.name} ${node.dataset.busy}`;
-      if (!drawn.has(key)) drawn.set(key, paint(node.dataset.name, node.dataset.busy === 'true', node));
+      if (!drawn.has(key)) drawn.set(key, paint(node.dataset.name, node.dataset.busy === 'true', node, dt));
       copy(node, drawn.get(key));
     }
     wake(false);
   }
   function wake(moved = true) {
     if (moved) calm = 0;
-    const resting = calm > RESTS_AFTER && ![...seen].some((node) => node.dataset.busy === 'true');
-    // They stand still on a computer that can't keep up.
-    if (frame || lost || still.matches || document.hidden || !seen.size || resting || slow > 12) return;
+    const activeKeys = new Set([...seen].map((node) => `${node.dataset.name} ${node.dataset.busy}`));
+    const settling = [...activeKeys].some((key) => {
+      const kind = kinds.get(key);
+      return kind && (Math.hypot(kind.lookVel[0], kind.lookVel[1]) > 0.002 || Math.abs(kind.busyVel) > 0.002);
+    });
+    const resting = calm > RESTS_AFTER + 2.5 && !settling && ![...seen].some((node) => node.dataset.busy === 'true');
+    if (frame || lost || still.matches || document.hidden || !seen.size || resting) return;
     if (moved) last = performance.now();
     frame = requestAnimationFrame(step);
   }
