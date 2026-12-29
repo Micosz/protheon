@@ -479,11 +479,16 @@ dialog form { display: grid; gap: 12px; }
 dialog h2 { font: 400 2.1rem/1.2 var(--serif); letter-spacing: -.02em; }
 dialog h3 { margin-top: 12px; font: 500 1.3rem/1.3 var(--serif); }
 dialog label { display: block; }
-#title-field, #workspace-field, #project-field { display: grid; gap: 6px; }
+#title-field, #workspace-field, #project-field, #repository-field { display: grid; gap: 6px; }
 dialog input:not([type=radio], [type=checkbox]) { width: 100%; }
 dialog :is(textarea, select) { width: 100%; }
 dialog textarea { padding: 8px 12px; border: 1px solid var(--edge); border-radius: 8px; background: var(--ground); resize: vertical; }
 #project-delete { margin-right: auto; }
+#project-links { display: grid; }
+#project-links:empty, #project-busy:empty { display: none; }
+#project-links li { display: flex; align-items: center; justify-content: space-between; gap: 8px; border-bottom: 1px solid var(--rule); font-size: .9rem; overflow-wrap: anywhere; }
+#project-links small { display: block; color: var(--bad); }
+#project-links button { flex: none; }
 .pick { display: flex; gap: 8px; }
 .pick button { flex: none; }
 #theme { display: flex; flex-wrap: wrap; gap: 4px 20px; margin: 0; padding: 0; border: 0; }

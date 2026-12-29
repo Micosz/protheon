@@ -19,7 +19,7 @@ const invalid = (message: string) => new AppError(400, 'invalid_backup', message
 
 /** What a backup carries, in an order that satisfies foreign keys. */
 const tables = {
-  projects: 'id, name, workspace, instructions, created_at',
+  projects: 'id, name, workspace, instructions, agent, links, created_at',
   chats: 'id, title, workspace, network, starred, project_id, created_at, updated_at',
   runs: 'id, chat_id, agent, model, effort, kind, status, error_code, error_message, prompt_seq, created_at, started_at, ended_at',
   run_files: 'run_id, path, change',

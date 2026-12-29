@@ -12,7 +12,7 @@ How to build v1. The [spec (#1, Thai)](https://github.com/Micosz/samut/issues/1)
 | Notebook | Protheon's own record of every message in a chat. It is the source of truth |
 | Session | An agent's private conversation, resumed by ID. Disposable: it can be rebuilt from the notebook |
 | Workspace | The one folder a chat's agents may work in |
-| Project | A named group of chats, with a folder for its new chats and instructions for all of them |
+| Project | A named group of chats, with a folder for its new chats, and instructions and linked files for all of them |
 | Run | One agent process answering one message |
 | Snapshot | Saved workspace files, taken before a run that can write |
 | Lease | The file that says which device is using Protheon |
@@ -53,7 +53,9 @@ CREATE TABLE projects (
   name TEXT NOT NULL,
   workspace TEXT NOT NULL,
   instructions TEXT NOT NULL,
-  created_at INTEGER NOT NULL
+  created_at INTEGER NOT NULL,
+  agent TEXT CHECK (agent IN ('claude', 'codex', 'gemini')),
+  links TEXT NOT NULL DEFAULT '[]' -- JSON: full paths
 ) STRICT;
 
 CREATE TABLE chats (
@@ -160,7 +162,9 @@ JSON in and out, with camelCase field names. Errors are `{"error":{"code":"...",
 | `PATCH /api/chats/:id` | `{title?, network?, starred?, projectId?, workspace?}`. `projectId` is null for no project, and moving a chat keeps its folder. `workspace` can change only before the first run, or when the folder is missing |
 | `DELETE /api/chats/:id` | Deletes history, attachments and run folders. Deletes the snapshots only if no other chat uses that workspace. Never deletes the workspace. 409 while a run is active |
 | `POST /api/chats/:id/fork` | `{upToRunId?}` → 201 `{chat}`. A new chat with a copy of the finished runs, up to and including that one. See section 6 |
-| `GET`, `POST /api/projects` | List, or create from `{name, workspace?, instructions?}` |
+| `GET`, `POST /api/projects` | List, or create from `{name, workspace?, instructions?, agent?, links?}`. `links` are full paths, and come back as `{path, missing}`. `agent` is the one chosen when the project's page opens. With `repository` instead of `workspace`: 202 `{cloneId}` |
+| `GET /api/clones/:id` | `{state, message?, project?}` of a repository copy: `copying`, `done` or `failed`. Kept until Protheon closes |
+| `DELETE /api/clones/:id` | Cancels it, and removes what was copied |
 | `PATCH /api/projects/:id` | The same fields. A new folder is only for new chats |
 | `DELETE /api/projects/:id` | Deletes the name and the instructions. Its chats and its folder stay |
 | `POST /api/chats/:id/messages` | `{agent, model?, effort?, text, attachmentIds?}` → 202 `{runId}` |
@@ -191,7 +195,9 @@ JSON in and out, with camelCase field names. Errors are `{"error":{"code":"...",
 | 500 | `internal`, `restore_failed`, `backup_failed` |
 | 503 | `starting`, `agent_missing`, `agent_signed_out`, `sandbox_failed` |
 
-Limits: message 200,000 characters, attachment 25 MB, 10 attachments per message, title and project name 200 characters, project instructions 16,000 (the limit in the Claude app). `model` must match `^[A-Za-z0-9._\[\]-]{1,64}$`; when absent, the CLI chooses. `effort` is `low`, `medium`, `high`, `xhigh` or `max`; the page offers the levels that the model has.
+Limits: message 200,000 characters, attachment 25 MB, 10 attachments per message, title and project name 200 characters, project instructions 16,000 (the limit in the Claude app), 20 links per project. `model` must match `^[A-Za-z0-9._\[\]-]{1,64}$`; when absent, the CLI chooses. `effort` is `low`, `medium`, `high`, `xhigh` or `max`; the page offers the levels that the model has.
+
+A failed copy of a repository is not an HTTP error: its `message` comes from `GET /api/clones/:id`.
 
 Run `errorCode` values: `interrupted`, `timeout`, `agent_failed`, `bad_output`, `session_missing`, `snapshot_failed`, `sandbox_failed`, `workspace_missing`, `model_locked`.
 
@@ -244,6 +250,8 @@ Current user message:
 JSON encoding is required so a message cannot fake the end of the records. Leave the header out when there are no unseen messages.
 
 **Project instructions** come first in the prompt, with every message and review. An agent's session may have begun before they were changed or the chat was moved, so they are not sent only once. Chats of one project share a folder, so their runs take turns.
+
+**Linked files:** before each run, a review too, Protheon copies what the project links to into `linked/` in the run folder (`src/links.ts`), and the prompt names the copies. So the agent sees the files as they are now, its sandbox opens nothing outside the workspace, and it can't change the real ones. A real path is not opened to the agent, because Claude's rules that protect files are patterns and must not hold a user's path. Hidden files, symlinks and the folders that snapshots skip are left out, and so is what goes past 2,000 files or 200 MB for one message. A link that is gone, or now leads elsewhere, gives a notice, and the run goes on.
 
 **Branches:** a branch copies the finished runs of a chat in `rowid` order, with their messages (same `seq`) and sent attachments, under new IDs. A failed run and its retries keep their shared `prompt_seq`, so a retried partial answer stays left out. The branch keeps the workspace and project. It starts without `agent_state`, so each agent's first message there carries the whole copied history. Not copied: `run_events`, snapshots and `run_files` (files are restored from the first chat), attachments not sent yet, the star, and the network switch, which starts off.
 
@@ -415,13 +423,17 @@ Any website open in the browser can send requests to `127.0.0.1`, and Protheon c
 6. Files are read with the same rules as snapshots: inside the workspace, never through a symlink, and nothing from a skipped folder. SVG is shown as text, because it can hold script.
 7. A preview runs an agent's HTML. Its own policy, `sandbox allow-scripts; default-src 'none'; ...`, gives it an origin of its own, so it cannot use Protheon's API, and no way to load anything. The page shows it only in Protheon.app, which also refuses to follow its links; a browser would let a sandboxed page reach further, for example with a DNS lookup.
 
-**Protheon.app:** the server prints `login <url>` to the app through a pipe instead of opening a browser; the app never writes it to the log. The app keeps cookies in memory only and refuses to load any other address. The server also prints `done {chatId, title, status}` when a run ends, and the app shows a notification if the user is in another app. A link in an answer opens in the user's browser only after a dialog that shows the whole address. Its page says `ready` once it has loaded, and can ask for two things through `webkit.messageHandlers.samut`: `pickFolder`, where the user chooses, and `reveal`, which shows a path in Finder and never opens it. Do not add a call that reads, writes or runs files.
+**Protheon.app:** the server prints `login <url>` to the app through a pipe instead of opening a browser; the app never writes it to the log. The app keeps cookies in memory only and refuses to load any other address. The server also prints `done {chatId, title, status}` when a run ends, and the app shows a notification if the user is in another app. A link in an answer opens in the user's browser only after a dialog that shows the whole address. Its page says `ready` once it has loaded, and can ask for three things through `webkit.messageHandlers.samut`: `pickFolder` and `pickLink` (a folder or a file), where the user chooses, and `reveal`, which shows a path in Finder and never opens it. Do not add a call that reads, writes or runs files.
 
 **Workspace rules:** the user types or pastes a full path; an empty field means the default folder. A browser cannot give a page the real path of a picked folder, so only Protheon.app has a folder picker. A picked path goes through the same checks as a typed one. The folder must already exist. Resolve it with `fs.realpathSync.native`, which also fixes letter case on macOS **[tested]**, and compare folders by device and inode while walking up the parents, not by text.
 
 Reject `/`, the home folder or anything containing it, the default workspaces folder itself, anything containing or inside the Protheon data folder, and these folders with everything inside them: `~/Library`, any hidden folder directly under home, and system folders (`/System`, `/Library`, `/usr`, `/bin`, `/sbin`, `/etc`, `/private`, `/Applications`). Folders inside a cloud drive are allowed, although macOS keeps them in `~/Library`: anything below `~/Library/CloudStorage/<drive>/` or `~/Library/Mobile Documents/<app>/`, but not those folders themselves.
 
 macOS temporary folders are inside `/private`, so tests pass their own list to `startServer`. A separate test checks the real default list.
+
+**Links of a project** pass the same rules, and nothing in their path may be hidden. They are checked again before each run. The backup folder must not overlap one.
+
+**Copying a repository** (`src/github.ts`) runs `git clone`, outside any sandbox. The address is built again from the owner and name, always `https://github.com/`, and other protocols are off. No hooks, templates or submodules, and no large files (LFS), whose server the repository can choose. It uses the user's own Git settings, because a private repository needs their sign-in. Git holds that sign-in: Protheon never reads or asks for it. Nothing is pushed.
 
 **Do not trust workspace contents.** An agent can plant a symlink, Git config or agent config. Protheon itself is not sandboxed, so it must never follow a workspace symlink or run Git against the workspace's own `.git`.
 

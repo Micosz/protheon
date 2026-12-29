@@ -137,6 +137,9 @@ CREATE TABLE run_files (
   change TEXT NOT NULL CHECK (change IN ('added', 'changed', 'deleted')),
   PRIMARY KEY (run_id, path)
 ) STRICT;
+`, `
+ALTER TABLE projects ADD COLUMN agent TEXT CHECK (agent IN ('claude', 'codex', 'gemini'));
+ALTER TABLE projects ADD COLUMN links TEXT NOT NULL DEFAULT '[]';
 `];
 
 function inTransaction<T>(sql: DatabaseSync, work: () => T): T {

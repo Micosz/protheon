@@ -7,6 +7,7 @@ import type { Attachments } from './attachments.ts';
 import type { Db } from './db.ts';
 import { AppError } from './errors.ts';
 import { buildPrompt } from './history.ts';
+import { copyLinks } from './links.ts';
 import { childEnv, killTree, signalGroup, startTime, stopLeftover } from './process-group.ts';
 import { useSkills } from './skills.ts';
 import type { Snapshots } from './snapshot.ts';
@@ -33,6 +34,8 @@ type Job = {
   effort: string | null;
   /** Text that is being written now. It is not saved until its part is whole. */
   live: string;
+  /** What the prompt says about the files linked to the project. */
+  links: string;
   rebuilt: boolean;
   started: boolean;
   launched: boolean;
@@ -167,7 +170,7 @@ export function createRunner(options: {
       db.run('UPDATE chats SET updated_at = ? WHERE id = ?', now, chatId);
     });
     jobs.set(runId, {
-      runId, chatId, agentName, agent, kind, model, effort, live: '', workspace: row.workspace, rebuilt: false, started: false, launched: false, done: Promise.withResolvers(),
+      runId, chatId, agentName, agent, kind, model, effort, live: '', links: '', workspace: row.workspace, rebuilt: false, started: false, launched: false, done: Promise.withResolvers(),
     });
     schedule();
     return runId;
@@ -275,6 +278,14 @@ export function createRunner(options: {
     }
   }
 
+  async function saveLinks(job: Job) {
+    const runDir = join(runsDir, job.runId);
+    mkdirSync(runDir, { recursive: true, mode: 0o700 });
+    const { text, problems } = await copyLinks(db, rules, job.chatId, realpathSync.native(runDir), () => Boolean(job.stopReason));
+    job.links = text;
+    for (const message of problems) options.onEvent(saveEvent(job.chatId, job.runId, 'notice', { code: 'links_incomplete', message }));
+  }
+
   async function begin(job: Job) {
     job.started = true;
     try {
@@ -285,6 +296,7 @@ export function createRunner(options: {
       }
       recheckWorkspace(job.workspace, rules);
       if (job.kind === 'chat') await saveBefore(job);
+      await saveLinks(job);
       recheckWorkspace(job.workspace, rules);
       if (job.stopReason) return settle(job, { status: 'stopped' });
       launch(job);
@@ -318,7 +330,7 @@ export function createRunner(options: {
       chatId, agentName, runDir, promptSeq: prompt_seq,
       request: (attachments.length
         ? `${text}\n\nFiles attached to this message (read-only):\n${attachments.map((path) => `- ${path}`).join('\n')}`
-        : text) + skills,
+        : text) + job.links + skills,
     });
 
     if (!job.launched) {
