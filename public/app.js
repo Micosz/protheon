@@ -2,6 +2,7 @@ import { renderText } from './render.js';
 import { findText } from './find.js';
 import { createWater } from './water.js';
 import { createFigures } from './figures.js';
+import { quotaWarning } from './composer.js';
 
 const $ = (id) => document.getElementById(id);
 const names = { user: 'You', claude: 'Claude', codex: 'Codex', gemini: 'Gemini' };
@@ -20,6 +21,7 @@ let chats = [];
 let projects = [];
 let agents = [];
 let agent = 'claude';
+let quotas = {}; // As last read, by agent. Reading takes seconds, so everything that shows it shares this.
 let readOnly = false;
 let sending = false;
 let stream = null;
@@ -324,9 +326,29 @@ function answerNodes(run, events, messages) {
   if (answer && !active(run)) {
     const foot = element('footer', {}, copyButton(() => answer.text, 'Copy answer'));
     if (latest && run.kind === 'chat') foot.append(reviewButton(run));
+    foot.append(branchButton(run));
     nodes.push(foot);
   }
   return nodes;
+}
+
+/** Copies the open chat, up to a run if there is one, and opens the copy. */
+async function branch(upToRunId) {
+  const { chat } = await api('POST', `chats/${current.chat.id}/fork`, { upToRunId });
+  await openChat(chat.id);
+  $('text').focus();
+}
+function branchButton(run) {
+  const button = element('button', { type: 'button', className: 'quiet', textContent: 'Branch from here', title: 'Start a new chat with everything up to this answer', disabled: readOnly });
+  button.addEventListener('click', guard(async () => {
+    button.disabled = true;
+    try {
+      await branch(run.id);
+    } finally {
+      button.disabled = readOnly;
+    }
+  }));
+  return button;
 }
 
 function reviewButton(run) {
@@ -420,6 +442,7 @@ function draw() {
   $('missing').hidden = !chat.workspaceMissing;
   $('reveal').hidden = !native || chat.workspaceMissing;
   $('delete').disabled = readOnly || runs.some(active);
+  $('branch').disabled = readOnly || runs.every(active);
   for (const id of ['rename', 'star', 'move', 'choose-folder']) $(id).disabled = readOnly;
   if (readOnly) log.querySelectorAll('.retry button, .files > button').forEach((button) => { button.disabled = true; });
 }
@@ -576,6 +599,7 @@ function drawComposer() {
   $('stop').disabled = false;
   $('send').hidden = working;
   $('send').disabled = sending || readOnly || Boolean(current?.chat.workspaceMissing) || !$('text').value.trim();
+  drawLimit();
 }
 
 function drawPickers() {
@@ -587,6 +611,28 @@ function drawPickers() {
     return element('label', { className: name, title: problem?.message ?? '' }, input, names[name]);
   }));
   drawTuner();
+  drawLimit();
+}
+
+/* The warning before a limit ends the work. It never stops a message or changes the agent by itself. */
+
+const closedLimits = {}; // By agent, until the window resets or the app closes.
+let shownLimit = '';
+function drawLimit() {
+  const warning = quotaWarning({ quotas, agents, agent, closed: closedLimits[agent], now: Date.now() });
+  if (JSON.stringify([agent, warning]) === shownLimit) return; // Said once, and the focus stays on a button.
+  shownLimit = JSON.stringify([agent, warning]);
+  const { full, window, instead } = warning ?? {};
+  const limit = window ? `${span(window.minutes)} limit` : 'limit';
+  $('limit-text').textContent = !warning ? '' : [
+    full ? `${names[agent]} has reached its ${limit}.` : `${names[agent]} has used ${Math.round(window.usedPercent)}% of its ${limit}.`,
+    window?.resetsAt && `It resets on ${when(window.resetsAt)}.`,
+  ].filter(Boolean).join(' ');
+  $('limit-close').hidden = !warning;
+  $('limit-switch').hidden = !instead;
+  $('limit-switch').textContent = instead ? `Use ${names[instead.name]} instead${instead.known ? '' : ' (usage unknown)'}` : '';
+  $('limit-switch').onclick = () => { agent = instead.name; drawPickers(); $('text').focus(); };
+  $('limit-close').onclick = () => { closedLimits[agent] = { until: window?.resetsAt, full }; drawLimit(); $('text').focus(); };
 }
 
 /* The model and effort of the next message */
@@ -1088,6 +1134,7 @@ $('rename').addEventListener('click', () => {
     await openChat(id);
   });
 });
+$('branch').addEventListener('click', guard(() => branch()));
 $('star').addEventListener('click', guard(async () => {
   const { id, starred } = current.chat;
   await api('PATCH', `chats/${id}`, { starred: !starred });
@@ -1356,9 +1403,10 @@ async function loadModels() {
   if (current) draw();
 }
 async function showQuota() {
-  const quota = await api('GET', 'quota');
+  quotas = await api('GET', 'quota');
+  drawLimit();
   $('quota').replaceChildren(...agents.filter((item) => item.available).map(({ name }) => {
-    const windows = quota[name]?.windows ?? [];
+    const windows = quotas[name]?.windows ?? [];
     return element('section', { className: name }, element('h2', { textContent: names[name] }),
       ...windows.map(({ minutes, usedPercent, resetsAt }) => {
         const percent = Math.round(usedPercent);
