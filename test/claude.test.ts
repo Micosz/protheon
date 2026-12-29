@@ -100,9 +100,12 @@ test('the models come from the CLI, with their versions and the older ones', asy
     { id: 'claude-opus-5', family: 'Opus', version: '5', about: 'For complex work', efforts: ['low', 'max'], standard: false },
   ]);
   assert.deepEqual(claude.slice(2).map((model: any) => `${model.id} ${model.version}`),
-    ['claude-opus-4-8 4.8', 'claude-opus-4-7 4.7', 'claude-haiku-5-5-20261001 5.5', 'claude-haiku-4-5 4.5', 'claude-new-7 7']);
+    ['claude-opus-4-8 4.8', 'claude-opus-4-7 4.7', 'claude-new-7 7']);
   assert.equal(claude.at(-1).about, 'Requires usage credits');
   assert.deepEqual(codex, []);
+  app.mode('new-names'); // Claude Code 2.1.358 puts the version in the name and lists the older ones itself.
+  assert.deepEqual((await createClaude(join(app.root, 'data')).models())?.map(({ family, version, about, standard }) => [family, version, about, standard]),
+    [['Opus', '5.6', 'For complex work', true], ['Opus', '5.5', 'For complex work', false], ['Opus', '4.6', 'For complex work', false]]);
 });
 
 test('a lost session is rebuilt, and quota comes from the last answer', async (t) => {

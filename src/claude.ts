@@ -11,8 +11,8 @@ import { createClaudeParser } from './claude-output.ts';
 import { AppError } from './errors.ts';
 import { childEnv } from './process-group.ts';
 
-// shortcut: the CLI lists only the newest version of each family. Add a version here when a newer one replaces it.
-const olderVersions: Record<string, string[]> = { Opus: ['5.5', '5', '4.8', '4.7'], Fable: ['5.1', '5'], Sonnet: ['5.5', '5'], Haiku: ['4.5'] };
+// shortcut: CLIs before 2.1.358 may list only the newest version of each family. Remove this when nobody has one.
+const olderVersions: Record<string, string[]> = { Opus: ['5.5', '5', '4.8', '4.7'], Fable: ['5.1', '5'], Sonnet: ['5.5', '5'] };
 
 const kept = ['.git', '.codex', '.claude'];
 
@@ -151,17 +151,17 @@ for d in ${kept.join(' ')}; do mkdir $d; echo x > $d/planted; done
     try {
       const answer = output.split('\n').map((line) => JSON.parse(line)).find((line) => line.type === 'control_response').response.response;
       const standard = answer.models.find((model: any) => model.value === 'default')?.resolvedModel;
-      return answer.models.filter((model: any) => model.value !== 'default').flatMap((model: any) => {
+      const listed: AgentModel[] = answer.models.filter((model: any) => model.value !== 'default').map((model: any) => {
         const id = String(model.resolvedModel ?? model.value);
-        const family = String(model.displayName);
         const version = /-(\d+(?:-\d{1,2})?)(?!\d)/.exec(id)?.[1]?.replace('-', '.') ?? '';
+        const family = String(model.displayName).replace(` ${version}`, ''); // Newer CLIs say "Opus 5.6", older ones "Opus".
         // "Fable 5.2 · For your toughest challenges · $8/$40 per Mtok": the version and the price are shown elsewhere or not charged.
-        const about = String(model.description ?? '').split(' · ').slice(1).filter((part) => !part.includes('$')).join(' · ');
-        const newest = { id, family, version, about, efforts: model.supportedEffortLevels ?? [], standard: id === standard };
-        return [newest, ...(olderVersions[family] ?? []).filter((older) => Number(older) < Number(version)).map((older) => ({
-          ...newest, id: `claude-${family.toLowerCase()}-${older.replace('.', '-')}`, version: older, standard: false, efforts: family === 'Haiku' ? [] : newest.efforts,
-        }))];
-      });
+        const about = String(model.description ?? '').split(' · ').filter((part) => part !== `${family} ${version}` && !part.includes('$')).join(' · ');
+        return { id, family, version, about, efforts: model.supportedEffortLevels ?? [], standard: id === standard };
+      }).filter((model: AgentModel) => model.family !== 'Haiku'); // Left out on purpose. Its full name still works.
+      return listed.flatMap((model) => (listed.filter(({ family }) => family === model.family).length > 1 ? [model]
+        : [model, ...(olderVersions[model.family] ?? []).filter((older) => Number(older) < Number(model.version)).map((older) => (
+          { ...model, id: `claude-${model.family.toLowerCase()}-${older.replace('.', '-')}`, version: older, standard: false }))]));
     } catch {
       return null;
     }

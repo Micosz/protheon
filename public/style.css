@@ -299,7 +299,7 @@ article > footer { display: flex; align-items: center; gap: 4px; margin-left: -8
 .chip span { max-width: 11rem; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .chip:has(:checked) { color: #0e1512; background: var(--lime); }
 .chip:has(:focus-visible), #agents label:has(:focus-visible) { outline: 2px solid var(--water); outline-offset: 2px; }
-#agents { display: flex; margin: 0; padding: 3px; border: 0; border-radius: 99px; background: var(--rule); }
+#agents { display: flex; margin: 0 0 0 auto; padding: 3px; border: 0; border-radius: 99px; background: var(--rule); }
 #agents label { padding: 1px 12px; border-radius: 99px; color: var(--ink); font-size: .87rem; cursor: pointer; }
 #agents label:has(:checked) { background: var(--pill); color: var(--on-pill); }
 #agents label:has(:disabled) { opacity: .5; cursor: default; }

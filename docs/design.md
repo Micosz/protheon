@@ -222,7 +222,7 @@ JSON encoding is required so a message cannot fake the end of the records. Leave
 
 ## 7. Agent adapters
 
-Each adapter does five things: `check()` (installed, signed in, version), `quota()`, `models()` (`model/list` of Codex's app server; for Claude the `initialize` control request, which names the newest version of each family, plus older versions listed in `src/claude.ts`; `agy models` for Gemini), `start(run)` and turning CLI output into these events:
+Each adapter does five things: `check()` (installed, signed in, version), `quota()`, `models()` (`model/list` of Codex's app server; for Claude the `initialize` control request, which lists each family and version, with older versions from `src/claude.ts` when an older CLI leaves them out, and without Haiku; `agy models` for Gemini), `start(run)` and turning CLI output into these events:
 
 | Event | Payload |
 |---|---|
