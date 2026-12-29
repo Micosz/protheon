@@ -23,6 +23,8 @@ export type ServerOptions = {
   dataDir: string;
   workspacesDir: string;
   home: string;
+  /** Used until the user chooses a backup folder or clears it. */
+  defaultBackupFolder?: string;
   port: number;
   agents: Agents;
   forbidden?: string[];
@@ -122,6 +124,10 @@ export async function startServer(options: ServerOptions) {
     forbidden: options.forbidden ?? defaultForbidden(options.home),
     backupFolder: backups.folder,
   };
+  const usedPaths = () => [
+    ...db.all<{ workspace: string }>('SELECT workspace FROM chats UNION SELECT workspace FROM projects').map((chat) => chat.workspace),
+    ...db.all<{ links: string }>('SELECT links FROM projects').flatMap((project) => savedLinks(project.links)),
+  ];
   const session = randomBytes(32).toString('base64url');
   const tokens = new Map<string, number>();
   const streams = new Set<ServerResponse>();
@@ -471,10 +477,7 @@ export async function startServer(options: ServerOptions) {
       case 'PUT settings': {
         const body = await readJson(req);
         if (typeof body.dailyBackup !== 'boolean') throw bad('That setting is not valid');
-        await lease.changeFolder(() => backups.setFolder(body.backupFolder, [
-          ...db.all<{ workspace: string }>('SELECT workspace FROM chats UNION SELECT workspace FROM projects').map((chat) => chat.workspace),
-          ...db.all<{ links: string }>('SELECT links FROM projects').flatMap((project) => savedLinks(project.links)),
-        ]));
+        await lease.changeFolder(() => backups.setFolder(body.backupFolder, usedPaths()));
         backups.setDaily(body.dailyBackup);
         return reply(200, await backups.status());
       }
@@ -577,6 +580,7 @@ export async function startServer(options: ServerOptions) {
     await runner.recover();
     attachments.cleanUp();
     await checkAgents();
+    if (options.defaultBackupFolder) backups.useDefaultFolder(options.defaultBackupFolder, usedPaths());
     await lease.start();
     ready = true;
   } catch (error) {

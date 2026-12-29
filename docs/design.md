@@ -37,6 +37,7 @@ One Node.js process (Node 26 or later, macOS only) serves the page and API on `1
 |---|---|
 | `~/Library/Application Support/Samut/` | `samut.sqlite`, `attachments/`, `snapshots/`, `runs/`, `codex-home/`, `gemini-home/`, `claude-quota.json`. Directories 0700, files 0600 |
 | `~/Samut/<chat-id>/` | Default workspace when the user does not choose one |
+| `~/Protheon Backups/` | Default backup folder (0700). Not used when `SAMUT_DATA_DIR` is set, because two Protheons that share a backup folder lock each other out |
 
 `SAMUT_DATA_DIR`, `SAMUT_WORKSPACES_DIR` and `SAMUT_PORT` (default 4777) override these. The app was called Samut until December 2026. These folders, the variables, the files in the backup folder and the bundle ID keep that name, so that existing chats, sign-ins and backups from other computers go on working. Tests must set the first two to temporary folders. Only one Protheon may use a data folder: it holds an exclusive SQLite lock, which macOS releases even after a crash. If the port is taken, exit with a clear message; do not choose another port.
 
@@ -470,6 +471,8 @@ The live database never sits in a synced folder. A backup is made with `VACUUM I
 Backups hold projects, chats, runs, `run_files` and messages. Remove `run_events` from the copy before saving it. Backups do not hold attachments, workspaces, snapshots or sign-ins. They are not encrypted, and the settings page must say so.
 
 **Lease:** `samut-lease.json` in the backup folder holds `{deviceId, deviceName, heartbeatAt, released, term}`. Each takeover raises `term`, so a device ignores a lower one: it is an old heartbeat that arrived late. Refresh it every 60 seconds and release it on a clean exit after a final backup. With no backup folder, there is no lease.
+
+**Default folder:** at startup, if the user never chose a backup folder, Protheon makes `~/Protheon Backups` and saves it as the choice. It is outside Documents, which iCloud may sync. A folder that the user chose or cleared stays as it is. If the default can't be used, Protheon opens without a backup folder.
 
 | At startup | Do |
 |---|---|

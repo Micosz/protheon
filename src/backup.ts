@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { accessSync, constants, realpathSync, rmSync, statSync } from 'node:fs';
+import { accessSync, constants, mkdirSync, realpathSync, rmSync, statSync } from 'node:fs';
 import { chmod, copyFile, open, readdir, rename, rm, stat } from 'node:fs/promises';
 import { hostname } from 'node:os';
 import { isAbsolute, join } from 'node:path';
@@ -37,7 +37,7 @@ export function createBackups(options: { db: Db; dataDir: string; deviceName?: s
     : db.run('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT DO UPDATE SET value = excluded.value', key, value));
   if (!setting('deviceId')) save('deviceId', randomUUID());
   const device = { id: setting('deviceId')!, name: options.deviceName ?? hostname().replace(/\.local$/, '') };
-  const folder = () => setting('backupFolder');
+  const folder = () => setting('backupFolder') || null;
   let problem: string | null = null;
   let running: Promise<string> | undefined;
 
@@ -53,7 +53,7 @@ export function createBackups(options: { db: Db; dataDir: string; deviceName?: s
   }
 
   function setFolder(input: unknown, workspaces: string[]) {
-    if (input === '' || input === null) return save('backupFolder', null);
+    if (input === '' || input === null) return save('backupFolder', ''); // Kept, so that the default does not come back.
     const bad = (message: string) => new AppError(400, 'invalid_input', message);
     if (typeof input !== 'string' || !isAbsolute(input)) throw bad('Enter the full path of the backup folder');
     let path: string;
@@ -68,6 +68,17 @@ export function createBackups(options: { db: Db; dataDir: string; deviceName?: s
     // An agent there could read every chat, or change a backup.
     if (workspaces.some((workspace) => overlaps(path, workspace))) throw bad("The backup folder must be separate from every chat's folder");
     save('backupFolder', path);
+  }
+
+  /** Only for someone who never chose a folder. */
+  function useDefaultFolder(path: string, workspaces: string[]) {
+    if (setting('backupFolder') !== null) return;
+    try {
+      mkdirSync(path, { recursive: true, mode: 0o700 });
+      setFolder(path, workspaces);
+    } catch (error) {
+      console.error('Could not use the default backup folder', error); // Protheon still opens, and the user can choose another.
+    }
   }
 
   const files = async (path: string) => (await readdir(path)).flatMap((name) => {
@@ -223,7 +234,7 @@ export function createBackups(options: { db: Db; dataDir: string; deviceName?: s
   }
 
   return {
-    setFolder, backUp, restore, list, folder, device, compare, hasChanged,
+    setFolder, useDefaultFolder, backUp, restore, list, folder, device, compare, hasChanged,
     status: async () => {
       let backups: Awaited<ReturnType<typeof list>> = [];
       let folderProblem: string | null = null;
