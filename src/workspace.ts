@@ -38,15 +38,17 @@ export function overlaps(a: string, b: string): boolean {
   }
 }
 
-export function checkWorkspace(input: string, rules: WorkspaceRules): string {
+/** `kind` is "file or folder" for a path that is only read. */
+function checkPath(input: string, rules: WorkspaceRules, kind: 'folder' | 'file or folder'): string {
   const reject = (message: string) => new AppError(400, 'invalid_workspace', message);
-  if (!isAbsolute(input) || /[\x00-\x1f\x7f]/.test(input)) throw reject('Enter the full path of the folder, such as /Users/me/Documents/work');
+  if (!isAbsolute(input) || /[\x00-\x1f\x7f]/.test(input)) throw reject(`Enter the full path of the ${kind}, such as /Users/me/Documents/work`);
   const path = resolve(input);
-  if (!path || !statSync(path).isDirectory()) throw reject('This folder was not found');
+  const info = path ? statSync(path) : undefined;
+  if (!path || !(info!.isDirectory() || (kind !== 'folder' && info!.isFile()))) throw reject(`This ${kind} was not found`);
   // Codex 0.165.0 copies this character unescaped into the macOS sandbox rules.
-  if (path.includes('"')) throw reject('A folder with " anywhere in its path does not work. Rename it first');
+  if (path.includes('"')) throw reject(`A ${kind} with " anywhere in its path does not work. Rename it first`);
 
-  const unsafe = reject('This folder holds system files or private data. Choose a folder made for the work');
+  const unsafe = reject(kind === 'folder' ? 'This folder holds system files or private data. Choose a folder made for the work' : 'This place holds system files or private data, so it can\'t be linked');
   if (dirname(path) === path) throw unsafe;
   for (const kept of [rules.home, rules.dataDir, rules.workspacesDir]) {
     const real = resolve(kept);
@@ -56,7 +58,7 @@ export function checkWorkspace(input: string, rules: WorkspaceRules): string {
   if (dataDir && isInside(path, dataDir)) throw unsafe;
 
   const backups = rules.backupFolder?.();
-  if (backups && overlaps(path, backups)) throw reject("This folder can't be used, because the agent could read the backups of every chat");
+  if (backups && overlaps(path, backups)) throw reject(`This ${kind} can't be used, because the agent could read the backups of every chat`);
 
   const home = resolve(rules.home);
   const fromHome = home && isInside(path, home) ? relative(home, path) : '';
@@ -67,6 +69,15 @@ export function checkWorkspace(input: string, rules: WorkspaceRules): string {
     const real = resolve(folder);
     if (real && isInside(path, real)) throw unsafe;
   }
+  return path;
+}
+
+export const checkWorkspace = (input: string, rules: WorkspaceRules) => checkPath(input, rules, 'folder');
+
+/** A file or folder that a project's chats may read copies of. The rules are those of a workspace, and nothing hidden. */
+export function checkLink(input: string, rules: WorkspaceRules): string {
+  const path = checkPath(input, rules, 'file or folder');
+  if (path.split('/').some((part) => part.startsWith('.'))) throw new AppError(400, 'invalid_workspace', "Hidden files and folders often hold secrets, so they can't be linked");
   return path;
 }
 

@@ -179,7 +179,7 @@ final class App: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDele
 
   func webViewWebContentProcessDidTerminate(_ web: WKWebView) { web.reload() }
 
-  /// The page says when it is ready, and may ask for two things only: a folder the user picks, and showing a path in Finder.
+  /// The page says when it is ready, and may ask for three things only: a folder the user picks, a file or folder to link, and showing a path in Finder.
   func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage,
                              replyHandler: @escaping (Any?, String?) -> Void) {
     let from = message.frameInfo.securityOrigin
@@ -191,6 +191,8 @@ final class App: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDele
       openWaiting()
     } else if body["do"] == "pickFolder" {
       pickFolder { replyHandler($0 ?? "", nil) }
+    } else if body["do"] == "pickLink" {
+      pickFolder(orFile: true) { replyHandler($0 ?? "", nil) }
     } else if body["do"] == "reveal", let path = body["path"] {
       NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)]) // Shows it, never runs it.
       replyHandler("", nil)
@@ -199,13 +201,13 @@ final class App: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDele
     }
   }
 
-  func pickFolder(_ done: @escaping (String?) -> Void) {
+  func pickFolder(orFile: Bool = false, _ done: @escaping (String?) -> Void) {
     let panel = NSOpenPanel()
-    panel.canChooseFiles = false
+    panel.canChooseFiles = orFile
     panel.canChooseDirectories = true
-    panel.canCreateDirectories = true
+    panel.canCreateDirectories = !orFile
     panel.prompt = "Choose"
-    panel.message = "The agent can only change files inside the folder you choose"
+    panel.message = orFile ? "The agents get copies, so they can't change what you choose" : "The agent can only change files inside the folder you choose"
     panel.beginSheetModal(for: window) { done($0 == .OK ? panel.url?.path : nil) }
   }
 

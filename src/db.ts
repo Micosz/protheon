@@ -139,6 +139,9 @@ CREATE TABLE run_files (
 ) STRICT;
 `, `
 ALTER TABLE runs ADD COLUMN replaced_at INTEGER;
+`, `
+ALTER TABLE projects ADD COLUMN agent TEXT CHECK (agent IN ('claude', 'codex', 'gemini'));
+ALTER TABLE projects ADD COLUMN links TEXT NOT NULL DEFAULT '[]';
 `];
 
 function inTransaction<T>(sql: DatabaseSync, work: () => T): T {

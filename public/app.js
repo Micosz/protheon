@@ -968,6 +968,10 @@ async function whenReady() {
 async function goHome(project = null) {
   if (project) Object.assign(draft, { project: project.id, folder: project.workspace });
   else if (draft.project) Object.assign(draft, { project: null, folder: '' });
+  if (project?.agent) {
+    agent = project.agent;
+    drawPickers();
+  }
   loading++;
   stream?.close();
   current = null;
@@ -1288,12 +1292,76 @@ $('move').addEventListener('click', () => {
 });
 
 let editing = null; // The project in the dialog. Null for a new one.
+let links = []; // Of the project in the dialog: { path, missing }.
+let cloning = null; // The ID of the repository copy that the dialog waits for.
+let wake = () => {}; // Ends the pause between two questions about it.
+function drawLinks() {
+  $('project-links').replaceChildren(...links.map((link) => {
+    const remove = element('button', { type: 'button', textContent: '×', ariaLabel: `Remove ${link.path}` });
+    remove.addEventListener('click', () => {
+      links = links.filter((other) => other !== link);
+      drawLinks();
+      $('project-link').focus();
+    });
+    return element('li', {}, element('span', {}, link.path, ...(link.missing ? [element('small', { textContent: 'Not found. It may have been moved or renamed' })] : [])), remove);
+  }));
+}
+function addLink(path = readPath('project-link')) {
+  if (path && !links.some((link) => link.path === path)) links.push({ path });
+  $('project-link').value = '';
+  drawLinks();
+}
+$('add-link').addEventListener('click', () => addLink());
+$('project-link').addEventListener('keydown', (event) => {
+  if (event.key !== 'Enter' || event.isComposing || event.keyCode === 229) return;
+  event.preventDefault(); // Or it would save the project.
+  addLink();
+});
+$('pick-link').hidden = !native;
+$('pick-link').addEventListener('click', async () => {
+  try {
+    const path = await native.postMessage({ do: 'pickLink' });
+    if (path) addLink(path);
+  } catch { // Protheon.app from before this button existed.
+    $('project-problem').textContent = 'Install Protheon.app again to choose here, or paste the full path';
+  }
+});
+/** Waits for the copy of a repository. Null when the dialog was closed meanwhile. */
+async function cloned(id) {
+  cloning = id;
+  $('project-cancel').disabled = false;
+  $('project-busy').textContent = 'Copying the repository. A large one can take minutes.';
+  try {
+    while (cloning === id) {
+      const { state, message, project } = await api('GET', `clones/${id}`);
+      if (state === 'failed') throw new Error(message);
+      if (state === 'done') return project;
+      await new Promise((resolve) => { wake = resolve; setTimeout(resolve, 700); });
+    }
+    return null;
+  } finally {
+    if (cloning === id) cloning = null;
+    $('project-busy').textContent = '';
+  }
+}
+$('project-dialog').addEventListener('close', guard(async () => {
+  const id = cloning;
+  cloning = null;
+  wake();
+  if (id) await api('DELETE', `clones/${id}`);
+}));
 function editProject(project) {
   editing = project;
   $('project-title').textContent = project ? 'Edit project' : 'New project';
   $('project-name').value = project?.name ?? '';
   $('project-instructions').value = project?.instructions ?? '';
   $('project-workspace').value = project?.workspace ?? '';
+  $('repository-field').hidden = Boolean(project);
+  $('project-repository').value = '';
+  $('project-link').value = '';
+  links = [...project?.links ?? []];
+  drawLinks();
+  $('project-agent').value = project?.agent ?? '';
   $('project-delete').hidden = !project;
   $('project-problem').textContent = '';
   $('project-dialog').showModal();
@@ -1314,8 +1382,13 @@ $('project-cancel').addEventListener('click', () => $('project-dialog').close())
 $('project-dialog').addEventListener('submit', (event) => {
   event.preventDefault();
   void changeProject(async () => {
-    const { project } = await api(editing ? 'PATCH' : 'POST', editing ? `projects/${editing.id}` : 'projects',
-      { name: $('project-name').value, instructions: $('project-instructions').value, workspace: readPath('project-workspace') });
+    addLink(); // One that was typed but not added yet.
+    const saved = await api(editing ? 'PATCH' : 'POST', editing ? `projects/${editing.id}` : 'projects', {
+      name: $('project-name').value, instructions: $('project-instructions').value, workspace: readPath('project-workspace'),
+      repository: editing ? undefined : $('project-repository').value.trim(), links: links.map(({ path }) => path), agent: $('project-agent').value,
+    });
+    const project = saved.project ?? await cloned(saved.cloneId);
+    if (!project) return;
     if (!editing || (!current && draft.project === project.id)) return goHome(project);
     await loadChats();
     draw();

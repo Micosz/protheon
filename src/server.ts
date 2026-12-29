@@ -1,5 +1,5 @@
 import { randomBytes, randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, realpathSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync } from 'node:fs';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { join } from 'node:path';
@@ -11,7 +11,9 @@ import { openDb } from './db.ts';
 import { AppError } from './errors.ts';
 import { listFiles, readFileInside } from './files.ts';
 import { forkChat } from './fork.ts';
+import { copyRepository, readRepository } from './github.ts';
 import { createLease } from './lease.ts';
+import { readLinks, savedLinks } from './links.ts';
 import { createRunner, type RunEvent } from './runner.ts';
 import { listSkills } from './skills.ts';
 import { createSnapshots } from './snapshot.ts';
@@ -95,6 +97,9 @@ function readAgent(value: unknown): AgentName {
   return name;
 }
 
+/** Null when a project leaves the choice open. */
+const readProjectAgent = (value: unknown) => (value === null || value === '' ? null : readAgent(value));
+
 function readModel(value: unknown): string | null {
   if (value === undefined || value === '') return null;
   if (typeof value !== 'string' || !/^[A-Za-z0-9._\[\]-]{1,64}$/.test(value)) throw bad('That model name is not valid');
@@ -163,8 +168,9 @@ export async function startServer(options: ServerOptions) {
     if (!chat) throw new AppError(404, 'not_found', 'This chat was not found');
     return { ...chat, network: Boolean(chat.network), starred: Boolean(chat.starred), workspaceMissing: !existsSync(chat.workspace) };
   };
-  type ProjectRow = { id: string; name: string; workspace: string; instructions: string };
-  const projectColumns = 'id, name, workspace, instructions';
+  type ProjectRow = { id: string; name: string; workspace: string; instructions: string; agent: AgentName | null; links: string };
+  const projectColumns = 'id, name, workspace, instructions, agent, links';
+  const showProject = ({ links, ...project }: ProjectRow) => ({ ...project, links: savedLinks(links).map((path) => ({ path, missing: !existsSync(path) })) });
   const findProject = (id: unknown) => {
     const project = typeof id === 'string' && db.get<ProjectRow>(`SELECT ${projectColumns} FROM projects WHERE id = ?`, id);
     if (!project) throw new AppError(404, 'not_found', 'This project was not found');
@@ -180,6 +186,35 @@ export async function startServer(options: ServerOptions) {
     if (value === undefined || value === '') return defaultWorkspace(id);
     if (typeof value !== 'string') throw bad('That folder is not valid');
     return checkWorkspace(value, rules);
+  };
+  type NewProject = { id: string; name: string; instructions: string; agent: AgentName | null; links: string[] };
+  const addProject = (project: NewProject, workspace: string) => {
+    db.run('INSERT INTO projects (id, name, workspace, instructions, agent, links, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+      project.id, project.name, workspace, project.instructions, project.agent, JSON.stringify(project.links), Date.now());
+    return showProject(findProject(project.id));
+  };
+  /** Projects whose repository is being copied, or was. Kept by project ID until Protheon closes. */
+  const clones = new Map<string, { state: 'copying' | 'done' | 'failed'; message?: string; cancel: AbortController; ended: Promise<void> }>();
+  /** A large repository takes longer than a request may, so the page asks how it goes. */
+  const cloneProject = (project: NewProject, url: string) => {
+    const folder = defaultWorkspace(project.id);
+    const cancel = new AbortController();
+    const work = async () => {
+      try {
+        await copyRepository(url, folder, options.home, cancel.signal);
+        cancel.signal.throwIfAborted();
+        lease.assertWritable(); // Another device may have taken over meanwhile.
+        addProject(project, folder);
+        clones.get(project.id)!.state = 'done';
+      } catch (error) {
+        if (!(error instanceof AppError)) console.error(error);
+        rmSync(folder, { recursive: true, force: true });
+        Object.assign(clones.get(project.id)!, { state: 'failed', message: error instanceof AppError ? error.message : "The repository couldn't be copied. See Terminal for details" });
+      }
+    };
+    const clone = { state: 'copying' as const, cancel, ended: Promise.resolve() };
+    clones.set(project.id, clone);
+    clone.ended = work();
   };
   const eventsAfter = (id: number, chatId?: string) =>
     db.all<Omit<RunEvent, 'payload'> & { payload: string }>(
@@ -311,13 +346,30 @@ export async function startServer(options: ServerOptions) {
         return reply(200, {});
       }
       case 'GET projects':
-        return reply(200, { projects: db.all<ProjectRow>(`SELECT ${projectColumns} FROM projects ORDER BY rowid`) });
+        return reply(200, { projects: db.all<ProjectRow>(`SELECT ${projectColumns} FROM projects ORDER BY rowid`).map(showProject) });
       case 'POST projects': {
         const body = await readJson(req);
-        const projectId = randomUUID();
-        const [name, instructions] = [readTitle(body.name, 'project'), readInstructions(body.instructions ?? '')];
-        db.run('INSERT INTO projects (id, name, workspace, instructions, created_at) VALUES (?, ?, ?, ?, ?)', projectId, name, readWorkspace(body.workspace, projectId), instructions, Date.now());
-        return reply(201, { project: findProject(projectId) });
+        const project = {
+          id: randomUUID(), name: readTitle(body.name, 'project'), instructions: readInstructions(body.instructions ?? ''),
+          agent: readProjectAgent(body.agent ?? null), links: readLinks(body.links ?? [], [], rules),
+        };
+        if (body.repository) {
+          if (body.workspace) throw bad('Choose a folder or a GitHub repository, not both');
+          cloneProject(project, readRepository(body.repository));
+          return reply(202, { cloneId: project.id });
+        }
+        return reply(201, { project: addProject(project, readWorkspace(body.workspace, project.id)) });
+      }
+      case 'GET clones/:id':
+      case 'DELETE clones/:id': {
+        const clone = clones.get(id!);
+        if (!clone) throw new AppError(404, 'not_found', 'This copy was not found');
+        if (req.method === 'DELETE') {
+          clone.cancel.abort();
+          await clone.ended;
+        }
+        const { state, message } = clone;
+        return reply(200, { state, message, project: state === 'done' ? showProject(findProject(id)) : undefined });
       }
       case 'PATCH projects/:id': {
         const body = await readJson(req);
@@ -326,8 +378,11 @@ export async function startServer(options: ServerOptions) {
         const instructions = body.instructions === undefined ? project.instructions : readInstructions(body.instructions);
         // An unchanged folder is not checked, so the rest can be saved while it is missing.
         const workspace = body.workspace === undefined || body.workspace === project.workspace ? project.workspace : readWorkspace(body.workspace, project.id);
-        db.run('UPDATE projects SET name = ?, workspace = ?, instructions = ? WHERE id = ?', name, workspace, instructions, project.id);
-        return reply(200, { project: findProject(project.id) });
+        const agent = body.agent === undefined ? project.agent : readProjectAgent(body.agent);
+        const saved = savedLinks(project.links);
+        const links = body.links === undefined ? saved : readLinks(body.links, saved, rules);
+        db.run('UPDATE projects SET name = ?, workspace = ?, instructions = ?, agent = ?, links = ? WHERE id = ?', name, workspace, instructions, agent, JSON.stringify(links), project.id);
+        return reply(200, { project: showProject(findProject(project.id)) });
       }
       case 'DELETE projects/:id': // Its chats stay, outside any project.
         db.run('DELETE FROM projects WHERE id = ?', findProject(id).id);
@@ -416,7 +471,10 @@ export async function startServer(options: ServerOptions) {
       case 'PUT settings': {
         const body = await readJson(req);
         if (typeof body.dailyBackup !== 'boolean') throw bad('That setting is not valid');
-        await lease.changeFolder(() => backups.setFolder(body.backupFolder, db.all<{ workspace: string }>('SELECT workspace FROM chats UNION SELECT workspace FROM projects').map((chat) => chat.workspace)));
+        await lease.changeFolder(() => backups.setFolder(body.backupFolder, [
+          ...db.all<{ workspace: string }>('SELECT workspace FROM chats UNION SELECT workspace FROM projects').map((chat) => chat.workspace),
+          ...db.all<{ links: string }>('SELECT links FROM projects').flatMap((project) => savedLinks(project.links)),
+        ]));
         backups.setDaily(body.dailyBackup);
         return reply(200, await backups.status());
       }
@@ -539,6 +597,8 @@ export async function startServer(options: ServerOptions) {
     stop: () => stopping ??= (async () => {
       ready = false;
       clearInterval(hourly);
+      for (const clone of clones.values()) clone.cancel.abort();
+      await Promise.all([...clones.values()].map((clone) => clone.ended));
       await runner.stopAll();
       await backups.idle();
       await lease.stop();
