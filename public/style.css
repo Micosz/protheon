@@ -270,6 +270,7 @@ details > summary { cursor: pointer; }
 .files details { flex: 1; min-width: 12rem; padding-top: 3px; }
 .files li { padding: 1px 0; }
 .files .quiet { font-family: var(--code); overflow-wrap: anywhere; text-align: left; color: var(--ink); }
+.files .restore-note { flex-basis: 100%; color: var(--faint); font-size: .8rem; }
 article > .retry { margin-bottom: 14px; }
 .cards { display: flex; flex-wrap: wrap; gap: 10px; }
 .cards:empty { display: none; }

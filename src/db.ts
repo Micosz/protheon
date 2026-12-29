@@ -130,6 +130,13 @@ CREATE TABLE projects (
   created_at INTEGER NOT NULL
 ) STRICT;
 ALTER TABLE chats ADD COLUMN project_id TEXT REFERENCES projects(id) ON DELETE SET NULL;
+`, `
+CREATE TABLE run_files (
+  run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+  path TEXT NOT NULL,
+  change TEXT NOT NULL CHECK (change IN ('added', 'changed', 'deleted')),
+  PRIMARY KEY (run_id, path)
+) STRICT;
 `];
 
 function inTransaction<T>(sql: DatabaseSync, work: () => T): T {

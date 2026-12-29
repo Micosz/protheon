@@ -134,3 +134,28 @@ test('daily backups run only after a change, and the newest 14 are kept', async 
   assert.equal(count(), 15);
   assert.equal((await backups.list())[0]!.id, newest);
 });
+
+test('backup and restore keep changed file lists and mark them unrestorable', async (t) => {
+  const first = await startWithFolder(t);
+  const folder = join(first.root, 'work');
+  mkdirSync(folder);
+  const chat = await first.createChat({ workspace: folder });
+  const { body: { runId } } = await first.send(chat.id, "[run] printf hi > 'บันทึก.txt'");
+  await first.finished(chat.id);
+  assert.deepEqual((await first.request('GET', `runs/${runId}/changes`)).body, {
+    added: ['บันทึก.txt'], changed: [], deleted: [], skipped: [], restorable: true,
+  });
+  const { body: { backupId } } = await first.request('POST', 'backups');
+  await first.server.stop();
+
+  const second = await start(t);
+  await second.request('PUT', 'settings', { backupFolder: first.backups, dailyBackup: true });
+  assert.equal((await second.request('POST', 'backups/restore', { backupId })).status, 200);
+  const { body: restored } = await second.request('GET', `chats/${chat.id}`);
+  assert.deepEqual(restored.events, []);
+  assert.deepEqual(restored.runs[0].files, { added: 1, changed: 0, deleted: 0 });
+  assert.equal(restored.runs[0].restorable, false);
+  assert.deepEqual((await second.request('GET', `runs/${runId}/changes`)).body, {
+    added: ['บันทึก.txt'], changed: [], deleted: [], skipped: [], restorable: false,
+  });
+});
