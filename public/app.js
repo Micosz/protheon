@@ -323,9 +323,29 @@ function answerNodes(run, events, messages) {
   if (answer && !active(run)) {
     const foot = element('footer', {}, copyButton(() => answer.text, 'Copy answer'));
     if (latest && run.kind === 'chat') foot.append(reviewButton(run));
+    foot.append(branchButton(run));
     nodes.push(foot);
   }
   return nodes;
+}
+
+/** Copies the open chat, up to a run if there is one, and opens the copy. */
+async function branch(upToRunId) {
+  const { chat } = await api('POST', `chats/${current.chat.id}/fork`, { upToRunId });
+  await openChat(chat.id);
+  $('text').focus();
+}
+function branchButton(run) {
+  const button = element('button', { type: 'button', className: 'quiet', textContent: 'Branch from here', title: 'Start a new chat with everything up to this answer', disabled: readOnly });
+  button.addEventListener('click', guard(async () => {
+    button.disabled = true;
+    try {
+      await branch(run.id);
+    } finally {
+      button.disabled = readOnly;
+    }
+  }));
+  return button;
 }
 
 function reviewButton(run) {
@@ -417,6 +437,7 @@ function draw() {
   $('missing').hidden = !chat.workspaceMissing;
   $('reveal').hidden = !native || chat.workspaceMissing;
   $('delete').disabled = readOnly || runs.some(active);
+  $('branch').disabled = readOnly || runs.every(active);
   for (const id of ['rename', 'star', 'move', 'choose-folder']) $(id).disabled = readOnly;
   if (readOnly) log.querySelectorAll('.retry button, .files > button').forEach((button) => { button.disabled = true; });
 }
@@ -929,6 +950,7 @@ $('rename').addEventListener('click', () => {
     await openChat(id);
   });
 });
+$('branch').addEventListener('click', guard(() => branch()));
 $('star').addEventListener('click', guard(async () => {
   const { id, starred } = current.chat;
   await api('PATCH', `chats/${id}`, { starred: !starred });
