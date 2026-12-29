@@ -472,6 +472,22 @@ export function createRunner(options: {
 
   const isBusy = (workspace: string) => [...jobs.values(), ...restores].some((other) => overlaps(other.workspace, workspace));
 
+  /** Can the files go back to before a run, and how many other chats would lose work by it? */
+  async function restorePoint(runId: string) {
+    const run = db.get<{ chatId: string; workspace: string; before: string | null; startedAt: number }>(
+      `SELECT chat_id AS chatId, workspace, before_snapshot AS before, coalesce(started_at, r.created_at) AS startedAt
+       FROM runs r JOIN chats c ON c.id = chat_id WHERE r.id = ?`, runId);
+    if (!run) throw new AppError(404, 'not_found', 'This task was not found');
+    // A branch holds copies of old runs. They have no snapshot, and did no work of their own.
+    const others = db.all<{ workspace: string }>(
+      `SELECT workspace FROM chats c WHERE id != ? AND EXISTS (
+         SELECT 1 FROM runs WHERE chat_id = c.id AND kind = 'chat' AND before_snapshot IS NOT NULL AND started_at >= ?)`, run.chatId, run.startedAt);
+    return {
+      available: Boolean(run.before && await snapshots.exists(run.workspace, run.before)),
+      otherChats: others.filter((other) => overlaps(other.workspace, run.workspace)).length,
+    };
+  }
+
   /** Puts the files back to before a run, or back to before the last restore of it. */
   async function restore(runId: string, undo: boolean) {
     const run = db.get<{ chatId: string; workspace: string; before: string | null }>(
@@ -506,6 +522,7 @@ export function createRunner(options: {
     send,
     recover,
     restore,
+    restorePoint,
     isBusy,
     live: (chatId: string) => [...jobs.values()].find((job) => job.chatId === chatId)?.live ?? '',
     isIdle: () => !jobs.size && !restores.size,

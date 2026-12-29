@@ -403,6 +403,8 @@ export async function startServer(options: ServerOptions) {
         for (const row of rows) (row.change === 'added' ? added : row.change === 'changed' ? changed : deleted).push(row.path);
         return reply(200, { added, changed, deleted, skipped: [], restorable: hasBefore });
       }
+      case 'GET runs/:id/restore':
+        return reply(200, await runner.restorePoint(id!));
       case 'POST runs/:id/restore': {
         const { undo = false } = await readJson(req);
         if (typeof undo !== 'boolean') throw bad('The restore request is not valid');

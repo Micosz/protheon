@@ -171,6 +171,7 @@ JSON in and out, with camelCase field names. Errors are `{"error":{"code":"...",
 | `POST /api/runs/:id/retry` | `{agent, model?, effort?}` → 202 `{runId}`. New run for the same user message. Only for the chat's latest run, after `failed`, `stopped` or `quota_exhausted` |
 | `POST /api/runs/:id/stop` | Stops a queued or running run. Repeating it is harmless |
 | `GET /api/runs/:id/changes` | `{added, changed, deleted, skipped, restorable}`. Files added, changed and deleted, plus files the snapshot skipped. Falls back to `run_files` once snapshots expire |
+| `GET /api/runs/:id/restore` | `{available, otherChats}`: whether the snapshot from before this run still exists, and how many other chats have worked in the same or a nested folder since it started |
 | `POST /api/runs/:id/restore` | `{undo?}`. Restores the files from before this run, or with `undo` from before its last restore |
 | `GET /api/events?after=<id>` | Server-sent events for all chats, from `run_events` |
 | `GET`, `PUT /api/settings` | Backup folder, daily backup |
@@ -249,6 +250,8 @@ JSON encoding is required so a message cannot fake the end of the records. Leave
 **Edited messages:** a message sent with `replaces` takes the place of that run's message. After every check in section 5 has passed, and in the transaction that saves the new message, Protheon sets `replaced_at` on the first run with the same `prompt_seq` and on every later run that has none, clears the session and `seen_seq` of every agent in the chat, and copies the old message's attachments to the new run (at most 10 files in all). The new message gets the next `seq` as usual.
 
 Everything that reads the history skips replaced runs: prompts, the skills chosen earlier, the test for an answer to review, and branches. The page folds them where they were, for reading only. Runs with the same `replaced_at` belong together, and a later edit can fold an earlier one inside it. Files in the workspace are not touched.
+
+The page can also bring the workspace back to before the edited message, if the user ticks it and confirms. It restores the run that holds the message, so the first try, and only then sends. The two requests are separate: if the restore fails, nothing is sent, and if the message is refused, the page says that the files are back and offers to undo that. The undo stays on the replaced run. Another chat may use the folder between the two, and the new message then waits its turn and gets its own snapshot.
 
 **Branches:** a branch copies the finished, not replaced runs of a chat in `rowid` order, with their messages (same `seq`) and sent attachments, under new IDs. A failed run and its retries keep their shared `prompt_seq`, so a retried partial answer stays left out. The branch keeps the workspace and project. It starts without `agent_state`, so each agent's first message there carries the whole copied history. Not copied: `run_events`, snapshots and `run_files` (files are restored from the first chat), attachments not sent yet, the star, and the network switch, which starts off.
 

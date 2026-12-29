@@ -199,9 +199,12 @@ async function loadChanges(run) {
   return changes.get(run.id);
 }
 
+const UNDO_RESTORE = 'Bring the files back to how they were before the restore? Later changes will be replaced.';
 function fileNodes(run, events) {
-  const counts = events.findLast((event) => event.type === 'files')?.payload ?? run.files;
-  if (!counts || !(counts.added + counts.changed + counts.deleted)) return [];
+  const last = events.findLast((event) => event.type === 'restore')?.payload;
+  const isUndo = Boolean(last && !last.undo);
+  const counts = events.findLast((event) => event.type === 'files')?.payload ?? run.files ?? { added: 0, changed: 0, deleted: 0 };
+  if (!isUndo && !(counts.added + counts.changed + counts.deleted)) return [];
   const list = element('ul');
   const cards = element('div', { className: 'cards' });
   const open = (path) => guard(() => openFile(path));
@@ -219,10 +222,8 @@ function fileNodes(run, events) {
     }));
     return node;
   };
-  const last = events.findLast((event) => event.type === 'restore')?.payload;
-  const isUndo = Boolean(last && !last.undo);
   const restore = isUndo
-    ? button('Undo restore', true, 'Bring the files back to how they were before the restore? Later changes will be replaced.')
+    ? button('Undo restore', true, UNDO_RESTORE)
     : button('Restore files', false, 'Bring the whole folder back to how it was before this task? Later changes will be undone too. You can undo the restore.');
   const note = element('span', { className: 'restore-note', hidden: true });
   // Undo uses the newer restore snapshot, so only Restore files depends on restorable.
@@ -402,7 +403,7 @@ function speaker(run, label) {
   return element('h2', {}, ...(figure ? [figure] : []), element('span', { className: figure ? 'unseen' : '', textContent: names[run.agent] }), ...(label ? [' ', element('small', { textContent: label })] : []));
 }
 
-const canEdit = () => !readOnly && !current.chat.workspaceMissing && !current.runs.some(active);
+const canEdit = () => current && !readOnly && !current.chat.workspaceMissing && !current.runs.some(active);
 const editors = new Map(); // Messages that are being edited, by run ID. The page is drawn often, and must not lose what was typed.
 function editButton(run, text) {
   const button = element('button', { type: 'button', className: 'quiet edit', textContent: 'Edit' });
@@ -417,13 +418,61 @@ function editButton(run, text) {
 }
 function editorNode(run, text) {
   const area = element('textarea', { value: text, rows: 1, maxLength: 200_000, ariaLabel: 'Edit your message' });
+  const back = element('input', { type: 'checkbox', disabled: true });
+  const choice = element('label', { className: 'check' }, back, 'Also bring the folder back to before this message');
+  const reason = element('p', { className: 'notice', hidden: true, textContent: 'The restore point is gone. They are kept for 30 days' });
+  const undo = element('button', { type: 'button', textContent: 'Undo restore' });
+  const restored = element('div', { className: 'restored', hidden: true }, element('p', { className: 'notice', textContent: 'The folder is back to how it was before this message.' }), undo);
+  const about = element('p', { className: 'notice' });
   const cancel = element('button', { type: 'button', textContent: 'Cancel' });
   const submit = element('button', { type: 'submit', textContent: 'Send again' });
   const node = element('form', { className: 'editor' }, area,
-    element('p', { className: 'notice', textContent: 'Everything after this message is replaced. Files stay as they are now.' }),
+    about, choice, reason, restored,
     element('div', { className: 'actions' }, cancel, submit));
-  const refresh = () => { submit.disabled = sending || !canEdit() || !area.value.trim(); };
+  let available = false;
+  const refresh = (undone = false) => {
+    if (undone) restored.hidden = true;
+    submit.disabled = sending || !canEdit() || !area.value.trim();
+    undo.disabled = sending || !canEdit();
+    cancel.disabled = area.readOnly = sending;
+    back.disabled = sending || !available;
+    choice.hidden = !restored.hidden;
+    about.textContent = `Everything after this message is replaced.${back.checked || !restored.hidden ? '' : ' Files stay as they are now.'}`;
+  };
+  const findRestorePoint = async () => {
+    const point = await api('GET', `runs/${run.id}/restore`);
+    available = point.available;
+    if (!available) back.checked = false;
+    reason.hidden = available;
+    refresh();
+    return point;
+  };
+  guardQuietly(findRestorePoint)();
+  back.addEventListener('change', () => refresh());
+  /** Works on this chat, and then shows what is really saved. */
+  const work = (action) => guard(async () => {
+    const { id } = current.chat;
+    sending = true;
+    refresh();
+    drawComposer();
+    try {
+      await action(id);
+    } finally {
+      sending = false;
+      refresh();
+      if (current?.chat.id === id) await openChat(id);
+      else drawComposer();
+    }
+  })();
+  undo.addEventListener('click', () => {
+    if (!confirm(UNDO_RESTORE)) return;
+    void work(async () => {
+      await api('POST', `runs/${run.id}/restore`, { undo: true });
+      restored.hidden = true;
+    });
+  });
   const close = () => {
+    if (sending) return;
     editors.delete(run.id);
     draw();
     $('log').querySelector(`[data-run="${run.id}"] .edit`)?.focus();
@@ -441,18 +490,24 @@ function editorNode(run, text) {
     event.preventDefault();
     if (submit.disabled) return;
     if (!agents.some((item) => item.name === agent && item.available)) throw new Error('No agent is ready yet. The bottom of the sidebar says what to do');
-    const { id } = current.chat;
-    sending = true;
-    refresh();
-    drawComposer();
-    try {
-      await api('POST', `chats/${id}/messages`, { agent, ...chosen[agent], text: area.value, replaces: run.id });
+    const message = { agent, ...chosen[agent], text: area.value, replaces: run.id };
+    await work(async (id) => {
+      if (back.checked) {
+        const { available: ready, otherChats } = await findRestorePoint();
+        if (!ready) throw new Error('The restore point is gone, so nothing was sent');
+        const others = otherChats ? ` ${otherChats} other ${otherChats === 1 ? 'chat has' : 'chats have'} worked in this folder since then.` : '';
+        if (!confirm(`Bring the whole folder back to how it was before this message? Every later change in it will be undone, including your own.${others}`)) return;
+        await api('POST', `runs/${run.id}/restore`, {});
+        back.checked = false; // A second try must not restore again, or the undo would lead back to here.
+        restored.hidden = false;
+      }
+      try {
+        await api('POST', `chats/${id}/messages`, message);
+      } catch (error) {
+        throw restored.hidden ? error : new Error(`The files are back to how they were before this message, but it was not sent. ${error.message}`);
+      }
       editors.delete(run.id);
-    } finally {
-      sending = false;
-      if (current?.chat.id === id) await openChat(id);
-      else drawComposer();
-    }
+    });
   }));
   return { node, area, refresh };
 }
@@ -483,7 +538,8 @@ function runNode(run) {
   const label = [run.kind === 'review' && 'Review', run.model && modelName(run.model), run.effort && `${efforts[run.effort]} effort`].filter(Boolean).join(' · ');
   const asked = mine.find((message) => message.author === 'user');
   const editor = asked && !run.replacedAt ? editors.get(run.id) : undefined;
-  editor?.refresh();
+  // The answer below has an undo of its own.
+  editor?.refresh(!sending && events.findLast((event) => event.runId === run.id && event.type === 'restore')?.payload.undo);
   const node = element('section', { className: 'turn' },
     element('p', { className: 'time' }, element('time', { textContent: when(run.createdAt) })),
     ...(asked ? [element('article', { className: `user ${asked.text.length > 280 ? 'long' : asked.text.length > 90 ? 'medium' : ''}` },
