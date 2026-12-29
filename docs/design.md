@@ -155,7 +155,7 @@ JSON in and out, with camelCase field names. Errors are `{"error":{"code":"...",
 | `GET /api/chats?q=` | List, newest activity first. `q` searches titles and messages. Each chat has `active`, and `lastRun`: `{agent, kind, status, errorMessage, startedAt, endedAt}` of its newest run, or null |
 | `POST /api/chats` | `{title?, workspace?, projectId?}`. Without `workspace` it uses the project's folder |
 | `GET /api/chats/:id` | Chat, messages, runs (with fallback `files` counts from `run_files` and `restorable` when a run has no `files` event), saved run events, `latestEventId`, and `live`: the text that is being written now |
-| `GET /api/chats/:id/files?path=` | `{more, entries}` of one folder in the workspace, at most 1,000 |
+| `GET /api/chats/:id/files?path=` | `{more, entries}` of one folder in the workspace, at most 1,000. The files panel and the `@` list of the message box use it. A chosen file goes into the message as a plain path in backticks, because each CLI reads `@path` in its own way |
 | `GET /api/chats/:id/file?path=` | `{text}` (null when it is not text), or the bytes of a PNG, JPEG, GIF or WebP |
 | `GET /api/chats/:id/preview?path=` | An HTML file, with the policy in section 8 |
 | `PATCH /api/chats/:id` | `{title?, network?, starred?, projectId?, workspace?}`. `projectId` is null for no project, and moving a chat keeps its folder. `workspace` can change only before the first run, or when the folder is missing |

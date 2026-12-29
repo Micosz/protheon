@@ -25,3 +25,31 @@ export function quotaWarning({ quotas, agents, agent, closed, now }) {
     .sort((a, b) => (a.most?.usedPercent ?? NEAR) - (b.most?.usedPercent ?? NEAR));
   return { full, window, instead: others[0] && { name: others[0].name, known: Boolean(others[0].most) } };
 }
+
+/**
+ * The "@path" being typed at the caret, or null: where it starts and ends, its folder and the start of a name in it.
+ * `entered` is a folder chosen from the list, whose name may have spaces.
+ */
+export function fileWord(text, caret, entered = '') {
+  const before = text.slice(0, caret);
+  let start = entered ? before.lastIndexOf(`@${entered}`) : -1;
+  if (start < 0 || /\s/.test(before.slice(start + 1 + entered.length))) {
+    // Thai has no spaces between words, so only an English letter or a digit in front means an e-mail address. A later @ can belong to a name, as in icon@2x.png.
+    const match = /(?:^|[^A-Za-z0-9])(@(?:[^\s@]|(?<=[A-Za-z0-9/@])@)*)$/.exec(before);
+    if (!match) return null;
+    start = caret - match[1].length;
+  }
+  const typed = before.slice(start + 1);
+  const cut = typed.lastIndexOf('/');
+  // What follows the caret counts only while it looks like a path, because a Thai sentence may go on right there.
+  const end = caret + /^[\w./-]*/.exec(text.slice(caret))[0].length;
+  return { start, end, folder: typed.slice(0, Math.max(0, cut)), name: typed.slice(cut + 1) };
+}
+
+/** Names with the typed part in them. The ones that start with it come first, and otherwise the order stays. */
+export function matching(items, typed) {
+  const at = ({ name }) => name.toLowerCase().indexOf(typed.toLowerCase());
+  return items.filter((item) => at(item) >= 0).sort((a, b) => Number(at(a) > 0) - Number(at(b) > 0));
+}
+
+export const quoted = (path) => (path.includes('`') ? `\`\`${path}\`\`` : `\`${path}\``);
