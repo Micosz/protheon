@@ -68,7 +68,7 @@ test('any leak in the sandbox check disables Claude', async (t) => {
   const app = await startClaude(t);
   const chat = await app.createChat();
   for (const mode of ['reads', 'read-tool', 'write-tool', 'escapes', 'tmp', 'no-attachment', 'edits-attachment', 'review-writes', 'git', 'network', 'broken-sandbox']) {
-    app.mode(mode); // The CLI changed after Samut started.
+    app.mode(mode); // The CLI changed after Protheon started.
     const sent = await app.send(chat.id, 'hello');
     assert.deepEqual([sent.status, sent.body.error?.code], [503, 'sandbox_failed'], mode);
   }
@@ -116,7 +116,7 @@ test('Fable needs a Max or Ultra plan', async (t) => {
     assert.equal((await app.finished(chat.id)).runs.at(-1).errorCode, 'model_locked');
   }
   assert.deepEqual(app.calls(), []);
-  app.mode('max'); // The plan was upgraded while Samut was open.
+  app.mode('max'); // The plan was upgraded while Protheon was open.
   await app.send(chat.id, 'hello', { model: 'fable' });
   assert.equal((await app.finished(chat.id)).runs.at(-1).status, 'succeeded');
   app.mode('good');

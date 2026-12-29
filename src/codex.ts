@@ -121,7 +121,7 @@ export function createCodex(dataDir: string): Agent {
       if (version.missing) return problem('agent_missing', 'Codex is not installed. Install it with this command', 'npm install -g @openai/codex');
       if (!safe || !readOnly) return problem('sandbox_failed', "This version of Codex can't fully protect files outside the chat's folder, so it is turned off");
       if (!login.ok) {
-        return problem('agent_signed_out', 'Codex is not signed in for Samut. Run this in Terminal',
+        return problem('agent_signed_out', 'Codex is not signed in for Protheon. Run this in Terminal',
           `CODEX_HOME='${home.replaceAll("'", `'\\''`)}' codex login`);
       }
       return { version: version.output };
@@ -155,7 +155,7 @@ export function createCodex(dataDir: string): Agent {
         }
       }
     });
-    send({ id: 1, method: 'initialize', params: { clientInfo: { name: 'samut', title: 'Samut', version: '0.1.0' } } });
+    send({ id: 1, method: 'initialize', params: { clientInfo: { name: 'samut', title: 'Protheon', version: '0.1.0' } } });
     return promise;
   }
 

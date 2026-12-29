@@ -4,22 +4,22 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="light dark">
-  <title>Samut</title>
+  <title>Protheon</title>
   <link rel="stylesheet" href="/style.css">
   <script type="module" src="/app.js"></script>
 </head>
 <body>
   <main id="signed-out" hidden>
-    <h1>Open Samut from Terminal</h1>
-    <p>This page is not connected to Samut, or its connection has expired.</p>
-    <p>Go to the Terminal window that runs Samut and press <kbd>Enter</kbd>. If it is not running, use <code>npm start</code>.</p>
+    <h1>Open Protheon from Terminal</h1>
+    <p>This page is not connected to Protheon, or its connection has expired.</p>
+    <p>Go to the Terminal window that runs Protheon and press <kbd>Enter</kbd>. If it is not running, use <code>npm start</code>.</p>
   </main>
 
   <div id="app" hidden>
-    <p id="loading" role="progressbar" aria-label="Opening Samut" hidden><b>00</b><span></span></p>
+    <p id="loading" role="progressbar" aria-label="Opening Protheon" hidden><b>00</b><span></span></p>
     <nav id="nav" aria-label="Chats">
       <header>
-        <strong class="brand">Samut</strong>
+        <strong class="brand">Protheon</strong>
         <button id="toggle-nav" class="icon" type="button" aria-label="Hide or show the sidebar" title="Sidebar ⌘\"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3.5 4.5h13v11h-13zM8 4.5v11"/></svg></button>
       </header>
       <button id="new-chat" type="button"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 4v12M4 10h12"/></svg>New chat</button>
@@ -72,7 +72,7 @@
       </section>
 
       <section id="home" aria-labelledby="greeting">
-        <p class="still" aria-hidden="true">Samut</p>
+        <p class="still" aria-hidden="true">Protheon</p>
         <canvas id="water" aria-hidden="true"></canvas>
       </section>
       <section id="work" aria-labelledby="work-title" hidden>
@@ -153,7 +153,7 @@
       <div id="workspace-field">
         <label for="chat-workspace">Folder</label>
         <div class="pick"><input id="chat-workspace" autocomplete="off" spellcheck="false" aria-describedby="workspace-help"><button type="button" data-pick="chat-workspace" hidden>Choose…</button></div>
-        <p id="workspace-help" class="notice">Paste the full path of a folder, or leave this empty and Samut makes a new one in ~/Samut. To copy a path in Finder, right-click the folder, hold Option and choose Copy as Pathname.</p>
+        <p id="workspace-help" class="notice">Paste the full path of a folder, or leave this empty and Protheon makes a new one in ~/Samut. To copy a path in Finder, right-click the folder, hold Option and choose Copy as Pathname.</p>
       </div>
       <div id="project-field">
         <label for="chat-project">Project</label>
@@ -175,7 +175,7 @@
       <p id="project-instructions-help" class="notice">Claude, Codex and Gemini get these with every message in this project. To bring a project from the Claude app, copy its instructions here and its files into the folder below.</p>
       <label for="project-workspace">Folder</label>
       <div class="pick"><input id="project-workspace" autocomplete="off" spellcheck="false" aria-describedby="project-workspace-help"><button type="button" data-pick="project-workspace" hidden>Choose…</button></div>
-      <p id="project-workspace-help" class="notice">New chats in this project share this folder, and chats that have started keep theirs. Leave it empty and Samut makes one in ~/Samut.</p>
+      <p id="project-workspace-help" class="notice">New chats in this project share this folder, and chats that have started keep theirs. Leave it empty and Protheon makes one in ~/Samut.</p>
       <p id="project-problem" role="alert"></p>
       <div class="actions"><button id="project-delete" type="button">Delete project</button><button id="project-cancel" type="button">Cancel</button><button type="submit">Save</button></div>
     </form>

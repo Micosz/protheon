@@ -121,7 +121,7 @@ test('a run that takes too long is stopped', async (t) => {
   assert.equal((await app.finished(chat.id)).runs[0].errorCode, 'timeout');
 });
 
-test('stopping Samut leaves no agent behind', async (t) => {
+test('stopping Protheon leaves no agent behind', async (t) => {
   const app = await start(t);
   const chat = await app.createChat();
   await app.send(chat.id, '[stubborn]');
@@ -137,7 +137,7 @@ async function serve(t: TestContext, root: string) {
   return { child, app: await client(port, loginUrl) };
 }
 
-test('after a crash, Samut stops the old agent and marks the run interrupted', async (t) => {
+test('after a crash, Protheon stops the old agent and marks the run interrupted', async (t) => {
   const root = tempFolder(t);
   const before = await serve(t, root);
   const chat = await before.app.createChat();
@@ -157,7 +157,7 @@ test('after a crash, Samut stops the old agent and marks the run interrupted', a
   assert.deepEqual([body.messages[1].text, body.messages[1].partial], ['partial answer', true]);
 });
 
-test('a second Samut on the same data is refused', async (t) => {
+test('a second Protheon on the same data is refused', async (t) => {
   const app = await start(t);
   await assert.rejects(startServer(app.options), /already open/);
 });

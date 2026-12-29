@@ -1,15 +1,15 @@
 #!/bin/sh
-# Builds Samut.app with the fake agents, opens a folder with it, sends a message and quits. It needs a Mac with a screen, and Terminal needs
-# the Accessibility permission to press keys. Quit Samut first. It uses its own data folder and port.
+# Builds Protheon.app with the fake agents, opens a folder with it, sends a message and quits. It needs a Mac with a screen, and Terminal needs
+# the Accessibility permission to press keys. Quit Protheon first. It uses its own data folder and port.
 set -eu
 repo=$(cd "$(dirname "$0")/.." && pwd -P)
 work=$(mktemp -d)
 folder=$(mktemp -d "$HOME/samut-app-test-XXXXXX")
-app="$work/Samut.app"
+app="$work/Protheon.app"
 finish() {
   code=$?
   pkill -f "^$app/Contents/MacOS/" || true
-  [ $code = 0 ] || { echo 'FAILED'; cat "$HOME/Library/Logs/Samut.log"; } >&2
+  [ $code = 0 ] || { echo 'FAILED'; cat "$HOME/Library/Logs/Protheon.log"; } >&2
   rm -rf "${work:?}" "${folder:?}"
 }
 trap finish EXIT
@@ -17,7 +17,10 @@ wait_for() { for _ in $(seq 120); do if "$@" >/dev/null 2>&1; then return; fi; s
 answers() { curl -sf http://127.0.0.1:4788/; }
 gone() { ! pgrep -f "^$app/Contents/MacOS/" && ! answers; }
 
+mkdir -p "$work/Samut.app/Contents"
+cp "$repo/app/Info.plist" "$work/Samut.app/Contents/" # Stands for the app under its old name.
 sh "$repo/app/install.sh" "$work" test/dev-fake.ts
+[ ! -e "$work/Samut.app" ] || { echo 'the app under its old name was left behind' >&2; exit 1; }
 open -a "$app" --env SAMUT_DATA_DIR="$work/data" --env SAMUT_WORKSPACES_DIR="$work/workspaces" --env SAMUT_PORT=4788 "$folder"
 wait_for answers
 sleep 8 # The page puts the cursor in the message box once the opening is over.
@@ -29,5 +32,5 @@ wait_for gone
 
 found=$(sqlite3 "$work/data/samut.sqlite" 'SELECT title, workspace, status FROM chats JOIN runs ON chat_id = chats.id')
 [ "$found" = "hello [edit]|$folder|succeeded" ] || { echo "unexpected chats: $found" >&2; exit 1; }
-if grep -q 'login?t=' "$HOME/Library/Logs/Samut.log"; then echo 'the login token was logged' >&2; exit 1; fi
-echo 'Samut.app works'
+if grep -q 'login?t=' "$HOME/Library/Logs/Protheon.log"; then echo 'the login token was logged' >&2; exit 1; fi
+echo 'Protheon.app works'

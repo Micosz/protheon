@@ -14,7 +14,7 @@ const tools = {
   Read: ['Reading', 'Read'], Glob: ['Finding files', 'Found files'], Grep: ['Searching in files', 'Searched files for'], WebSearch: ['Searching the web', 'Searched the web for'],
   Edit: ['Editing', 'Edited'], Write: ['Writing a file', 'Wrote'], NotebookEdit: ['Editing', 'Edited'],
 };
-const native = window.webkit?.messageHandlers?.samut; // Only inside Samut.app.
+const native = window.webkit?.messageHandlers?.samut; // Only inside Protheon.app.
 const active = (run) => run?.status === 'running' || run?.status === 'queued';
 let current = null; // The open chat, as sent by GET /api/chats/:id. Null on the first page.
 let draft = { project: null, folder: '', network: false, files: [] }; // For the chat that the first message will create.
@@ -46,7 +46,7 @@ async function api(method, path, body, headers) {
   try {
     response = await fetch(`/api/${path}`, { method, headers, body: body instanceof Blob ? body : body && JSON.stringify(body) });
   } catch {
-    throw new Error("Can't reach Samut. Check that it is still open");
+    throw new Error("Can't reach Protheon. Check that it is still open");
   }
   const data = await response.json();
   if (response.status === 401) {
@@ -699,7 +699,7 @@ function drawComposer() {
   const folder = current ? current.chat.workspace : draft.folder;
   const project = projectOf(current ? current.chat : { projectId: draft.project });
   $('folder-name').textContent = !folder ? 'New folder' : ownFolder(folder) ? (folder === project?.workspace ? 'Project folder' : 'Its own folder') : folder.split('/').at(-1);
-  $('folder').title = folder || 'Samut will make a new folder in ~/Samut. Click to choose one of yours.';
+  $('folder').title = folder || 'Protheon will make a new folder in ~/Samut. Click to choose one of yours.';
   $('network').checked = current ? current.chat.network : draft.network;
   for (const id of ['network', 'attach', 'folder']) $(id).disabled = readOnly;
   const working = Boolean(current?.runs.some(active));
@@ -792,7 +792,7 @@ function placeTuner() {
 $('tuner').addEventListener('beforetoggle', (event) => { if (event.newState === 'open') placeTuner(); });
 addEventListener('resize', () => { if ($('tuner').matches(':popover-open')) placeTuner(); });
 
-/** A folder that Samut made is named by an ID, which says nothing. */
+/** A folder that Protheon made is named by an ID, which says nothing. */
 const ownFolder = (path) => /\/[0-9a-f-]{36}$/.test(path);
 
 function showPage(page) {
@@ -847,7 +847,7 @@ const closeWater = () => leaving ??= (async () => {
   leaving = null;
 })();
 
-/** Opening the app: a zero is drawn and counted up to 99 while Samut gets ready, then the water opens. */
+/** Opening the app: a zero is drawn and counted up to 99 while Protheon gets ready, then the water opens. */
 function openApp() {
   let [ready, shown, hurry, last] = [0, 0, false, performance.now()];
   const hasten = () => { hurry = true; };
@@ -1174,7 +1174,7 @@ $('folder').addEventListener('click', guard(async () => {
   await chooseFolder();
 }));
 $('reveal').addEventListener('click', guard(() => native.postMessage({ do: 'reveal', path: current.chat.workspace })));
-/** Samut.app sends these: "open folder" or a folder dropped on its Dock icon, and a click on a notification. */
+/** Protheon.app sends these: "open folder" or a folder dropped on its Dock icon, and a click on a notification. */
 window.addEventListener('samut-folder', guard(async ({ detail }) => {
   if (readOnly || document.querySelector('dialog[open]')) return;
   if (current || draft.project || !$('work').hidden) await goHome();
@@ -1414,7 +1414,7 @@ document.addEventListener('drop', guard(async (event) => {
   event.preventDefault();
   document.body.classList.remove('dropping');
   if ([...event.dataTransfer.items].some((item) => item.webkitGetAsEntry()?.isDirectory)) {
-    throw new Error(native ? 'To start a chat in a folder, drop the folder on the Samut icon in the Dock' : "A whole folder can't be attached. Use the folder button under the message box");
+    throw new Error(native ? 'To start a chat in a folder, drop the folder on the Protheon icon in the Dock' : "A whole folder can't be attached. Use the folder button under the message box");
   }
   await attach([...event.dataTransfer.files]);
 }));
@@ -1493,7 +1493,7 @@ $('desk').addEventListener('pointerdown', () => {
 });
 $('toggle-nav').addEventListener('click', toggleNav);
 $('show-nav').addEventListener('click', toggleNav);
-/** Samut.app has these in its menu. */
+/** Protheon.app has these in its menu. */
 document.addEventListener('keydown', (event) => {
   if (native || !event.metaKey || event.ctrlKey || event.shiftKey || document.querySelector('dialog[open]')) return;
   const button = { k: 'open-search', f: 'open-find', j: 'toggle-files', '\\': 'toggle-nav' }[event.key];
@@ -1548,10 +1548,10 @@ function showLease(lease) {
   let text = '';
   let actions = [];
   if (lease.state === 'locked' && lease.released) {
-    text = `Samut was last used on ${lease.deviceName}, ${when(lease.lastSeen)}, and is closed there.`;
+    text = `Protheon was last used on ${lease.deviceName}, ${when(lease.lastSeen)}, and is closed there.`;
     actions = [action('Use it here', 'lease/takeover', {})];
   } else if (lease.state === 'locked') {
-    text = `Samut is in use on ${lease.deviceName}, last seen ${when(lease.lastSeen)}. You can only read here for now.`;
+    text = `Protheon is in use on ${lease.deviceName}, last seen ${when(lease.lastSeen)}. You can only read here for now.`;
     actions = [action('Move it here', 'lease/takeover', {}, `The latest work from ${lease.deviceName} may not have arrived yet. If you move now, it may be missing here. Move anyway?`)];
   } else if (lease.state === 'choose') {
     const { type, deviceName, createdAt, backupId } = lease.choice;
@@ -1564,7 +1564,7 @@ function showLease(lease) {
       action(type === 'unreadable' ? 'Try again' : `Use the chats from ${deviceName}`, 'backups/restore', { backupId }),
       action('Use the chats here', 'lease/keep', {}),
     ];
-  } else if (lease.state === 'offline') text = "The backup folder can't be opened. You can go on, but Samut can't tell whether another computer is in use.";
+  } else if (lease.state === 'offline') text = "The backup folder can't be opened. You can go on, but Protheon can't tell whether another computer is in use.";
   $('lease').hidden = !text;
   $('lease-text').textContent = text;
   $('lease-actions').replaceChildren(...actions);
@@ -1593,7 +1593,7 @@ function showSettings(settings) {
     const button = element('button', { type: 'button', textContent: 'Restore' });
     const time = when(createdAt);
     button.addEventListener('click', inSettings(async () => {
-      if (!confirm(`Replace every chat on this computer with the backup from ${time}? Samut keeps the current chats as a file first.`)) return;
+      if (!confirm(`Replace every chat on this computer with the backup from ${time}? Protheon keeps the current chats as a file first.`)) return;
       await api('POST', 'backups/restore', { backupId: id });
       location.reload();
     }));
@@ -1657,7 +1657,7 @@ $('check-again').addEventListener('click', guard(async () => {
 
 if (native) {
   document.documentElement.classList.add('native');
-  $('workspace-help').textContent = 'Leave this empty and Samut makes a new folder in ~/Samut.';
+  $('workspace-help').textContent = 'Leave this empty and Protheon makes a new folder in ~/Samut.';
 }
 await guard(async () => {
   showPage('home');

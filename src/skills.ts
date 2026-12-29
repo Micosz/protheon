@@ -76,7 +76,7 @@ export function useSkills(home: string, texts: string[], runDir: string): string
   const earlier = [...chosen].filter((skill) => skill !== current);
   const others = [...needed].filter((skill) => !chosen.has(skill));
   return [
-    '\n\n---\nAdded by Samut, the app that sent this message:',
+    '\n\n---\nAdded by Protheon, the app that sent this message:',
     current && `The user chose the skill "${current.name}". Read ${place(current)} first and follow it for this message. The text after /${current.name} is its $ARGUMENTS.`,
     earlier.length && `Skills the user chose earlier in this chat. Follow one only if this message continues that work:\n${list(earlier)}`,
     others.length && `Other skills that these mention:\n${list(others)}`,

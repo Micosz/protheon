@@ -43,7 +43,7 @@ const headers = {
   'X-Content-Type-Options': 'nosniff',
   'Referrer-Policy': 'no-referrer',
 };
-/** A page made by an agent. It gets an origin of its own, so it cannot use Samut, and no way to load or send anything. */
+/** A page made by an agent. It gets an origin of its own, so it cannot use Protheon, and no way to load or send anything. */
 const previewPolicy = "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; base-uri 'none'; form-action 'none'; frame-ancestors 'self'";
 const looks: Record<string, string[]> = { theme: ['light', 'dark', 'auto'], sidebar: ['open', 'closed'] }; // The first is the default.
 const files: Record<string, [string, string]> = {
@@ -134,7 +134,7 @@ export async function startServer(options: ServerOptions) {
     lease: lease.state(),
     agents: agentNames.map((name) => {
       const { version, problem } = statuses[name]
-        ?? { version: null, problem: { code: 'agent_missing', message: 'This version of Samut does not support it' } };
+        ?? { version: null, problem: { code: 'agent_missing', message: 'This version of Protheon does not support it' } };
       return { name, available: !problem, version, problem: problem ?? null };
     }),
   });
@@ -474,13 +474,13 @@ export async function startServer(options: ServerOptions) {
       if (expires && Date.now() < expires) {
         res.setHeader('Set-Cookie', `samut_${port}=${session}; HttpOnly; SameSite=Strict; Path=/`);
       }
-      res.writeHead(303, { Location: '/' }).end(); // Without a cookie, the page explains how to open Samut.
+      res.writeHead(303, { Location: '/' }).end(); // Without a cookie, the page explains how to open Protheon.
       return;
     }
     const cookies = (req.headers.cookie ?? '').split(/;\s*/);
-    if (!cookies.includes(`samut_${port}=${session}`)) throw new AppError(401, 'no_session', 'Open Samut again from Terminal');
+    if (!cookies.includes(`samut_${port}=${session}`)) throw new AppError(401, 'no_session', 'Open Protheon again from Terminal');
     if (req.method !== 'GET' && req.headers.origin !== origin) throw new AppError(403, 'bad_origin', 'The request came from another web page');
-    if (!ready) throw new AppError(503, 'starting', 'Samut is starting');
+    if (!ready) throw new AppError(503, 'starting', 'Protheon is starting');
     if (!url.pathname.startsWith('/api/')) throw new AppError(404, 'not_found', 'This page was not found');
     await api(req, res, url);
   }
@@ -490,7 +490,7 @@ export async function startServer(options: ServerOptions) {
     handle(req, res).catch((error) => {
       if (!(error instanceof AppError)) console.error(error);
       if (res.headersSent) return void res.destroy();
-      const known = error instanceof AppError ? error : new AppError(500, 'internal', 'Something went wrong in Samut. See Terminal for details');
+      const known = error instanceof AppError ? error : new AppError(500, 'internal', 'Something went wrong in Protheon. See Terminal for details');
       if (known.status === 413) res.setHeader('Connection', 'close');
       res.writeHead(known.status, { 'Content-Type': 'application/json; charset=utf-8' })
         .end(JSON.stringify({ error: { code: known.code, message: known.message } }));
@@ -513,7 +513,7 @@ export async function startServer(options: ServerOptions) {
       server.listen(options.port, '127.0.0.1', resolve);
     });
     port = (server.address() as AddressInfo).port;
-    options.onListen?.(loginUrl()); // The page shows that Samut is starting.
+    options.onListen?.(loginUrl()); // The page shows that Protheon is starting.
     await runner.recover();
     attachments.cleanUp();
     await checkAgents();

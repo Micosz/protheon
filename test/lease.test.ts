@@ -116,7 +116,7 @@ test('a heartbeat that is written late does not undo a takeover', async (t) => {
   await a.leaseBecomes('locked');
   for (let round = 0; round < 5; round++) {
     writeFileSync(`${file}.late`, late);
-    renameSync(`${file}.late`, file); // Never half written, like Samut's own.
+    renameSync(`${file}.late`, file); // Never half written, like Protheon's own.
     for (let i = 0; i < 100 && read().deviceName !== 'iMac'; i++) await sleep(20);
     assert.deepEqual([read().deviceName, (await b.lease()).state, (await a.lease()).state], ['iMac', 'held', 'locked']);
   }
@@ -151,7 +151,7 @@ test('backfilling run_files on startup does not look like a local conflict', asy
   await a1.finished(chat.id);
   await a1.server.stop();
 
-  // Back up A while run_files is empty (as an older Samut would), while keeping its snapshots on disk.
+  // Back up A while run_files is empty (as an older Protheon would), while keeping its snapshots on disk.
   const dbPathA = join(a1.dataDir, 'samut.sqlite');
   const execA = (sqlText: string) => { const sql = new DatabaseSync(dbPathA); sql.exec(sqlText); sql.close(); };
   execA('DELETE FROM run_files');

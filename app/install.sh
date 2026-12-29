@@ -1,9 +1,10 @@
 #!/bin/sh
-# Builds Samut.app, which runs the code in this folder. Run it again after moving the folder.
+# Builds Protheon.app, which runs the code in this folder. Run it again after moving the folder.
 # install.sh [FOLDER [ENTRY]]: ENTRY is what the app runs, for tests.
 set -eu
 repo=$(cd "$(dirname "$0")/.." && pwd -P)
-target="${1:-/Applications}/Samut.app"
+target="${1:-/Applications}/Protheon.app"
+old="${1:-/Applications}/Samut.app" # The app's name until December 2026.
 entry="${2:-src/main.ts}"
 id=io.github.micosz.samut
 node=$(command -v node)
@@ -12,21 +13,22 @@ if ! xcrun --find swiftc >/dev/null 2>&1; then
   exit 1
 fi
 
-if [ -e "$target" ] && [ "$(defaults read "$target/Contents/Info" CFBundleIdentifier 2>/dev/null)" != "$id" ]; then
+is_ours() { [ "$(defaults read "$1/Contents/Info" CFBundleIdentifier 2>/dev/null)" = "$id" ]; }
+if [ -e "$target" ] && ! is_ours "$target"; then
   echo "$target already exists and is not this app, so it was left alone" >&2
   exit 1
 fi
-if pgrep -qf "^$target/Contents/MacOS/"; then
-  echo 'Quit Samut first, then run this again' >&2
+if pgrep -qf "^($target|$old)/Contents/MacOS/"; then
+  echo 'Quit the app first, then run this again' >&2
   exit 1
 fi
 
 work=$(mktemp -d)
 trap 'rm -rf "${work:?}"' EXIT
-app="$work/Samut.app"
+app="$work/Protheon.app"
 resources="$app/Contents/Resources"
 mkdir -p "$resources" "$app/Contents/MacOS"
-xcrun swiftc -swift-version 5 -O -o "$app/Contents/MacOS/Samut" "$repo/app/main.swift"
+xcrun swiftc -swift-version 5 -O -o "$app/Contents/MacOS/Protheon" "$repo/app/main.swift"
 cp "$repo/app/Info.plist" "$app/Contents/Info.plist"
 
 quote() { printf "'%s'" "$(printf %s "$1" | sed "s/'/'\\\\''/g")"; }
@@ -50,4 +52,5 @@ codesign --verify --strict "$app"
 
 if [ -e "$target" ]; then rm -rf "${target:?}"; fi
 ditto "$app" "$target"
+if is_ours "$old"; then rm -rf "${old:?}"; fi
 echo "Installed: $target"

@@ -41,7 +41,7 @@ export function killTree(pid: number): boolean {
   return [...groups].map((group) => signalGroup(group, 'SIGKILL')).some(Boolean);
 }
 
-/** Stops an agent left behind by a killed Samut. Throws if it survives. */
+/** Stops an agent left behind by a killed Protheon. Throws if it survives. */
 export async function stopLeftover(pid: number, started: string, savedAt: number) {
   if (savedAt < Date.now() - uptime() * 1000) return; // The Mac restarted since, so this ID belongs to something else.
   const now = startTime(pid);
@@ -51,5 +51,5 @@ export async function stopLeftover(pid: number, started: string, savedAt: number
     if (!signalGroup(pid, 0)) return;
     await sleep(100);
   }
-  throw new Error(`Could not stop a leftover agent (process ${pid}). Restart the computer, then open Samut again`);
+  throw new Error(`Could not stop a leftover agent (process ${pid}). Restart the computer, then open Protheon again`);
 }

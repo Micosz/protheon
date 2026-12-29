@@ -15,9 +15,9 @@ try {
   assert.ok(!status.problem || status.problem.code === 'agent_signed_out', status.problem?.message);
   console.log(`ผ่าน: sandbox ของ ${status.version} รวมถึง path ที่มีช่องว่าง เครื่องหมายคำพูด และภาษาไทย`);
 
-  // The sign-in is made for Samut's own data folder. It never opens the files in it.
+  // The sign-in is made for Protheon's own data folder. It never opens the files in it.
   const gemini = createGemini(process.env.SAMUT_DATA_DIR ?? join(homedir(), 'Library/Application Support/Samut'));
-  if ((await gemini.check()).problem) console.log('ข้าม: ส่งข้อความจริง เพราะยังไม่ได้ล็อกอิน Gemini สำหรับ Samut');
+  if ((await gemini.check()).problem) console.log('ข้าม: ส่งข้อความจริง เพราะยังไม่ได้ล็อกอิน Gemini สำหรับ Protheon');
   else {
     server = await startServer({ ...testOptions(root), agents: { gemini }, stopDelayMs: 5000 });
     const app = await client(server.port, server.loginUrl());
