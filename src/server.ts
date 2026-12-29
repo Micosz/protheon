@@ -73,8 +73,13 @@ async function readJson(req: IncomingMessage): Promise<Record<string, unknown>> 
   throw bad('The request is not valid');
 }
 
-function readTitle(value: unknown): string {
-  if (typeof value !== 'string' || !value.trim() || value.length > 200) throw bad('A chat name needs 1 to 200 characters');
+function readTitle(value: unknown, kind = 'chat'): string {
+  if (typeof value !== 'string' || !value.trim() || value.length > 200) throw bad(`A ${kind} name needs 1 to 200 characters`);
+  return value.trim();
+}
+
+function readInstructions(value: unknown): string {
+  if (typeof value !== 'string' || value.length > 16_000) throw bad('Project instructions can have up to 16,000 characters'); // As in the Claude app.
   return value.trim();
 }
 
@@ -144,17 +149,30 @@ export async function startServer(options: ServerOptions) {
     onEnd: ({ chatId, status }) => options.onRunEnd?.({ chatId, status, title: findChat(chatId).title }),
   });
 
-  type ChatRow = { id: string; title: string; workspace: string; network: number; starred: number; createdAt: number; updatedAt: number };
-  const chatColumns = 'id, title, workspace, network, starred, created_at AS createdAt, updated_at AS updatedAt';
+  type ChatRow = { id: string; title: string; workspace: string; network: number; starred: number; projectId: string | null; createdAt: number; updatedAt: number };
+  const chatColumns = 'id, title, workspace, network, starred, project_id AS projectId, created_at AS createdAt, updated_at AS updatedAt';
   const findChat = (id: string) => {
     const chat = db.get<ChatRow>(`SELECT ${chatColumns} FROM chats WHERE id = ?`, id);
     if (!chat) throw new AppError(404, 'not_found', 'This chat was not found');
     return { ...chat, network: Boolean(chat.network), starred: Boolean(chat.starred), workspaceMissing: !existsSync(chat.workspace) };
   };
-  const defaultWorkspace = (chatId: string) => {
-    const folder = join(options.workspacesDir, chatId);
+  type ProjectRow = { id: string; name: string; workspace: string; instructions: string };
+  const projectColumns = 'id, name, workspace, instructions';
+  const findProject = (id: unknown) => {
+    const project = typeof id === 'string' && db.get<ProjectRow>(`SELECT ${projectColumns} FROM projects WHERE id = ?`, id);
+    if (!project) throw new AppError(404, 'not_found', 'This project was not found');
+    return project;
+  };
+  const defaultWorkspace = (id: string) => {
+    const folder = join(options.workspacesDir, id);
     mkdirSync(folder, { recursive: true });
     return realpathSync.native(folder);
+  };
+  /** The folder that a request names, or a new one named by `id`. */
+  const readWorkspace = (value: unknown, id: string) => {
+    if (value === undefined || value === '') return defaultWorkspace(id);
+    if (typeof value !== 'string') throw bad('That folder is not valid');
+    return checkWorkspace(value, rules);
   };
   const eventsAfter = (id: number, chatId?: string) =>
     db.all<Omit<RunEvent, 'payload'> & { payload: string }>(
@@ -218,12 +236,13 @@ export async function startServer(options: ServerOptions) {
         const body = await readJson(req);
         const chatId = randomUUID();
         const title = body.title === undefined ? 'New chat' : readTitle(body.title);
-        let workspace: string;
-        if (body.workspace === undefined || body.workspace === '') workspace = defaultWorkspace(chatId);
-        else if (typeof body.workspace === 'string') workspace = checkWorkspace(body.workspace, rules);
-        else throw bad('That folder is not valid');
+        const project = body.projectId ? findProject(body.projectId) : null;
+        if (project && !existsSync(project.workspace) && [undefined, '', project.workspace].includes(body.workspace as string)) {
+          throw new AppError(409, 'workspace_missing', "The project's folder was not found. Edit the project to choose another");
+        }
+        const workspace = readWorkspace(body.workspace || project?.workspace, chatId);
         const now = Date.now();
-        db.run('INSERT INTO chats (id, title, workspace, created_at, updated_at) VALUES (?, ?, ?, ?, ?)', chatId, title, workspace, now, now);
+        db.run('INSERT INTO chats (id, title, workspace, project_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)', chatId, title, workspace, project?.id ?? null, now, now);
         return reply(201, { chat: findChat(chatId) });
       }
       case 'GET chats/:id':
@@ -236,17 +255,17 @@ export async function startServer(options: ServerOptions) {
         if (typeof network !== 'boolean') throw bad('The network setting is not valid');
         const starred = body.starred ?? chat.starred;
         if (typeof starred !== 'boolean') throw bad('The star setting is not valid');
+        const projectId = body.projectId === undefined ? chat.projectId : body.projectId === null ? null : findProject(body.projectId).id;
         let { workspace } = chat;
         if (body.workspace !== undefined) {
-          if (typeof body.workspace !== 'string') throw bad('That folder is not valid');
           const used = db.get('SELECT 1 FROM runs WHERE chat_id = ?', chat.id);
           if (db.get("SELECT 1 FROM runs WHERE chat_id = ? AND status IN ('queued', 'running')", chat.id)) {
             throw new AppError(409, 'run_active', 'Stop the task in this chat before you change its folder');
           }
           if (used && !chat.workspaceMissing) throw bad('A chat keeps its folder once it has started');
-          workspace = body.workspace ? checkWorkspace(body.workspace, rules) : defaultWorkspace(chat.id);
+          workspace = readWorkspace(body.workspace, chat.id);
         }
-        db.run('UPDATE chats SET title = ?, network = ?, starred = ?, workspace = ? WHERE id = ?', title, network ? 1 : 0, starred ? 1 : 0, workspace, chat.id);
+        db.run('UPDATE chats SET title = ?, network = ?, starred = ?, workspace = ?, project_id = ? WHERE id = ?', title, network ? 1 : 0, starred ? 1 : 0, workspace, projectId, chat.id);
         return reply(200, { chat: findChat(chat.id) });
       }
       case 'DELETE chats/:id': {
@@ -262,6 +281,28 @@ export async function startServer(options: ServerOptions) {
         attachments.forgetChat(chat.id);
         return reply(200, {});
       }
+      case 'GET projects':
+        return reply(200, { projects: db.all<ProjectRow>(`SELECT ${projectColumns} FROM projects ORDER BY rowid`) });
+      case 'POST projects': {
+        const body = await readJson(req);
+        const projectId = randomUUID();
+        const [name, instructions] = [readTitle(body.name, 'project'), readInstructions(body.instructions ?? '')];
+        db.run('INSERT INTO projects (id, name, workspace, instructions, created_at) VALUES (?, ?, ?, ?, ?)', projectId, name, readWorkspace(body.workspace, projectId), instructions, Date.now());
+        return reply(201, { project: findProject(projectId) });
+      }
+      case 'PATCH projects/:id': {
+        const body = await readJson(req);
+        const project = findProject(id);
+        const name = body.name === undefined ? project.name : readTitle(body.name, 'project');
+        const instructions = body.instructions === undefined ? project.instructions : readInstructions(body.instructions);
+        // An unchanged folder is not checked, so the rest can be saved while it is missing.
+        const workspace = body.workspace === undefined || body.workspace === project.workspace ? project.workspace : readWorkspace(body.workspace, project.id);
+        db.run('UPDATE projects SET name = ?, workspace = ?, instructions = ? WHERE id = ?', name, workspace, instructions, project.id);
+        return reply(200, { project: findProject(project.id) });
+      }
+      case 'DELETE projects/:id': // Its chats stay, outside any project.
+        db.run('DELETE FROM projects WHERE id = ?', findProject(id).id);
+        return reply(200, {});
       case 'POST chats/:id/messages': {
         const body = await readJson(req);
         const chat = findChat(id!);
@@ -322,7 +363,7 @@ export async function startServer(options: ServerOptions) {
       case 'PUT settings': {
         const body = await readJson(req);
         if (typeof body.dailyBackup !== 'boolean') throw bad('That setting is not valid');
-        await lease.changeFolder(() => backups.setFolder(body.backupFolder, db.all<{ workspace: string }>('SELECT DISTINCT workspace FROM chats').map((chat) => chat.workspace)));
+        await lease.changeFolder(() => backups.setFolder(body.backupFolder, db.all<{ workspace: string }>('SELECT workspace FROM chats UNION SELECT workspace FROM projects').map((chat) => chat.workspace)));
         backups.setDaily(body.dailyBackup);
         return reply(200, await backups.status());
       }

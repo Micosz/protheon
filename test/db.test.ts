@@ -3,7 +3,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import { migrate, migrations } from '../src/db.ts';
 
-test('an older database keeps every row when Gemini is added', () => {
+test('an older database keeps every row through every upgrade', () => {
   const sql = new DatabaseSync(':memory:');
   for (const step of migrations.slice(0, 2)) sql.exec(step);
   sql.exec(`PRAGMA user_version = 2;
@@ -16,7 +16,8 @@ test('an older database keeps every row when Gemini is added', () => {
   const read = () => ['chats', 'runs', 'messages', 'agent_state', 'run_events', 'attachments'].map((table) => sql.prepare(`SELECT * FROM ${table} ORDER BY rowid`).all());
   const before = read();
   migrate(sql);
-  assert.deepEqual(read(), before);
+  const withoutProject = (rows: Record<string, unknown>[]) => rows.map(({ project_id: project, ...rest }) => { assert.equal(project ?? null, null); return rest; });
+  assert.deepEqual(read().map(withoutProject), before.map(withoutProject));
   assert.equal(sql.prepare('PRAGMA foreign_key_check').get(), undefined);
 
   sql.exec("INSERT INTO runs (id, chat_id, agent, kind, status, created_at) VALUES ('g', 'c', 'gemini', 'chat', 'queued', 9)");

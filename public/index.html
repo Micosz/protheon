@@ -28,6 +28,8 @@
         <input id="search" type="search" aria-label="Search every chat" placeholder="Search every chat" autocomplete="off" spellcheck="false" hidden>
       </div>
       <div id="chats"></div>
+      <template id="pencil"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 16l.8-3.600 8-8a1.700 1.700 0 0 1 2.800 2.800l-8 8zM11.500 5.700l2.800 2.800"/></svg></template>
+      <template id="case"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3.500 8.500h13l-1 8h-11zM5 6h10M6.500 3.500h7"/></svg></template>
       <template id="bin"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 6h12M8 6V4h4v2M5.500 6l.7 10h7.600l.7-10M8.500 9v4.500M11.500 9v4.500"/></svg></template>
       <section id="setup" aria-label="Agents that are not ready" hidden>
         <div id="agent-problems"></div>
@@ -49,6 +51,7 @@
             <summary class="icon" aria-label="More for this chat"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4.500 10h.01M10 10h.01M15.500 10h.01" stroke-width="2.600"/></svg></summary>
             <div>
               <button id="rename" type="button">Rename</button>
+              <button id="move" type="button">Move to a project</button>
               <button id="reveal" type="button" hidden>Show folder in Finder</button>
               <button id="delete" type="button">Delete chat</button>
             </div>
@@ -125,8 +128,29 @@
         <div class="pick"><input id="chat-workspace" autocomplete="off" spellcheck="false" aria-describedby="workspace-help"><button type="button" data-pick="chat-workspace" hidden>Choose…</button></div>
         <p id="workspace-help" class="notice">Paste the full path of a folder, or leave this empty and Samut makes a new one in ~/Samut. To copy a path in Finder, right-click the folder, hold Option and choose Copy as Pathname.</p>
       </div>
+      <div id="project-field">
+        <label for="chat-project">Project</label>
+        <select id="chat-project"></select>
+        <p class="notice">The chat keeps its folder, and follows the project's instructions from its next message.</p>
+      </div>
       <p id="dialog-problem" role="alert"></p>
       <div class="actions"><button id="dialog-cancel" type="button">Cancel</button><button type="submit">Save</button></div>
+    </form>
+  </dialog>
+
+  <dialog id="project-dialog" aria-labelledby="project-title">
+    <form>
+      <h2 id="project-title"></h2>
+      <label for="project-name">Name</label>
+      <input id="project-name" maxlength="200" autocomplete="off" required>
+      <label for="project-instructions">Instructions</label>
+      <textarea id="project-instructions" rows="7" maxlength="16000" aria-describedby="project-instructions-help"></textarea>
+      <p id="project-instructions-help" class="notice">Claude, Codex and Gemini get these with every message in this project. To bring a project from the Claude app, copy its instructions here and its files into the folder below.</p>
+      <label for="project-workspace">Folder</label>
+      <div class="pick"><input id="project-workspace" autocomplete="off" spellcheck="false" aria-describedby="project-workspace-help"><button type="button" data-pick="project-workspace" hidden>Choose…</button></div>
+      <p id="project-workspace-help" class="notice">New chats in this project share this folder, and chats that have started keep theirs. Leave it empty and Samut makes one in ~/Samut.</p>
+      <p id="project-problem" role="alert"></p>
+      <div class="actions"><button id="project-delete" type="button">Delete project</button><button id="project-cancel" type="button">Cancel</button><button type="submit">Save</button></div>
     </form>
   </dialog>
 
