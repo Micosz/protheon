@@ -26,6 +26,7 @@ export type ServerOptions = {
   stopDelayMs?: number;
   timeoutMs?: number;
   maxSnapshotFile?: number;
+  now?: () => number;
   deviceName?: string;
   leaseMs?: number;
   /** The server takes sign-ins and shows its page, but still checks the agents. Until then the API answers `starting`. */
@@ -146,6 +147,7 @@ export async function startServer(options: ServerOptions) {
     agents: options.agents,
     stopDelayMs: options.stopDelayMs ?? 5000,
     timeoutMs: options.timeoutMs ?? 60 * 60 * 1000,
+    now: options.now,
     onEvent: (event) => streams.forEach((res) => writeEvent(res, event)),
     onEnd: ({ chatId, status }) => options.onRunEnd?.({ chatId, status, title: findChat(chatId).title }),
   });
@@ -182,20 +184,36 @@ export async function startServer(options: ServerOptions) {
        WHERE e.id > ? ${chatId ? 'AND r.chat_id = ?' : ''} ORDER BY e.id`, ...(chatId ? [id, chatId] : [id]))
       .map((row): RunEvent => ({ ...row, payload: JSON.parse(row.payload) }));
 
-  const readChat = (id: string) => ({
-    chat: findChat(id),
-    messages: db.all<{ partial: number }>(
-      `SELECT seq, run_id AS runId, author, kind, text, partial, created_at AS createdAt
-       FROM messages WHERE chat_id = ? ORDER BY seq`, id).map((m) => ({ ...m, partial: Boolean(m.partial) })),
-    runs: db.all(
-      `SELECT id, agent, model, effort, kind, status, error_code AS errorCode, error_message AS errorMessage,
-              created_at AS createdAt, started_at AS startedAt, ended_at AS endedAt
-       FROM runs WHERE chat_id = ? ORDER BY created_at, rowid`, id),
-    attachments: attachments.list(id),
-    events: eventsAfter(0, id),
-    live: runner.live(id),
-    latestEventId: db.get<{ seq: number }>("SELECT seq FROM sqlite_sequence WHERE name = 'run_events'")?.seq ?? 0,
-  });
+  const readChat = (id: string) => {
+    const events = eventsAfter(0, id);
+    const hasFilesEvent = new Set(events.filter((event) => event.type === 'files').map((event) => event.runId));
+    const counts = new Map<string, { added: number; changed: number; deleted: number }>();
+    for (const row of db.all<{ runId: string; change: 'added' | 'changed' | 'deleted'; count: number }>(
+      `SELECT f.run_id AS runId, f.change, count(*) AS count
+       FROM run_files f JOIN runs r ON r.id = f.run_id
+       WHERE r.chat_id = ? GROUP BY f.run_id, f.change`, id)) {
+      const entry = counts.get(row.runId) ?? { added: 0, changed: 0, deleted: 0 };
+      entry[row.change] = row.count;
+      counts.set(row.runId, entry);
+    }
+    return {
+      chat: findChat(id),
+      messages: db.all<{ partial: number }>(
+        `SELECT seq, run_id AS runId, author, kind, text, partial, created_at AS createdAt
+         FROM messages WHERE chat_id = ? ORDER BY seq`, id).map((m) => ({ ...m, partial: Boolean(m.partial) })),
+      runs: db.all<{ id: string; before: string | null } & Record<string, unknown>>(
+        `SELECT id, agent, model, effort, kind, status, error_code AS errorCode, error_message AS errorMessage,
+                before_snapshot AS before, created_at AS createdAt, started_at AS startedAt, ended_at AS endedAt
+         FROM runs WHERE chat_id = ? ORDER BY created_at, rowid`, id).map(({ before, ...run }) => {
+        const files = hasFilesEvent.has(run.id) ? undefined : counts.get(run.id);
+        return files ? { ...run, files, restorable: Boolean(before) } : run;
+      }),
+      attachments: attachments.list(id),
+      events,
+      live: runner.live(id),
+      latestEventId: db.get<{ seq: number }>("SELECT seq FROM sqlite_sequence WHERE name = 'run_events'")?.seq ?? 0,
+    };
+  };
 
   async function api(req: IncomingMessage, res: ServerResponse, url: URL): Promise<void> {
     const reply = (status: number, body: unknown) => {
@@ -350,10 +368,20 @@ export async function startServer(options: ServerOptions) {
       case 'GET runs/:id/changes': {
         const run = db.get<{ workspace: string; before: string | null; after: string | null }>(
           'SELECT workspace, before_snapshot AS before, after_snapshot AS after FROM runs r JOIN chats c ON c.id = chat_id WHERE r.id = ?', id!);
-        if (!run?.before || !run.after || !await snapshots.exists(run.workspace, run.before) || !await snapshots.exists(run.workspace, run.after)) {
-          throw new AppError(404, 'not_found', 'The file list of this task is gone');
+        if (!run) throw new AppError(404, 'not_found', 'The file list of this task is gone');
+        const hasBefore = Boolean(run.before && await snapshots.exists(run.workspace, run.before));
+        if (hasBefore && run.after && await snapshots.exists(run.workspace, run.after)) {
+          return reply(200, { ...await snapshots.changes(run.workspace, run.before!, run.after), restorable: true });
         }
-        return reply(200, await snapshots.changes(run.workspace, run.before, run.after));
+        const rows = db.all<{ path: string; change: 'added' | 'changed' | 'deleted' }>(
+          'SELECT path, change FROM run_files WHERE run_id = ? ORDER BY path', id!);
+        const hasFilesEvent = Boolean(db.get("SELECT 1 FROM run_events WHERE run_id = ? AND type = 'files'", id!));
+        if (!rows.length && !hasFilesEvent) throw new AppError(404, 'not_found', 'The file list of this task is gone');
+        const added: string[] = [];
+        const changed: string[] = [];
+        const deleted: string[] = [];
+        for (const row of rows) (row.change === 'added' ? added : row.change === 'changed' ? changed : deleted).push(row.path);
+        return reply(200, { added, changed, deleted, skipped: [], restorable: hasBefore });
       }
       case 'POST runs/:id/restore': {
         const { undo = false } = await readJson(req);

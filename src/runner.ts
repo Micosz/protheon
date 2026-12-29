@@ -45,6 +45,22 @@ type Job = {
 
 const REVIEW = 'Review the latest assistant answer and the files it changed. List concrete problems, most serious first. Do not change files.';
 const DAY = 24 * 60 * 60 * 1000;
+const MAX_RUN_FILES = 2000;
+
+const pathDepth = (path: string) => path.split('/').length - 1;
+/** Keeps the shallowest paths first when a run touches more than MAX_RUN_FILES files. */
+function pickRunFiles(diff: { added: string[]; changed: string[]; deleted: string[] }) {
+  const entries = [
+    ...diff.added.map((path) => ({ path, change: 'added' as const })),
+    ...diff.changed.map((path) => ({ path, change: 'changed' as const })),
+    ...diff.deleted.map((path) => ({ path, change: 'deleted' as const })),
+  ];
+  if (entries.length > MAX_RUN_FILES) {
+    entries.sort((a, b) => pathDepth(a.path) - pathDepth(b.path) || (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+    entries.length = MAX_RUN_FILES;
+  }
+  return entries;
+}
 
 export function createRunner(options: {
   db: Db;
@@ -55,6 +71,7 @@ export function createRunner(options: {
   rules: WorkspaceRules;
   stopDelayMs: number;
   timeoutMs: number;
+  now?: () => number;
   onEvent(event: RunEvent): void;
   onEnd?(run: { chatId: string; status: string }): void;
 }) {
@@ -173,14 +190,31 @@ export function createRunner(options: {
     }
   }
 
+  /** Stores up to MAX_RUN_FILES changed paths for a run inside the caller's transaction. */
+  function storeRunFiles(runId: string, diff: { added: string[]; changed: string[]; deleted: string[] }) {
+    const rows = pickRunFiles(diff);
+    for (let i = 0; i < rows.length; i += 200) {
+      const batch = rows.slice(i, i + 200);
+      const placeholders = batch.map(() => '(?, ?, ?)').join(', ');
+      db.run(
+        `INSERT OR IGNORE INTO run_files (run_id, path, change) VALUES ${placeholders}`,
+        ...batch.flatMap(({ path, change }) => [runId, path, change]),
+      );
+    }
+  }
+
   /** Records what the run did to the files. The run is over by now, so a problem here must not hide its answer. */
   async function saveChanges(run: { runId: string; chatId: string; workspace: string }) {
     try {
       const { before_snapshot: before } = db.get<{ before_snapshot: string }>('SELECT before_snapshot FROM runs WHERE id = ?', run.runId)!;
       const after = await snapshots.take(run.workspace);
-      db.run('UPDATE runs SET after_snapshot = ? WHERE id = ?', after.id, run.runId);
-      const { added, changed, deleted } = await snapshots.changes(run.workspace, before, after.id);
-      options.onEvent(saveEvent(run.chatId, run.runId, 'files', { added: added.length, changed: changed.length, deleted: deleted.length }));
+      const diff = await snapshots.changes(run.workspace, before, after.id);
+      const event = db.transaction(() => {
+        db.run('UPDATE runs SET after_snapshot = ? WHERE id = ?', after.id, run.runId);
+        storeRunFiles(run.runId, diff);
+        return saveEvent(run.chatId, run.runId, 'files', { added: diff.added.length, changed: diff.changed.length, deleted: diff.deleted.length });
+      });
+      options.onEvent(event);
     } catch (error) {
       console.error(error);
       options.onEvent(saveEvent(run.chatId, run.runId, 'notice', { code: 'changes_unknown', message: "Samut couldn't tell which files this task changed" }));
@@ -385,6 +419,28 @@ export function createRunner(options: {
     child.stdin.end(input ? input(safe) : safe);
   }
 
+  /** Copies changed file names from older snapshots once, before cleanUp removes expired ones. */
+  async function backfillRunFiles() {
+    if (db.get("SELECT 1 FROM settings WHERE key = 'runFilesBackfilled'")) return;
+    const oldRuns = db.all<{ id: string; workspace: string; before: string; after: string }>(
+      `SELECT r.id, c.workspace, r.before_snapshot AS before, r.after_snapshot AS after
+       FROM runs r JOIN chats c ON c.id = r.chat_id
+       WHERE r.before_snapshot IS NOT NULL AND r.after_snapshot IS NOT NULL
+         AND NOT EXISTS (SELECT 1 FROM run_files f WHERE f.run_id = r.id)`);
+    for (const run of oldRuns) {
+      try {
+        if (!await snapshots.exists(run.workspace, run.before) || !await snapshots.exists(run.workspace, run.after)) continue;
+        const diff = await snapshots.changes(run.workspace, run.before, run.after);
+        if (diff.added.length || diff.changed.length || diff.deleted.length) {
+          db.transaction(() => storeRunFiles(run.id, diff));
+        }
+      } catch (error) {
+        console.error('Could not save old file list', run.id, error);
+      }
+    }
+    db.run("INSERT INTO settings (key, value) VALUES ('runFilesBackfilled', '1') ON CONFLICT DO UPDATE SET value = '1'");
+  }
+
   async function recover() {
     const leftovers = db.all<{ id: string; chat_id: string; agent: string; pid: number | null; pid_started: string | null; started_at: number | null; workspace: string; kind: string }>(
       `SELECT r.id, chat_id, agent, kind, pid, pid_started, started_at, workspace FROM runs r JOIN chats c ON c.id = chat_id
@@ -395,8 +451,10 @@ export function createRunner(options: {
       finish(run.chat_id, run.id, run.agent, { status: 'failed', code: 'interrupted', message: 'Samut was closed while this was running' });
     }
     rmSync(runsDir, { recursive: true, force: true });
-    db.run("DELETE FROM run_events WHERE type IN ('command', 'tool') AND created_at < ?", Date.now() - 30 * DAY);
-    await snapshots.cleanUp();
+    const now = (options.now ?? Date.now)();
+    db.run("DELETE FROM run_events WHERE type IN ('command', 'tool') AND created_at < ?", now - 30 * DAY);
+    await backfillRunFiles();
+    await snapshots.cleanUp(now);
   }
 
   const isBusy = (workspace: string) => [...jobs.values(), ...restores].some((other) => overlaps(other.workspace, workspace));
