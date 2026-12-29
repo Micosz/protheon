@@ -439,6 +439,8 @@ Use one bare Git repository per workspace under `snapshots/`. `experiments/snaps
 
 An agent out of quota gives the run status `quota_exhausted`. Show the reset time if known and offer two buttons: wait, or send the same message to the other agent. Never switch or retry automatically. Both use the retry request, which reuses the saved user message instead of adding a duplicate. If quota cannot be read, show "unknown" and still allow a run.
 
+The page warns above the message box when the chosen agent has used 80% or more of a limit (`quotaWarning` in `public/composer.js`). It names the fullest window and offers the ready agent that has used the least, if that is under 80%, or else one whose usage is unknown. The button only changes the choice of agent. A closed warning stays away until its window resets or the app closes, but comes back when the limit is reached. A window whose reset time has passed is ignored.
+
 ## 11. Backup and devices
 
 The live database never sits in a synced folder. A backup is made with `VACUUM INTO` a local temporary file, checked with `PRAGMA integrity_check`, copied under a temporary name, then renamed to `samut-<time>-<backup-id>.sqlite`. Inside it, record its ID, its parent backup ID and the device name. Keep the newest 14.
