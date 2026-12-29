@@ -67,8 +67,6 @@
       <section id="home" aria-labelledby="greeting">
         <p class="still" aria-hidden="true">Samut</p>
         <canvas id="water" aria-hidden="true"></canvas>
-        <ul id="sheets"></ul>
-        <div class="welcome"><p id="count"></p><h1 id="greeting">What shall we write today?</h1></div>
       </section>
       <div id="log" tabindex="0" aria-label="Conversation" hidden></div>
       <nav id="rail" aria-label="Questions in this chat" hidden></nav>
@@ -78,6 +76,11 @@
         <button id="choose-folder" type="button">Choose folder</button>
       </div>
 
+      <div class="welcome">
+        <p id="count"></p>
+        <h1 id="greeting">What shall we write today?</h1>
+        <ul id="recent"></ul>
+      </div>
       <form id="composer">
         <ul id="skills" role="listbox" aria-label="Skills" hidden></ul>
         <ul id="attached" aria-label="Attached files"></ul>
