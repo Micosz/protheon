@@ -321,7 +321,7 @@ function answerNodes(run, events, messages) {
   if (answer && !active(run)) {
     const foot = element('footer', {}, copyButton(() => answer.text, 'Copy answer'));
     if (latest && run.kind === 'chat') foot.append(reviewButton(run));
-    foot.append(branchButton(run));
+    if (!run.replacedAt) foot.append(branchButton(run));
     nodes.push(foot);
   }
   return nodes;
@@ -374,9 +374,84 @@ function speaker(run, label) {
   if (figure) {
     figure.title = names[run.agent];
     // Only the first answer of each agent gets the large one.
-    if (current.runs.find(({ agent }) => agent === run.agent) !== run) figure.classList.add('small');
+    if (current.runs.find(({ agent, replacedAt }) => agent === run.agent && !replacedAt) !== run) figure.classList.add('small');
   }
   return element('h2', {}, ...(figure ? [figure] : []), element('span', { className: figure ? 'unseen' : '', textContent: names[run.agent] }), ...(label ? [' ', element('small', { textContent: label })] : []));
+}
+
+const canEdit = () => !readOnly && !current.chat.workspaceMissing && !current.runs.some(active);
+const editors = new Map(); // Messages that are being edited, by run ID. The page is drawn often, and must not lose what was typed.
+function editButton(run, text) {
+  const button = element('button', { type: 'button', className: 'quiet edit', textContent: 'Edit' });
+  button.addEventListener('click', () => {
+    const editor = editorNode(run, text);
+    editors.set(run.id, editor);
+    draw();
+    fit(editor.area);
+    editor.area.focus();
+  });
+  return element('footer', {}, button);
+}
+function editorNode(run, text) {
+  const area = element('textarea', { value: text, rows: 1, maxLength: 200_000, ariaLabel: 'Edit your message' });
+  const cancel = element('button', { type: 'button', textContent: 'Cancel' });
+  const submit = element('button', { type: 'submit', textContent: 'Send again' });
+  const node = element('form', { className: 'editor' }, area,
+    element('p', { className: 'notice', textContent: 'Everything after this message is replaced. Files stay as they are now.' }),
+    element('div', { className: 'actions' }, cancel, submit));
+  const refresh = () => { submit.disabled = sending || !canEdit() || !area.value.trim(); };
+  const close = () => {
+    editors.delete(run.id);
+    draw();
+    $('log').querySelector(`[data-run="${run.id}"] .edit`)?.focus();
+  };
+  cancel.addEventListener('click', close);
+  area.addEventListener('input', () => { fit(area); refresh(); });
+  area.addEventListener('keydown', (event) => {
+    if (event.isComposing || event.keyCode === 229) return; // As in the message box.
+    if (event.key === 'Escape') { event.preventDefault(); return close(); }
+    if (event.key !== 'Enter' || event.shiftKey || event.altKey) return;
+    event.preventDefault();
+    if (!submit.disabled) node.requestSubmit();
+  });
+  node.addEventListener('submit', guard(async (event) => {
+    event.preventDefault();
+    if (submit.disabled) return;
+    if (!agents.some((item) => item.name === agent && item.available)) throw new Error('No agent is ready yet. The bottom of the sidebar says what to do');
+    const { id } = current.chat;
+    sending = true;
+    refresh();
+    drawComposer();
+    try {
+      await api('POST', `chats/${id}/messages`, { agent, ...chosen[agent], text: area.value, replaces: run.id });
+      editors.delete(run.id);
+    } finally {
+      sending = false;
+      if (current?.chat.id === id) await openChat(id);
+      else drawComposer();
+    }
+  }));
+  return { node, area, refresh };
+}
+
+/** Replaced runs are folded where they were. An edit of an earlier message can hold older folds. */
+function runNodes(runs, inside) {
+  const nodes = [];
+  for (let i = 0; i < runs.length; i++) {
+    const { replacedAt } = runs[i];
+    if (!replacedAt || replacedAt === inside) {
+      nodes.push(runNode(runs[i]));
+      continue;
+    }
+    const last = runs.findLastIndex((run) => run.replacedAt === replacedAt);
+    const count = runs.filter((run) => run.replacedAt === replacedAt && current.messages.some((message) => message.runId === run.id && message.author === 'user')).length;
+    const fold = element('details', { className: 'replaced' },
+      element('summary', { textContent: `${count} earlier ${count === 1 ? 'message was' : 'messages were'} replaced` }), ...runNodes(runs.slice(i, last + 1), replacedAt));
+    fold.dataset.run = `replaced ${replacedAt}`;
+    nodes.push(fold);
+    i = last;
+  }
+  return nodes;
 }
 
 function runNode(run) {
@@ -384,20 +459,26 @@ function runNode(run) {
   const mine = messages.filter((message) => message.runId === run.id);
   const label = [run.kind === 'review' && 'Review', run.model && modelName(run.model), run.effort && `${efforts[run.effort]} effort`].filter(Boolean).join(' · ');
   const asked = mine.find((message) => message.author === 'user');
-  return element('section', { className: 'turn' },
+  const editor = asked && !run.replacedAt ? editors.get(run.id) : undefined;
+  editor?.refresh();
+  const node = element('section', { className: 'turn' },
     element('p', { className: 'time' }, element('time', { textContent: when(run.createdAt) })),
     ...(asked ? [element('article', { className: `user ${asked.text.length > 280 ? 'long' : asked.text.length > 90 ? 'medium' : ''}` },
       element('h2', { className: 'unseen', textContent: names.user }),
-      element('p', { textContent: asked.text }),
-      ...attachments.filter((file) => file.runId === run.id).map((file) => element('p', { className: 'notice', textContent: `Attached: ${file.name}` })))] : []),
+      element('p', { textContent: asked.text, hidden: Boolean(editor) }),
+      ...attachments.filter((file) => file.runId === run.id).map((file) => element('p', { className: 'notice', textContent: `Attached: ${file.name}` })),
+      ...(editor ? [editor.node] : !run.replacedAt && canEdit() ? [editButton(run, asked.text)] : []))] : []),
     element('article', { className: run.agent },
       speaker(run, label),
       ...answerNodes(run, events.filter((event) => event.runId === run.id), mine)));
+  node.dataset.run = run.id;
+  return node;
 }
 
+const shownTurns = () => [...$('log').querySelectorAll(':scope > .turn')].slice(-40);
 /** One mark for each question, to jump to it. */
 function drawRail() {
-  const turns = [...$('log').children].slice(-40); // shortcut: only the last 40 questions, until someone misses the older ones
+  const turns = shownTurns(); // shortcut: only the last 40 questions, until someone misses the older ones
   $('rail').hidden = turns.length < 2;
   $('rail').replaceChildren(...turns.map((turn) => {
     const name = (turn.querySelector('.user p') ?? turn.querySelector('h2')).textContent.slice(0, 80);
@@ -408,7 +489,7 @@ function drawRail() {
   markRail();
 }
 function markRail() {
-  const turns = [...$('log').children].slice(-40);
+  const turns = shownTurns();
   const line = $('log').scrollTop + $('log').clientHeight * 0.4;
   const now = atEnd() ? turns.length - 1 : Math.max(0, turns.findLastIndex((turn) => turn.offsetTop <= line));
   [...$('rail').children].forEach((button, i) => { if (i === now) button.setAttribute('aria-current', 'true'); else button.removeAttribute('aria-current'); });
@@ -416,20 +497,28 @@ function markRail() {
 const calm = matchMedia('(prefers-reduced-motion: reduce)');
 $('log').addEventListener('scroll', markRail, { passive: true });
 
+/** Every fold in the chat, by its run and its place there, so the open ones stay open when others are added. */
+const folds = () => new Map([...$('log').querySelectorAll('details')].map((node) => {
+  const owner = node.closest('[data-run]');
+  return [`${owner.dataset.run} ${[...owner.querySelectorAll('details')].indexOf(node)}`, node];
+}));
+
 function draw() {
   drawComposer();
   if (!current) return;
   const { chat, runs } = current;
   const log = $('log');
   const follow = atEnd();
-  const opened = new Set([...log.querySelectorAll('details')].flatMap((node, i) => (node.open ? [i] : [])));
+  const opened = new Set([...folds()].flatMap(([key, node]) => (node.open ? [key] : [])));
+  const writing = document.activeElement?.closest('.editor') && document.activeElement;
   $('title').textContent = chat.title;
   const project = projectOf(chat);
   $('workspace').textContent = (project ? `${project.name} · ` : '') + (ownFolder(chat.workspace) ? `${chat.workspace === project?.workspace ? 'The project folder' : 'Its own folder'} in ~/Samut` : chat.workspace);
   $('workspace').title = chat.workspace;
   $('star').setAttribute('aria-pressed', chat.starred);
-  log.replaceChildren(...runs.map(runNode));
-  log.querySelectorAll('details').forEach((node, i) => { node.open = opened.has(i); });
+  log.replaceChildren(...runNodes(runs));
+  for (const [key, node] of folds()) node.open = opened.has(key);
+  if (writing?.isConnected) writing.focus({ preventScroll: true });
   if (follow) log.scrollTop = log.scrollHeight;
   drawRail();
   $('missing').hidden = !chat.workspaceMissing;
@@ -955,9 +1044,9 @@ document.addEventListener('pointerdown', (event) => { if (!$('menu').contains(ev
 
 /* Writing */
 
-function fit() {
-  $('text').style.height = 'auto';
-  $('text').style.height = `${$('text').scrollHeight}px`;
+function fit(area = $('text')) {
+  area.style.height = 'auto';
+  area.style.height = `${area.scrollHeight}px`;
 }
 $('text').addEventListener('input', () => {
   fit();
