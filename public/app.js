@@ -1,7 +1,7 @@
 import { renderText } from './render.js';
 import { createWater } from './water.js';
 import { createFigures } from './figures.js';
-import { quotaWarning } from './composer.js';
+import { fileWord, matching, quotaWarning, quoted } from './composer.js';
 
 const $ = (id) => document.getElementById(id);
 const names = { user: 'You', claude: 'Claude', codex: 'Codex', gemini: 'Gemini' };
@@ -965,53 +965,94 @@ function fit() {
 $('text').addEventListener('input', () => {
   fit();
   drawComposer();
-  showSkills().catch(() => {}); // The message can still be sent.
+  suggest();
   if (!current) water?.nudge();
 });
 
-/* Skills: "/" at the start of a message lists them */
+/* The list over the message box: "/" at the start of a message lists skills, and "@" lists files */
 
 let skills = null; // Read again each time the list opens, because Claude Code may have downloaded new ones.
-const listedSkills = () => [...$('skills').querySelectorAll('[role=option]')];
-function closeSkills() {
+let folders = new Map(); // What was read since the list opened, by path.
+let entered = ''; // The folder chosen in the list, with its "/".
+let caret = -1; // Where the list of files belongs. -1 while it is closed.
+/** The message can still be sent when a list can't be read. */
+const suggest = () => (/^\/\S*$/.test($('text').value) ? showSkills() : showFiles()).catch(closeList);
+const listed = () => [...$('skills').querySelectorAll('[role=option]')];
+function closeList() {
   skills = null;
+  folders = new Map();
+  entered = '';
+  caret = -1;
   $('skills').hidden = true;
   $('text').removeAttribute('aria-activedescendant');
 }
-function markSkill(option) {
-  for (const other of listedSkills()) other.ariaSelected = String(other === option);
+function markOption(option) {
+  for (const other of listed()) other.ariaSelected = String(other === option);
   $('text').setAttribute('aria-activedescendant', option.id);
   option.scrollIntoView({ block: 'nearest' });
 }
 function pickSkill(name) {
   $('text').value = `/${name} `;
-  closeSkills();
+  closeList();
   $('text').focus();
   fit();
   drawComposer();
 }
 async function showSkills() {
   const typed = () => /^\/(\S*)$/.exec($('text').value)?.[1].toLowerCase();
-  if (typed() === undefined) return closeSkills();
+  if (typed() === undefined) return closeList();
+  caret = -1;
   skills ??= api('GET', 'skills');
   const { skills: all } = await skills;
+  if (caret >= 0) return; // The message has become one with a file.
   const word = typed(); // It may have changed while the list was on its way.
-  if (word === undefined || document.activeElement !== $('text')) return closeSkills();
-  const at = ({ name }) => name.toLowerCase().indexOf(word);
-  const found = all.filter((skill) => at(skill) >= 0).sort((a, b) => Number(at(a) > 0) - Number(at(b) > 0));
-  $('skills').replaceChildren(...found.map(({ name, description }, index) => {
-    const option = element('li', { id: `skill-${index}`, role: 'option' }, element('b', { textContent: `/${name}` }), element('small', { textContent: description }));
+  if (word === undefined || document.activeElement !== $('text')) return closeList();
+  fillList('Skills', matching(all, word).map(({ name, description }) => ({ label: `/${name}`, about: description, pick: () => pickSkill(name) })),
+    all.length ? '' : 'No skills on this computer yet. Run claude in Terminal once while signed in, and it downloads the ones in your Claude account');
+}
+function fillList(name, options, notice) {
+  $('skills').ariaLabel = name;
+  $('skills').replaceChildren(...options.map(({ label, about, pick }, index) => {
+    const option = element('li', { id: `skill-${index}`, role: 'option' }, element('b', { textContent: label }), ...(about ? [element('small', { textContent: about })] : []));
     option.addEventListener('pointerdown', (event) => event.preventDefault()); // The message keeps the focus.
-    option.addEventListener('pointermove', () => { if (option.ariaSelected !== 'true') markSkill(option); });
-    option.addEventListener('click', () => pickSkill(name));
+    option.addEventListener('pointermove', () => { if (option.ariaSelected !== 'true') markOption(option); });
+    option.addEventListener('click', pick);
     return option;
   }));
-  if (!all.length) $('skills').append(element('li', { className: 'notice', textContent: 'No skills on this computer yet. Run claude in Terminal once while signed in, and it downloads the ones in your Claude account' }));
+  if (notice) $('skills').append(element('li', { className: 'notice', textContent: notice }));
   $('skills').hidden = !$('skills').children.length;
-  if (found.length) markSkill(listedSkills()[0]);
+  if (options.length) markOption(listed()[0]);
   else $('text').removeAttribute('aria-activedescendant');
 }
-$('text').addEventListener('blur', closeSkills);
+async function showFiles() {
+  const word = fileWord($('text').value, $('text').selectionStart, entered);
+  if (!word) return closeList();
+  const now = caret = $('text').selectionStart;
+  const { folder, name } = word;
+  if (!current) return fillList('Files', [], 'Files can be chosen after the first message');
+  if (!folders.has(folder)) folders.set(folder, api('GET', `chats/${current.chat.id}/files?path=${encode(folder)}`));
+  const reading = folders.get(folder);
+  const answer = await reading.catch(() => null); // The folder may be gone.
+  if (caret !== now || folders.get(folder) !== reading) return; // The list was closed, or more was typed meanwhile.
+  if (!answer) return closeList();
+  const { entries, more } = answer;
+  const found = matching(entries, name);
+  fillList('Files', found.map((entry) => ({ label: entry.name + (entry.folder ? '/' : ''), pick: () => { if (caret === now) pickFile(word, folder ? `${folder}/${entry.name}` : entry.name, entry.folder); } })), // Not while another folder is on its way.
+    [!entries.length ? 'This folder is empty' : !found.length && 'No file has that name', more && `${more} more in this folder are not listed`].filter(Boolean).join('. '));
+}
+function pickFile({ start, end }, path, isFolder) {
+  const box = $('text');
+  if (isFolder) entered = `${path}/`;
+  else if (box.value[end] === ' ') end++; // Or there would be two spaces.
+  box.setRangeText(isFolder ? `@${path}/` : `${quoted(path)} `, start, end, 'end');
+  if (isFolder) suggest();
+  else closeList();
+  fit();
+  drawComposer();
+}
+/** The list follows the caret, but typing alone opens it. */
+document.addEventListener('selectionchange', () => { if (caret >= 0 && document.activeElement === $('text') && $('text').selectionStart !== caret) suggest(); });
+$('text').addEventListener('blur', closeList);
 
 /** The first line of the message, cut where a character ends. */
 function titleFrom(text) {
@@ -1033,7 +1074,7 @@ $('composer').addEventListener('submit', guard(async (event) => {
   if (!text.trim() || sending || $('send').disabled) return;
   if (!agents.some((item) => item.name === agent && item.available)) throw new Error('No agent is ready yet. The bottom of the sidebar says what to do');
   const choice = { agent, ...chosen[agent] };
-  closeSkills();
+  closeList();
   sending = true;
   drawComposer();
   let id = current?.chat.id;
@@ -1108,11 +1149,11 @@ $('text').addEventListener('keydown', (event) => {
   // Enter also ends a word in some input methods. 229 is how WebKit says so.
   if (event.isComposing || event.keyCode === 229) return;
   if (!$('skills').hidden) {
-    const options = listedSkills();
+    const options = listed();
     const now = options.findIndex((option) => option.ariaSelected === 'true');
     const step = { ArrowDown: 1, ArrowUp: -1 }[event.key];
-    if (event.key === 'Escape') { event.preventDefault(); return closeSkills(); }
-    if (options.length && step) { event.preventDefault(); return markSkill(options.at((now + step) % options.length)); }
+    if (event.key === 'Escape') { event.preventDefault(); return closeList(); }
+    if (options.length && step) { event.preventDefault(); return markOption(options.at((now + step) % options.length)); }
     if (options.length && !event.shiftKey && (event.key === 'Enter' || event.key === 'Tab')) { event.preventDefault(); return options[now].click(); }
   }
   if (event.key !== 'Enter' || event.shiftKey || event.altKey) return;
