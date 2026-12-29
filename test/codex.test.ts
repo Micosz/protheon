@@ -60,7 +60,7 @@ test('any leak in the sandbox check disables Codex', async (t) => {
     assert.equal(body.agents[1].problem?.code, 'sandbox_failed', mode);
     app.mode('good');
     assert.equal((await app.request('POST', 'status')).body.agents[1].available, true);
-    app.mode(mode); // The CLI changed after Samut started.
+    app.mode(mode); // The CLI changed after Protheon started.
     const sent = await app.send(chat.id, 'hello');
     assert.deepEqual([sent.status, sent.body.error.code], [503, 'sandbox_failed'], mode);
   }

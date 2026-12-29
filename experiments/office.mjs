@@ -1,6 +1,6 @@
 // Makes one Word, one Excel and one PowerPoint file, to compare libraries for #81.
 // Usage: node experiments/office.mjs LIBRARY_FOLDER OUTPUT_FOLDER
-// LIBRARY_FOLDER holds node_modules with docx, exceljs and pptxgenjs. It is never part of Samut's own package.json.
+// LIBRARY_FOLDER holds node_modules with docx, exceljs and pptxgenjs. It is never part of Protheon's own package.json.
 import { writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { join, resolve } from 'node:path';

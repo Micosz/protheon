@@ -12,7 +12,7 @@ export function createClaudeParser(file: string) {
     limits = { unifiedWindows: JSON.parse(readFileSync(file, 'utf8')) }; // Not the status: an old "rejected" must not fail a new run.
   } catch {}
 
-  /** Turns one parsed line of `claude -p --output-format stream-json` into Samut events. Unknown lines give none. */
+  /** Turns one parsed line of `claude -p --output-format stream-json` into Protheon events. Unknown lines give none. */
   function parse(line: any): AgentOutput[] {
     switch (line?.type) {
       case 'system':

@@ -47,7 +47,7 @@ function reader(stream: Readable) {
   };
 }
 
-// Samut has no sandbox of its own, so a symlink must never lead it outside.
+// Protheon has no sandbox of its own, so a symlink must never lead it outside.
 const inPlace = (folder: string) => {
   if (realpathSync.native(folder) !== folder) throw new Error(`${folder} now points somewhere else`);
 };

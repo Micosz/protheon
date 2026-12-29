@@ -6,7 +6,7 @@ const refused: Record<string, string> = { read_file: "read a file outside this c
 export function createGeminiParser() {
   const open = new Map<string, string>(); // Steps that have started, with the text they have written so far.
 
-  /** Turns one parsed line of `agy --output-format stream-json` into Samut events. Unknown lines give none. */
+  /** Turns one parsed line of `agy --output-format stream-json` into Protheon events. Unknown lines give none. */
   return function parse(line: any): AgentOutput[] {
     if (line?.event === 'init') return [{ type: 'session', sessionId: String(line.conversation_id) }];
     if (line?.event === 'result') {
