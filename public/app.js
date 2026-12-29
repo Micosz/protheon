@@ -111,9 +111,15 @@ async function loadChats() {
     const button = element('button', { type: 'button' }, element('span', { textContent: chat.title }));
     if (chat.id === current?.chat.id) button.setAttribute('aria-current', 'true');
     if (chat.active) button.append(element('i', { className: 'zero', title: 'Working', role: 'img', ariaLabel: 'Working' }));
-    button.addEventListener('click', guard(() => openChat(chat.id)));
+    button.addEventListener('click', guard(async () => {
+      await openChat(chat.id);
+      if (document.body.classList.contains('nav-peek') && !$('search').hidden) await closeSearch();
+    }));
+    const remove = element('button', { type: 'button', className: 'icon', title: 'Delete chat', ariaLabel: `Delete “${chat.title}”`, disabled: readOnly || Boolean(chat.active) });
+    remove.append($('bin').content.cloneNode(true));
+    remove.addEventListener('click', guard(() => deleteChat(chat)));
     const name = groupOf(chat);
-    groups.set(name, [...groups.get(name) ?? [], element('li', {}, button)]);
+    groups.set(name, [...groups.get(name) ?? [], element('li', {}, button, remove)]);
   }
   $('chats').replaceChildren(...[...groups].map(([name, items]) => element('section', {}, element('h2', { textContent: name }), element('ul', {}, ...items))));
   if (!found.length) $('chats').append(element('p', { className: 'notice', textContent: query ? 'No chat has these words' : 'No chats yet' }));
@@ -792,11 +798,13 @@ $('network').addEventListener('change', guard(async () => {
     await openChat(id); // Always show what is really saved.
   }
 }));
-$('delete').addEventListener('click', guard(async () => {
-  if (!confirm(`Delete “${current.chat.title}” and its whole history? The files in its folder stay.`)) return;
-  await api('DELETE', `chats/${current.chat.id}`);
-  await goHome();
-}));
+async function deleteChat({ id, title }) {
+  if (!confirm(`Delete “${title}” and its whole history? The files in its folder stay.`)) return;
+  await api('DELETE', `chats/${id}`);
+  if (current?.chat.id === id) await goHome();
+  else await loadChats();
+}
+$('delete').addEventListener('click', guard(() => deleteChat(current.chat)));
 $('menu').addEventListener('click', (event) => { if (event.target.closest('button')) $('menu').open = false; });
 document.addEventListener('pointerdown', (event) => { if (!$('menu').contains(event.target)) $('menu').open = false; });
 
@@ -925,18 +933,21 @@ document.addEventListener('visibilitychange', guard(async () => {
 
 /* Search and the side bar */
 
+const narrow = matchMedia('(max-width: 860px)');
 $('open-search').addEventListener('click', () => {
-  document.body.classList.remove('nav-closed');
-  if (innerWidth <= 860) document.body.classList.add('nav-open');
+  if (narrow.matches) document.body.classList.add('nav-open');
+  else if (document.body.classList.contains('nav-closed')) document.body.classList.add('nav-peek'); // Over the page, which stays still.
   $('search').hidden = false;
   $('open-search').hidden = true;
   $('search').focus();
 });
 const closeSearch = guard(async () => {
+  const searched = $('search').value;
   $('search').value = '';
   $('search').hidden = true;
   $('open-search').hidden = false;
-  await loadChats();
+  if (searched) await loadChats(); // Not otherwise: a new list would swallow the click that closed the search.
+  setTimeout(() => { if (!$('nav').matches(':hover, :focus-within')) document.body.classList.remove('nav-peek'); });
 });
 let typing;
 $('search').addEventListener('input', () => {
@@ -945,7 +956,6 @@ $('search').addEventListener('input', () => {
 });
 $('search').addEventListener('keydown', (event) => { if (event.key === 'Escape') closeSearch(); });
 $('search').addEventListener('blur', () => { if (!$('search').value) closeSearch(); });
-const narrow = matchMedia('(max-width: 860px)');
 function toggleNav() {
   document.body.classList.remove('nav-peek');
   document.body.classList.toggle(narrow.matches ? 'nav-open' : 'nav-closed');
@@ -958,9 +968,12 @@ for (const id of ['edge', 'nav']) {
     clearTimeout(hiding);
     if (id === 'edge' && event.pointerType === 'mouse' && !event.buttons) document.body.classList.add('nav-peek');
   });
-  $(id).addEventListener('pointerleave', () => { hiding = setTimeout(() => document.body.classList.remove('nav-peek'), 220); }); // A hand can slip.
+  $(id).addEventListener('pointerleave', () => { hiding = setTimeout(() => { if ($('search').hidden) document.body.classList.remove('nav-peek'); }, 220); }); // A hand can slip.
 }
-$('desk').addEventListener('pointerdown', () => document.body.classList.remove('nav-open'));
+$('desk').addEventListener('pointerdown', () => {
+  document.body.classList.remove('nav-open');
+  if (document.body.classList.contains('nav-peek') && !$('search').hidden) closeSearch();
+});
 $('toggle-nav').addEventListener('click', toggleNav);
 $('show-nav').addEventListener('click', toggleNav);
 /** Samut.app has these in its menu. */
