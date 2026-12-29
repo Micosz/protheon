@@ -10,6 +10,7 @@ import { createBackups } from './backup.ts';
 import { openDb } from './db.ts';
 import { AppError } from './errors.ts';
 import { listFiles, readFileInside } from './files.ts';
+import { forkChat } from './fork.ts';
 import { createLease } from './lease.ts';
 import { createRunner, type RunEvent } from './runner.ts';
 import { listSkills } from './skills.ts';
@@ -42,13 +43,15 @@ const headers = {
   'X-Content-Type-Options': 'nosniff',
   'Referrer-Policy': 'no-referrer',
 };
-/** A page made by an agent. It gets an origin of its own, so it cannot use Samut, and no way to load or send anything. */
+/** A page made by an agent. It gets an origin of its own, so it cannot use Protheon, and no way to load or send anything. */
 const previewPolicy = "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; base-uri 'none'; form-action 'none'; frame-ancestors 'self'";
 const looks: Record<string, string[]> = { theme: ['light', 'dark', 'auto'], sidebar: ['open', 'closed'] }; // The first is the default.
 const files: Record<string, [string, string]> = {
   '/': ['index.html', 'text/html; charset=utf-8'],
   '/app.js': ['app.js', 'text/javascript; charset=utf-8'],
   '/render.js': ['render.js', 'text/javascript; charset=utf-8'],
+  '/find.js': ['find.js', 'text/javascript; charset=utf-8'],
+  '/usage.js': ['usage.js', 'text/javascript; charset=utf-8'],
   '/composer.js': ['composer.js', 'text/javascript; charset=utf-8'],
   '/water.js': ['water.js', 'text/javascript; charset=utf-8'],
   '/figures.js': ['figures.js', 'text/javascript; charset=utf-8'],
@@ -131,7 +134,7 @@ export async function startServer(options: ServerOptions) {
     lease: lease.state(),
     agents: agentNames.map((name) => {
       const { version, problem } = statuses[name]
-        ?? { version: null, problem: { code: 'agent_missing', message: 'This version of Samut does not support it' } };
+        ?? { version: null, problem: { code: 'agent_missing', message: 'This version of Protheon does not support it' } };
       return { name, available: !problem, version, problem: problem ?? null };
     }),
   });
@@ -204,7 +207,7 @@ export async function startServer(options: ServerOptions) {
          FROM messages WHERE chat_id = ? ORDER BY seq`, id).map((m) => ({ ...m, partial: Boolean(m.partial) })),
       runs: db.all<{ id: string; before: string | null } & Record<string, unknown>>(
         `SELECT id, agent, model, effort, kind, status, error_code AS errorCode, error_message AS errorMessage,
-                before_snapshot AS before, created_at AS createdAt, started_at AS startedAt, ended_at AS endedAt
+                before_snapshot AS before, created_at AS createdAt, started_at AS startedAt, ended_at AS endedAt, replaced_at AS replacedAt
          FROM runs WHERE chat_id = ? ORDER BY created_at, rowid`, id).map(({ before, ...run }) => {
         const files = hasFilesEvent.has(run.id) ? undefined : counts.get(run.id);
         return files ? { ...run, files, restorable: Boolean(before) } : run;
@@ -247,11 +250,15 @@ export async function startServer(options: ServerOptions) {
       case 'GET chats': {
         const query = `%${(url.searchParams.get('q') ?? '').slice(0, 200).replace(/[\\%_]/g, '\\$&')}%`;
         return reply(200, {
-          chats: db.all<ChatRow & { active: number }>(
-            `SELECT ${chatColumns}, EXISTS (SELECT 1 FROM runs WHERE chat_id = chats.id AND status IN ('queued', 'running')) AS active
-             FROM chats WHERE title LIKE ?1 ESCAPE '\\' OR EXISTS (SELECT 1 FROM messages WHERE chat_id = chats.id AND text LIKE ?1 ESCAPE '\\')
-             ORDER BY updated_at DESC, rowid DESC`, query)
-            .map((chat) => ({ ...chat, network: Boolean(chat.network), starred: Boolean(chat.starred), active: Boolean(chat.active) })),
+          chats: db.all<ChatRow & { active: number; lastRun: string | null }>( // max(rowid) picks the row that the other columns come from.
+            `SELECT ${chatColumns}, EXISTS (SELECT 1 FROM runs WHERE chat_id = chats.id AND status IN ('queued', 'running')) AS active, lastRun
+             FROM chats LEFT JOIN (
+               SELECT chat_id, max(rowid), json_object('agent', agent, 'kind', kind, 'status', status, 'errorMessage', error_message,
+                 'startedAt', started_at, 'endedAt', ended_at) AS lastRun
+               FROM runs GROUP BY chat_id) ON chat_id = chats.id
+             WHERE title LIKE ?1 ESCAPE '\\' OR EXISTS (SELECT 1 FROM messages WHERE chat_id = chats.id AND text LIKE ?1 ESCAPE '\\')
+             ORDER BY updated_at DESC, chats.rowid DESC`, query)
+            .map((chat) => ({ ...chat, network: Boolean(chat.network), starred: Boolean(chat.starred), active: Boolean(chat.active), lastRun: chat.lastRun && JSON.parse(chat.lastRun) })),
         });
       }
       case 'POST chats': {
@@ -330,7 +337,9 @@ export async function startServer(options: ServerOptions) {
         const chat = findChat(id!);
         if (typeof body.text !== 'string' || !body.text.trim()) throw bad('Type a message');
         if (body.text.length > 200_000) throw new AppError(413, 'too_large', 'The message is longer than 200,000 characters');
-        const task = { type: 'message' as const, text: body.text, attachmentIds: body.attachmentIds ?? [] };
+        const { text, replaces } = body;
+        if (replaces !== undefined && typeof replaces !== 'string') throw bad('That message is not valid');
+        const task = { type: 'message' as const, text, attachmentIds: body.attachmentIds ?? [], replaces };
         const agent = readAgent(body.agent);
         return reply(202, { runId: await runner.send(chat.id, agent, readOptions(body), task) });
       }
@@ -338,6 +347,11 @@ export async function startServer(options: ServerOptions) {
         const body = await readJson(req);
         const agent = readAgent(body.agent);
         return reply(202, { runId: await runner.send(findChat(id!).id, agent, readOptions(body), { type: 'review' }) });
+      }
+      case 'POST chats/:id/fork': {
+        const { upToRunId } = await readJson(req);
+        if (upToRunId !== undefined && typeof upToRunId !== 'string') throw bad('That answer is not valid');
+        return reply(201, { chat: findChat(forkChat(db, attachments, findChat(id!).id, upToRunId)) });
       }
       case 'GET chats/:id/files':
         return reply(200, await listFiles(findChat(id!).workspace, url.searchParams.get('path')));
@@ -389,6 +403,8 @@ export async function startServer(options: ServerOptions) {
         for (const row of rows) (row.change === 'added' ? added : row.change === 'changed' ? changed : deleted).push(row.path);
         return reply(200, { added, changed, deleted, skipped: [], restorable: hasBefore });
       }
+      case 'GET runs/:id/restore':
+        return reply(200, await runner.restorePoint(id!));
       case 'POST runs/:id/restore': {
         const { undo = false } = await readJson(req);
         if (typeof undo !== 'boolean') throw bad('The restore request is not valid');
@@ -460,13 +476,13 @@ export async function startServer(options: ServerOptions) {
       if (expires && Date.now() < expires) {
         res.setHeader('Set-Cookie', `samut_${port}=${session}; HttpOnly; SameSite=Strict; Path=/`);
       }
-      res.writeHead(303, { Location: '/' }).end(); // Without a cookie, the page explains how to open Samut.
+      res.writeHead(303, { Location: '/' }).end(); // Without a cookie, the page explains how to open Protheon.
       return;
     }
     const cookies = (req.headers.cookie ?? '').split(/;\s*/);
-    if (!cookies.includes(`samut_${port}=${session}`)) throw new AppError(401, 'no_session', 'Open Samut again from Terminal');
+    if (!cookies.includes(`samut_${port}=${session}`)) throw new AppError(401, 'no_session', 'Open Protheon again from Terminal');
     if (req.method !== 'GET' && req.headers.origin !== origin) throw new AppError(403, 'bad_origin', 'The request came from another web page');
-    if (!ready) throw new AppError(503, 'starting', 'Samut is starting');
+    if (!ready) throw new AppError(503, 'starting', 'Protheon is starting');
     if (!url.pathname.startsWith('/api/')) throw new AppError(404, 'not_found', 'This page was not found');
     await api(req, res, url);
   }
@@ -476,7 +492,7 @@ export async function startServer(options: ServerOptions) {
     handle(req, res).catch((error) => {
       if (!(error instanceof AppError)) console.error(error);
       if (res.headersSent) return void res.destroy();
-      const known = error instanceof AppError ? error : new AppError(500, 'internal', 'Something went wrong in Samut. See Terminal for details');
+      const known = error instanceof AppError ? error : new AppError(500, 'internal', 'Something went wrong in Protheon. See Terminal for details');
       if (known.status === 413) res.setHeader('Connection', 'close');
       res.writeHead(known.status, { 'Content-Type': 'application/json; charset=utf-8' })
         .end(JSON.stringify({ error: { code: known.code, message: known.message } }));
@@ -499,7 +515,7 @@ export async function startServer(options: ServerOptions) {
       server.listen(options.port, '127.0.0.1', resolve);
     });
     port = (server.address() as AddressInfo).port;
-    options.onListen?.(loginUrl()); // The page shows that Samut is starting.
+    options.onListen?.(loginUrl()); // The page shows that Protheon is starting.
     await runner.recover();
     attachments.cleanUp();
     await checkAgents();

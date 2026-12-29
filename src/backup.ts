@@ -21,7 +21,7 @@ const invalid = (message: string) => new AppError(400, 'invalid_backup', message
 const tables = {
   projects: 'id, name, workspace, instructions, created_at',
   chats: 'id, title, workspace, network, starred, project_id, created_at, updated_at',
-  runs: 'id, chat_id, agent, model, effort, kind, status, error_code, error_message, prompt_seq, created_at, started_at, ended_at',
+  runs: 'id, chat_id, agent, model, effort, kind, status, error_code, error_message, prompt_seq, created_at, started_at, ended_at, replaced_at',
   run_files: 'run_id, path, change',
   messages: 'chat_id, seq, run_id, author, kind, text, partial, created_at',
   attachments: 'id, chat_id, run_id, name, size, created_at',
@@ -62,9 +62,9 @@ export function createBackups(options: { db: Db; dataDir: string; deviceName?: s
       if (!statSync(path).isDirectory()) throw new Error('not a folder');
       accessSync(path, constants.W_OK);
     } catch {
-      throw bad("The backup folder was not found, or Samut can't write to it");
+      throw bad("The backup folder was not found, or Protheon can't write to it");
     }
-    if (overlaps(path, realpathSync.native(dataDir))) throw bad("The backup folder must be separate from Samut's own data");
+    if (overlaps(path, realpathSync.native(dataDir))) throw bad("The backup folder must be separate from Protheon's own data");
     // An agent there could read every chat, or change a backup.
     if (workspaces.some((workspace) => overlaps(path, workspace))) throw bad("The backup folder must be separate from every chat's folder");
     save('backupFolder', path);
@@ -83,7 +83,7 @@ export function createBackups(options: { db: Db; dataDir: string; deviceName?: s
     const partial = join(target, `.samut-${id}.partial`);
     try {
       const content = digest();
-      // shortcut: this blocks Samut while it copies, move it to a worker if chats grow past about 1 GB.
+      // shortcut: this blocks Protheon while it copies, move it to a worker if chats grow past about 1 GB.
       db.run('VACUUM INTO ?', local);
       await chmod(local, 0o600);
       const copy = new DatabaseSync(local);
@@ -164,7 +164,7 @@ export function createBackups(options: { db: Db; dataDir: string; deviceName?: s
     } catch (error) {
       rmSync(file, { force: true });
       if (error instanceof AppError) throw error;
-      if (String(error).includes('newer version')) throw invalid('This backup is from a newer version of Samut. Update Samut first');
+      if (String(error).includes('newer version')) throw invalid('This backup is from a newer version of Protheon. Update Protheon first');
       console.error(error);
       throw invalid('This backup file is damaged');
     }
@@ -230,7 +230,7 @@ export function createBackups(options: { db: Db; dataDir: string; deviceName?: s
       try {
         backups = await list();
       } catch {
-        folderProblem = "Samut can't open the backup folder";
+        folderProblem = "Protheon can't open the backup folder";
       }
       return {
         backupFolder: folder(), dailyBackup: setting('dailyBackup') !== '0', deviceName: device.name,

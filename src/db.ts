@@ -137,6 +137,8 @@ CREATE TABLE run_files (
   change TEXT NOT NULL CHECK (change IN ('added', 'changed', 'deleted')),
   PRIMARY KEY (run_id, path)
 ) STRICT;
+`, `
+ALTER TABLE runs ADD COLUMN replaced_at INTEGER;
 `];
 
 function inTransaction<T>(sql: DatabaseSync, work: () => T): T {
@@ -153,7 +155,7 @@ function inTransaction<T>(sql: DatabaseSync, work: () => T): T {
 
 export function migrate(sql: DatabaseSync) {
   const { user_version: version } = sql.prepare('PRAGMA user_version').get() as { user_version: number };
-  if (version > migrations.length) throw new Error('This data is from a newer version of Samut. Update Samut');
+  if (version > migrations.length) throw new Error('This data is from a newer version of Protheon. Update Protheon');
   // Dropping a table that is being rebuilt would otherwise delete every row that points to it. SQLite ignores this inside a transaction.
   sql.exec('PRAGMA foreign_keys = OFF');
   try {
@@ -176,11 +178,11 @@ export function openDb(dataDir: string) {
   const file = join(dataDir, 'samut.sqlite');
   const sql = new DatabaseSync(file);
   try {
-    // One Samut per data folder: a second one would stop the first one's agents on startup.
+    // One Protheon per data folder: a second one would stop the first one's agents on startup.
     sql.exec('PRAGMA locking_mode = EXCLUSIVE; PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; BEGIN IMMEDIATE; COMMIT');
   } catch (error) {
     sql.close();
-    if (/locked|busy/i.test(String(error))) throw new Error('Samut is already open on this computer');
+    if (/locked|busy/i.test(String(error))) throw new Error('Protheon is already open on this computer');
     throw error;
   }
   chmodSync(file, 0o600);

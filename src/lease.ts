@@ -13,7 +13,7 @@ export type LeaseState =
   | { state: 'locked'; deviceName: string; lastSeen: number; released: boolean }
   | { state: 'choose'; choice: Choice };
 
-/** Says which device is using Samut. Sync can be slow, so this is a warning, not a guarantee. */
+/** Says which device is using Protheon. Sync can be slow, so this is a warning, not a guarantee. */
 export function createLease(backups: Backups, everyMs = 60_000) {
   let current: LeaseState = { state: 'none' };
   let folder: string | null = null;
@@ -101,7 +101,7 @@ export function createLease(backups: Backups, everyMs = 60_000) {
       if (current.state === 'held' && backups.hasChanged()) await backups.backUp();
       await write(path, true);
     } catch (error) {
-      console.error('Could not release Samut for other computers', error);
+      console.error('Could not release Protheon for other computers', error);
     }
   }
 
@@ -118,11 +118,11 @@ export function createLease(backups: Backups, everyMs = 60_000) {
     },
     /** Throws when this device may not change anything now. */
     assertWritable() {
-      if (current.state === 'locked') throw new AppError(409, 'device_locked', `Samut is in use on ${current.deviceName}`);
+      if (current.state === 'locked') throw new AppError(409, 'device_locked', `Protheon is in use on ${current.deviceName}`);
       if (current.state === 'choose') throw new AppError(409, 'backup_conflict', 'First choose which chats to keep');
     },
     takeOver: () => inTurn(async () => {
-      if (current.state !== 'locked' || !folder) throw new AppError(400, 'invalid_input', 'This computer can already use Samut');
+      if (current.state !== 'locked' || !folder) throw new AppError(400, 'invalid_input', 'This computer can already use Protheon');
       await acquire(folder);
     }),
     /** Keeps this device's chats. The other backup stays in the folder. */

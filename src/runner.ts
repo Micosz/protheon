@@ -20,7 +20,7 @@ type Result = {
   message?: string;
   sessionId?: string | null;
 };
-type Task = { type: 'message'; text: string; attachmentIds: unknown } | { type: 'retry'; runId: string } | { type: 'review' };
+type Task = { type: 'message'; text: string; attachmentIds: unknown; replaces?: string } | { type: 'retry'; runId: string } | { type: 'review' };
 /** One run that is waiting or working. */
 type Job = {
   runId: string;
@@ -131,7 +131,7 @@ export function createRunner(options: {
     if (!agent) throw new AppError(503, 'agent_missing', 'This agent is not ready yet');
     const { problem } = await agent.check();
     if (problem) throw new AppError(503, problem.code, problem.message);
-    if (closing) throw new AppError(503, 'starting', 'Samut is closing');
+    if (closing) throw new AppError(503, 'starting', 'Protheon is closing');
     // Read after the check: the chat may have been changed or deleted meanwhile.
     const row = readChat(chatId);
     if (!row) throw new AppError(404, 'not_found', 'This chat was not found');
@@ -140,7 +140,7 @@ export function createRunner(options: {
       throw new AppError(409, 'run_active', 'This chat is already working');
     }
 
-    if (task.type === 'review' && !db.get("SELECT 1 FROM messages WHERE chat_id = ? AND author != 'user' AND kind = 'chat'", chatId)) {
+    if (task.type === 'review' && !db.get("SELECT 1 FROM messages m JOIN runs r ON r.id = m.run_id WHERE m.chat_id = ? AND author != 'user' AND m.kind = 'chat' AND replaced_at IS NULL", chatId)) {
       throw new AppError(400, 'invalid_input', 'There is no answer to review yet');
     }
 
@@ -154,15 +154,28 @@ export function createRunner(options: {
       promptSeq = last.prompt_seq;
     }
 
+    let replaced: { id: string; rowid: number } | undefined;
+    if (task.type === 'message' && task.replaces !== undefined) {
+      // A message that was tried again has several runs, and the first one holds it.
+      replaced = db.get(
+        `SELECT first.id, first.rowid FROM runs named JOIN runs first ON first.chat_id = named.chat_id AND first.prompt_seq = named.prompt_seq
+         WHERE named.id = ? AND named.chat_id = ? AND named.kind = 'chat' AND named.replaced_at IS NULL ORDER BY first.rowid LIMIT 1`, task.replaces, chatId);
+      if (!replaced) throw new AppError(400, 'invalid_input', 'This message can no longer be edited');
+    }
+
     const runId = randomUUID();
     const kind = task.type === 'review' ? 'review' : 'chat';
     db.transaction(() => {
       const now = Date.now();
+      if (replaced) {
+        db.run('UPDATE runs SET replaced_at = ? WHERE chat_id = ? AND rowid >= ? AND replaced_at IS NULL', now, chatId, replaced.rowid);
+        db.run('UPDATE agent_state SET session_id = NULL, seen_seq = 0 WHERE chat_id = ?', chatId); // Every session has read the old message.
+      }
       db.run(`INSERT INTO runs (id, chat_id, agent, model, effort, kind, status, prompt_seq, created_at) VALUES (?, ?, ?, ?, ?, ?, 'queued', ?, ?)`,
         runId, chatId, agentName, model, effort, kind, promptSeq, now);
       if (task.type === 'message') {
         db.run('UPDATE runs SET prompt_seq = ? WHERE id = ?', addMessage(chatId, runId, 'user', task.text, false), runId);
-        options.attachments.claim(chatId, task.attachmentIds, runId);
+        options.attachments.claim(chatId, task.attachmentIds, runId, replaced?.id);
       }
       db.run('UPDATE chats SET updated_at = ? WHERE id = ?', now, chatId);
     });
@@ -217,7 +230,7 @@ export function createRunner(options: {
       options.onEvent(event);
     } catch (error) {
       console.error(error);
-      options.onEvent(saveEvent(run.chatId, run.runId, 'notice', { code: 'changes_unknown', message: "Samut couldn't tell which files this task changed" }));
+      options.onEvent(saveEvent(run.chatId, run.runId, 'notice', { code: 'changes_unknown', message: "Protheon couldn't tell which files this task changed" }));
     }
   }
 
@@ -266,7 +279,7 @@ export function createRunner(options: {
   async function saveBefore(job: Job) {
     const before = await snapshots.take(job.workspace).catch((error) => {
       console.error(error);
-      throw new AppError(500, 'snapshot_failed', "Samut couldn't save a restore point, so it did not start. See Terminal for details");
+      throw new AppError(500, 'snapshot_failed', "Protheon couldn't save a restore point, so it did not start. See Terminal for details");
     });
     db.run('UPDATE runs SET before_snapshot = ? WHERE id = ?', before.id, job.runId);
     if (before.skipped.length) {
@@ -312,7 +325,7 @@ export function createRunner(options: {
     const attachments = prompt_seq === null ? [] : options.attachments.paths(chatId, prompt_seq);
     const { file, args, env, cleanUp, input } = agent.command({ sessionId: resumed, workspace: job.workspace, runDir, network: Boolean(readChat(chatId)!.network), attachments, model: job.model, effort: job.effort, readOnly: job.kind === 'review' });
     const text = db.get<{ text: string }>('SELECT text FROM messages WHERE chat_id = ? AND seq = ?', chatId, prompt_seq)?.text ?? REVIEW;
-    const asked = prompt_seq === null ? [] : db.all<{ text: string }>("SELECT text FROM messages WHERE chat_id = ? AND author = 'user' AND seq <= ? ORDER BY seq", chatId, prompt_seq);
+    const asked = prompt_seq === null ? [] : db.all<{ text: string }>("SELECT text FROM messages m JOIN runs r ON r.id = m.run_id WHERE m.chat_id = ? AND author = 'user' AND seq <= ? AND replaced_at IS NULL ORDER BY seq", chatId, prompt_seq);
     const skills = useSkills(rules.home, asked.map((message) => message.text), runDir);
     const { prompt, omitted } = buildPrompt(db, {
       chatId, agentName, runDir, promptSeq: prompt_seq,
@@ -333,7 +346,7 @@ export function createRunner(options: {
     }
     const child = spawn(file, args, { cwd: job.workspace, env: { ...childEnv(runDir), ...env }, detached: true, stdio: ['pipe', 'pipe', 'pipe'] });
     const { pid } = child;
-    // The prompt is sent only after the ID is saved, so an agent that Samut cannot find later never got work.
+    // The prompt is sent only after the ID is saved, so an agent that Protheon cannot find later never got work.
     if (pid) db.run('UPDATE runs SET pid = ?, pid_started = ? WHERE id = ?', pid, startTime(pid), runId);
 
     let sessionId: string | null = null;
@@ -401,7 +414,7 @@ export function createRunner(options: {
       else if (job.stopReason === 'timeout') void complete(job, { status: 'failed', code: 'timeout', message: 'The task took too long and was stopped' });
       else if (resumed && !heard && exitCode !== 0) void complete(job, { status: 'failed', code: 'session_missing', message: "The agent couldn't open its earlier session. Send the message again to start a new one" });
       else if (failure !== undefined || exitCode !== 0) void complete(job, { status: 'failed', code: 'agent_failed', message: failure || stderr.trim().split('\n').at(-1) || 'The agent stopped before it finished' });
-      else if (!completed) void complete(job, { status: 'failed', code: 'bad_output', message: "Samut couldn't read the agent's answer" });
+      else if (!completed) void complete(job, { status: 'failed', code: 'bad_output', message: "Protheon couldn't read the agent's answer" });
       else void complete(job, { status: 'succeeded', sessionId });
     };
     child.on('error', (error) => {
@@ -448,7 +461,7 @@ export function createRunner(options: {
     for (const run of leftovers) if (run.pid) await stopLeftover(run.pid, run.pid_started ?? '', run.started_at!);
     for (const run of leftovers) {
       if (run.started_at && run.kind === 'chat') await saveChanges({ runId: run.id, chatId: run.chat_id, workspace: run.workspace });
-      finish(run.chat_id, run.id, run.agent, { status: 'failed', code: 'interrupted', message: 'Samut was closed while this was running' });
+      finish(run.chat_id, run.id, run.agent, { status: 'failed', code: 'interrupted', message: 'Protheon was closed while this was running' });
     }
     rmSync(runsDir, { recursive: true, force: true });
     const now = (options.now ?? Date.now)();
@@ -458,6 +471,22 @@ export function createRunner(options: {
   }
 
   const isBusy = (workspace: string) => [...jobs.values(), ...restores].some((other) => overlaps(other.workspace, workspace));
+
+  /** Can the files go back to before a run, and how many other chats would lose work by it? */
+  async function restorePoint(runId: string) {
+    const run = db.get<{ chatId: string; workspace: string; before: string | null; startedAt: number }>(
+      `SELECT chat_id AS chatId, workspace, before_snapshot AS before, coalesce(started_at, r.created_at) AS startedAt
+       FROM runs r JOIN chats c ON c.id = chat_id WHERE r.id = ?`, runId);
+    if (!run) throw new AppError(404, 'not_found', 'This task was not found');
+    // A branch holds copies of old runs. They have no snapshot, and did no work of their own.
+    const others = db.all<{ workspace: string }>(
+      `SELECT workspace FROM chats c WHERE id != ? AND EXISTS (
+         SELECT 1 FROM runs WHERE chat_id = c.id AND kind = 'chat' AND before_snapshot IS NOT NULL AND started_at >= ?)`, run.chatId, run.startedAt);
+    return {
+      available: Boolean(run.before && await snapshots.exists(run.workspace, run.before)),
+      otherChats: others.filter((other) => overlaps(other.workspace, run.workspace)).length,
+    };
+  }
 
   /** Puts the files back to before a run, or back to before the last restore of it. */
   async function restore(runId: string, undo: boolean) {
@@ -493,6 +522,7 @@ export function createRunner(options: {
     send,
     recover,
     restore,
+    restorePoint,
     isBusy,
     live: (chatId: string) => [...jobs.values()].find((job) => job.chatId === chatId)?.live ?? '',
     isIdle: () => !jobs.size && !restores.size,

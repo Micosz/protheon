@@ -4,25 +4,26 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="light dark">
-  <title>Samut</title>
+  <title>Protheon</title>
   <link rel="stylesheet" href="/style.css">
   <script type="module" src="/app.js"></script>
 </head>
 <body>
   <main id="signed-out" hidden>
-    <h1>Open Samut from Terminal</h1>
-    <p>This page is not connected to Samut, or its connection has expired.</p>
-    <p>Go to the Terminal window that runs Samut and press <kbd>Enter</kbd>. If it is not running, use <code>npm start</code>.</p>
+    <h1>Open Protheon from Terminal</h1>
+    <p>This page is not connected to Protheon, or its connection has expired.</p>
+    <p>Go to the Terminal window that runs Protheon and press <kbd>Enter</kbd>. If it is not running, use <code>npm start</code>.</p>
   </main>
 
   <div id="app" hidden>
-    <p id="loading" role="progressbar" aria-label="Opening Samut" hidden><b>00</b><span></span></p>
+    <p id="loading" role="progressbar" aria-label="Opening Protheon" hidden><b>00</b><span></span></p>
     <nav id="nav" aria-label="Chats">
       <header>
-        <strong class="brand">Samut</strong>
+        <strong class="brand">Protheon</strong>
         <button id="toggle-nav" class="icon" type="button" aria-label="Hide or show the sidebar" title="Sidebar ⌘\"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3.5 4.5h13v11h-13zM8 4.5v11"/></svg></button>
       </header>
       <button id="new-chat" type="button"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 4v12M4 10h12"/></svg>New chat</button>
+      <button id="open-work" type="button"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 5.500h.01M4 10h.01M4 14.500h.01" stroke-width="2.600"/><path d="M8 5.500h8.500M8 10h8.500M8 14.500h8.500"/></svg>All work<span id="work-count" hidden></span></button>
       <div class="search">
         <button id="open-search" type="button"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M8.7 13.9a5.2 5.2 0 1 0 0-10.4 5.2 5.2 0 0 0 0 10.4zM12.6 12.6l4 4"/></svg>Search<kbd>⌘K</kbd></button>
         <input id="search" type="search" aria-label="Search every chat" placeholder="Search every chat" autocomplete="off" spellcheck="false" hidden>
@@ -50,10 +51,16 @@
           <details id="menu" class="menu">
             <summary class="icon" aria-label="More for this chat"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4.500 10h.01M10 10h.01M15.500 10h.01" stroke-width="2.600"/></svg></summary>
             <div>
+              <button id="open-find" type="button">Find in this chat<kbd>⌘F</kbd></button>
               <button id="rename" type="button">Rename</button>
+              <button id="branch" type="button">Branch chat</button>
               <button id="move" type="button">Move to a project</button>
               <button id="reveal" type="button" hidden>Show folder in Finder</button>
               <button id="delete" type="button">Delete chat</button>
+              <section id="usage" aria-labelledby="usage-title" hidden>
+                <h2 id="usage-title">Usage</h2>
+                <div id="usage-list"></div>
+              </section>
             </div>
           </details>
         </div>
@@ -65,9 +72,26 @@
       </section>
 
       <section id="home" aria-labelledby="greeting">
-        <p class="still" aria-hidden="true">Samut</p>
+        <p class="still" aria-hidden="true">Protheon</p>
         <canvas id="water" aria-hidden="true"></canvas>
       </section>
+      <section id="work" aria-labelledby="work-title" hidden>
+        <header class="work-hero">
+          <div>
+            <h1 id="work-title">All work</h1>
+            <p id="work-summary"></p>
+          </div>
+          <div id="work-cast" aria-hidden="true"></div>
+        </header>
+        <div id="work-groups"></div>
+      </section>
+      <div id="find" role="search" aria-label="Find in this chat" hidden>
+        <input id="find-text" type="text" aria-label="Words to find" placeholder="Find in this chat" autocomplete="off" spellcheck="false">
+        <span id="find-count" aria-live="polite"></span>
+        <button id="find-back" class="icon" type="button" aria-label="Previous match" title="Previous (Shift Enter)"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M5 12.500l5-5 5 5"/></svg></button>
+        <button id="find-next" class="icon" type="button" aria-label="Next match" title="Next (Enter)"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M5 7.500l5 5 5-5"/></svg></button>
+        <button id="find-close" class="icon" type="button" aria-label="Close find" title="Close (Esc)"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M5 5l10 10M15 5L5 15"/></svg></button>
+      </div>
       <div id="log" tabindex="0" aria-label="Conversation" hidden></div>
       <nav id="rail" aria-label="Questions in this chat" hidden></nav>
 
@@ -135,7 +159,7 @@
       <div id="workspace-field">
         <label for="chat-workspace">Folder</label>
         <div class="pick"><input id="chat-workspace" autocomplete="off" spellcheck="false" aria-describedby="workspace-help"><button type="button" data-pick="chat-workspace" hidden>Choose…</button></div>
-        <p id="workspace-help" class="notice">Paste the full path of a folder, or leave this empty and Samut makes a new one in ~/Samut. To copy a path in Finder, right-click the folder, hold Option and choose Copy as Pathname.</p>
+        <p id="workspace-help" class="notice">Paste the full path of a folder, or leave this empty and Protheon makes a new one in ~/Samut. To copy a path in Finder, right-click the folder, hold Option and choose Copy as Pathname.</p>
       </div>
       <div id="project-field">
         <label for="chat-project">Project</label>
@@ -157,7 +181,7 @@
       <p id="project-instructions-help" class="notice">Claude, Codex and Gemini get these with every message in this project. To bring a project from the Claude app, copy its instructions here and its files into the folder below.</p>
       <label for="project-workspace">Folder</label>
       <div class="pick"><input id="project-workspace" autocomplete="off" spellcheck="false" aria-describedby="project-workspace-help"><button type="button" data-pick="project-workspace" hidden>Choose…</button></div>
-      <p id="project-workspace-help" class="notice">New chats in this project share this folder, and chats that have started keep theirs. Leave it empty and Samut makes one in ~/Samut.</p>
+      <p id="project-workspace-help" class="notice">New chats in this project share this folder, and chats that have started keep theirs. Leave it empty and Protheon makes one in ~/Samut.</p>
       <p id="project-problem" role="alert"></p>
       <div class="actions"><button id="project-delete" type="button">Delete project</button><button id="project-cancel" type="button">Cancel</button><button type="submit">Save</button></div>
     </form>

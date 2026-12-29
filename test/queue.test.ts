@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, renameSync, symlinkSync } from 'node:fs';
+import { mkdirSync, renameSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { start } from './helper.ts';
@@ -68,4 +68,34 @@ test('a folder replaced while a run waits stops that run', async (t) => {
   symlinkSync(app.options.dataDir, folder);
   await app.request('POST', `runs/${busy.body.runId}/stop`);
   assert.equal(last(await app.finished(second.id)).errorCode, 'invalid_workspace');
+});
+
+test('the list of chats says how the newest run of each one is going', async (t) => {
+  const app = await start(t);
+  const folder = join(app.root, 'work');
+  mkdirSync(folder);
+  const [first, second, unused] = [await app.createChat({ workspace: folder }), await app.createChat({ workspace: folder }), await app.createChat()];
+  const runOf = async (id: string) => (await app.request('GET', 'chats')).body.chats.find((chat: any) => chat.id === id).lastRun;
+  assert.equal(await runOf(unused.id), null);
+
+  const { body: { runId } } = await app.send(first.id, '[stubborn]');
+  await app.until(first.id, (data) => last(data).status === 'running');
+  await app.send(second.id, '[run] test -f ready');
+  const { startedAt, ...working } = await runOf(first.id);
+  assert.ok(startedAt > 0);
+  assert.deepEqual(working, { agent: 'codex', kind: 'chat', status: 'running', errorMessage: null, endedAt: null });
+  assert.equal((await runOf(second.id)).status, 'queued');
+
+  await app.request('POST', `runs/${runId}/stop`);
+  const failedId = last(await app.finished(second.id)).id;
+  const failed = await runOf(second.id);
+  assert.deepEqual([(await runOf(first.id)).status, failed.status, typeof failed.errorMessage, failed.endedAt >= failed.startedAt], ['stopped', 'failed', 'string', true]);
+  writeFileSync(join(folder, 'ready'), '');
+  await app.request('POST', `runs/${failedId}/retry`, { agent: 'claude' });
+  await app.finished(second.id);
+  assert.deepEqual([(await runOf(second.id)).agent, (await runOf(second.id)).status], ['claude', 'succeeded']);
+  await app.request('POST', `chats/${second.id}/review`, { agent: 'claude' });
+  await app.finished(second.id);
+  const reviewed = (await app.request('GET', 'chats?q=ready')).body.chats[0].lastRun;
+  assert.deepEqual([reviewed.agent, reviewed.kind, reviewed.status], ['claude', 'review', 'succeeded']);
 });

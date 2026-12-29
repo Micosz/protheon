@@ -1,4 +1,4 @@
-// Samut.app: a window for the local Samut server. It starts the server, shows its page, and stops it on quit.
+// Protheon.app: a window for the local Protheon server. It starts the server, shows its page, and stops it on quit.
 import Cocoa
 import UserNotifications
 import WebKit
@@ -12,7 +12,7 @@ final class DragStrip: NSView {
 final class App: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandlerWithReply,
   UNUserNotificationCenterDelegate {
   let server = Process()
-  let log = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Logs/Samut.log")
+  let log = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Logs/Protheon.log")
   var output = Data()
   var origin: URL?
   var ready = false
@@ -33,11 +33,11 @@ final class App: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDele
     web = WKWebView(frame: .zero, configuration: settings)
     web.navigationDelegate = self
     web.uiDelegate = self
-    web.loadHTMLString("<body style='background:#e4f5ec;color:#0e1512'><p style='font:16px system-ui;text-align:center;margin-top:45vh'>Opening Samut", baseURL: nil)
+    web.loadHTMLString("<body style='background:#e4f5ec;color:#0e1512'><p style='font:16px system-ui;text-align:center;margin-top:45vh'>Opening Protheon", baseURL: nil)
 
     window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1240, height: 820),
                       styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView], backing: .buffered, defer: false)
-    window.title = "Samut"
+    window.title = "Protheon"
     window.minSize = NSSize(width: 480, height: 400)
     window.isReleasedWhenClosed = false // Closing the window keeps the runs going.
     window.titlebarAppearsTransparent = true
@@ -76,7 +76,7 @@ final class App: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDele
       let pipe = Pipe()
       server.executableURL = URL(fileURLWithPath: "/bin/sh")
       server.arguments = [Bundle.main.path(forResource: "start", ofType: "sh")!]
-      // Samut stops by itself if this app is killed.
+      // Protheon stops by itself if this app is killed.
       server.environment = ProcessInfo.processInfo.environment.merging(["SAMUT_APP_PID": String(getpid())]) { $1 }
       server.standardInput = FileHandle.nullDevice
       server.standardOutput = pipe
@@ -113,7 +113,7 @@ final class App: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDele
     guard !NSApp.isActive, !quitting, let status = run["status"], status != "stopped", let chat = run["chatId"] else { return }
     NSApp.requestUserAttention(.informationalRequest)
     let content = UNMutableNotificationContent()
-    content.title = run["title"] ?? "Samut"
+    content.title = run["title"] ?? "Protheon"
     content.body = ["succeeded": "Finished", "quota_exhausted": "Limit reached before it finished"][status] ?? "It did not finish"
     content.sound = .default
     content.userInfo = ["chat": chat]
@@ -142,8 +142,8 @@ final class App: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDele
 
   func fail(_ reason: String) {
     let alert = NSAlert()
-    alert.messageText = "Samut stopped"
-    alert.informativeText = "\(reason)\n\nThe full log is at ~/Library/Logs/Samut.log"
+    alert.messageText = "Protheon stopped"
+    alert.informativeText = "\(reason)\n\nThe full log is at ~/Library/Logs/Protheon.log"
     alert.runModal()
     NSApp.terminate(nil)
   }
@@ -152,20 +152,20 @@ final class App: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDele
     guard server.isRunning, !quitting else { return .terminateNow }
     quitting = true
     window.orderOut(nil)
-    server.terminate() // Samut stops its runs and makes a last backup first.
+    server.terminate() // Protheon stops its runs and makes a last backup first.
     DispatchQueue.main.asyncAfter(deadline: .now() + 30) { app.reply(toApplicationShouldTerminate: true) }
     return .terminateLater
   }
 
   // MARK: Page
 
-  func isSamut(_ scheme: String?, _ host: String?, _ port: Int?) -> Bool {
+  func isProtheon(_ scheme: String?, _ host: String?, _ port: Int?) -> Bool {
     origin != nil && scheme == "http" && host == origin?.host && port == origin?.port
   }
 
   func webView(_ web: WKWebView, decidePolicyFor action: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
     let url = action.request.url
-    let ours = url?.absoluteString == "about:blank" || isSamut(url?.scheme, url?.host, url?.port)
+    let ours = url?.absoluteString == "about:blank" || isProtheon(url?.scheme, url?.host, url?.port)
     decisionHandler(ours && action.targetFrame != nil ? .allow : .cancel)
     // A preview is a page made by an agent, so only the main page may ask to open a link.
     guard !ours, let url, ["http", "https"].contains(url.scheme), action.navigationType == .linkActivated, action.sourceFrame.isMainFrame else { return }
@@ -183,7 +183,7 @@ final class App: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDele
   func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage,
                              replyHandler: @escaping (Any?, String?) -> Void) {
     let from = message.frameInfo.securityOrigin
-    guard message.frameInfo.isMainFrame, isSamut(from.protocol, from.host, from.port),
+    guard message.frameInfo.isMainFrame, isProtheon(from.protocol, from.host, from.port),
           let body = message.body as? [String: String] else { return replyHandler(nil, "refused") }
     if body["do"] == "ready" {
       ready = true
@@ -226,7 +226,7 @@ final class App: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDele
     waitingChat = nil
   }
 
-  /// A folder dropped on the Dock icon, or opened with Samut from Finder.
+  /// A folder dropped on the Dock icon, or opened with Protheon from Finder.
   func application(_ app: NSApplication, open urls: [URL]) {
     guard let folder = urls.first(where: { $0.isFileURL && $0.hasDirectoryPath }) else { return }
     if window == nil { waitingFolder = folder.path } else { open(folder: folder.path) }
@@ -259,6 +259,7 @@ final class App: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDele
   @objc func newChat() { press("new-chat") }
   @objc func openSettings() { press("open-settings") }
   @objc func search() { press("open-search") }
+  @objc func find() { press("open-find") }
   @objc func toggleSidebar() { press("toggle-nav") }
   @objc func toggleFiles() { press("toggle-files") }
   @objc func larger() { web.pageZoom = min(2, web.pageZoom + 0.1) }
@@ -284,11 +285,11 @@ final class App: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDele
       item.keyEquivalentModifierMask = modifiers
       return item
     }
-    add("Samut", [
-      item("About Samut", #selector(NSApplication.orderFrontStandardAboutPanel(_:)), ""), .separator(),
+    add("Protheon", [
+      item("About Protheon", #selector(NSApplication.orderFrontStandardAboutPanel(_:)), ""), .separator(),
       item("Settings…", #selector(openSettings), ","), .separator(),
-      item("Hide Samut", #selector(NSApplication.hide(_:)), "h"),
-      item("Quit Samut", #selector(NSApplication.terminate(_:)), "q"),
+      item("Hide Protheon", #selector(NSApplication.hide(_:)), "h"),
+      item("Quit Protheon", #selector(NSApplication.terminate(_:)), "q"),
     ])
     add("File", [
       item("New Chat", #selector(newChat), "n"),
@@ -303,6 +304,7 @@ final class App: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDele
     ])
     add("View", [
       item("Search Chats", #selector(search), "k"),
+      item("Find in Chat", #selector(find), "f"),
       item("Sidebar", #selector(toggleSidebar), "\\"),
       item("Files", #selector(toggleFiles), "j"), .separator(),
       item("Zoom In", #selector(larger), "+"), item("Zoom Out", #selector(smaller), "-"), item("Actual Size", #selector(normalSize), "0"),

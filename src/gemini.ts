@@ -139,7 +139,7 @@ for d in ${kept.join(' ')}; do mkdir $d; echo x > $d/planted; done
         ({ version: version.output || null, problem: { code, message, command } });
       if (version.missing) return problem('agent_missing', 'Gemini works through Antigravity CLI from Google, which is not installed. Install it with this command', 'curl -fsSL https://antigravity.google/cli/install.sh | bash');
       if (!chat || !review) return problem('sandbox_failed', "This version of Antigravity CLI can't fully protect files outside the chat's folder, so Gemini is turned off");
-      if (!login.ok) return problem('agent_signed_out', 'Gemini is not signed in for Samut. Run this in Terminal', `HOME=${quote(home)} "$(command -v agy)" login`);
+      if (!login.ok) return problem('agent_signed_out', 'Gemini is not signed in for Protheon. Run this in Terminal', `HOME=${quote(home)} "$(command -v agy)" login`);
       return { version: version.output };
     } finally {
       rmSync(root, { recursive: true, force: true });

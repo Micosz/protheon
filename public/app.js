@@ -1,4 +1,6 @@
 import { renderText } from './render.js';
+import { findText } from './find.js';
+import { sumUsage, usageOfRuns } from './usage.js';
 import { createWater } from './water.js';
 import { createFigures } from './figures.js';
 import { fileWord, matching, quotaWarning, quoted } from './composer.js';
@@ -12,7 +14,7 @@ const tools = {
   Read: ['Reading', 'Read'], Glob: ['Finding files', 'Found files'], Grep: ['Searching in files', 'Searched files for'], WebSearch: ['Searching the web', 'Searched the web for'],
   Edit: ['Editing', 'Edited'], Write: ['Writing a file', 'Wrote'], NotebookEdit: ['Editing', 'Edited'],
 };
-const native = window.webkit?.messageHandlers?.samut; // Only inside Samut.app.
+const native = window.webkit?.messageHandlers?.samut; // Only inside Protheon.app.
 const active = (run) => run?.status === 'running' || run?.status === 'queued';
 let current = null; // The open chat, as sent by GET /api/chats/:id. Null on the first page.
 let draft = { project: null, folder: '', network: false, files: [] }; // For the chat that the first message will create.
@@ -44,7 +46,7 @@ async function api(method, path, body, headers) {
   try {
     response = await fetch(`/api/${path}`, { method, headers, body: body instanceof Blob ? body : body && JSON.stringify(body) });
   } catch {
-    throw new Error("Can't reach Samut. Check that it is still open");
+    throw new Error("Can't reach Protheon. Check that it is still open");
   }
   const data = await response.json();
   if (response.status === 401) {
@@ -145,10 +147,10 @@ let searches = 0;
 async function loadChats() {
   const request = ++searches;
   const query = $('search').value.trim();
-  const [{ chats: found }, saved] = await Promise.all([api('GET', `chats${query ? `?q=${encodeURIComponent(query)}` : ''}`), api('GET', 'projects')]);
+  const [{ chats: all }, saved, { chats: found } = { chats: all }] = await Promise.all([api('GET', 'chats'), api('GET', 'projects'), query ? api('GET', `chats?q=${encodeURIComponent(query)}`) : undefined]);
   if (request !== searches) return;
   projects = saved.projects;
-  if (!query) chats = found;
+  chats = all;
   const listed = query ? found : found.filter((chat) => chat.starred || !chat.projectId); // The others are under their project.
   const groups = new Map();
   for (const chat of [...listed.filter((item) => item.starred), ...listed.filter((item) => !item.starred)]) {
@@ -158,6 +160,7 @@ async function loadChats() {
   $('chats').replaceChildren(...(query ? [] : [projectsNode()]), ...[...groups].map(([name, items]) => element('section', {}, element('h2', { textContent: name }), element('ul', {}, ...items))));
   if (!found.length) $('chats').append(element('p', { className: 'notice', textContent: query ? 'No chat has these words' : 'No chats yet' }));
   if (!current) drawWelcome();
+  drawWork();
 }
 
 /* One answer */
@@ -196,9 +199,12 @@ async function loadChanges(run) {
   return changes.get(run.id);
 }
 
+const UNDO_RESTORE = 'Bring the files back to how they were before the restore? Later changes will be replaced.';
 function fileNodes(run, events) {
-  const counts = events.findLast((event) => event.type === 'files')?.payload ?? run.files;
-  if (!counts || !(counts.added + counts.changed + counts.deleted)) return [];
+  const last = events.findLast((event) => event.type === 'restore')?.payload;
+  const isUndo = Boolean(last && !last.undo);
+  const counts = events.findLast((event) => event.type === 'files')?.payload ?? run.files ?? { added: 0, changed: 0, deleted: 0 };
+  if (!isUndo && !(counts.added + counts.changed + counts.deleted)) return [];
   const list = element('ul');
   const cards = element('div', { className: 'cards' });
   const open = (path) => guard(() => openFile(path));
@@ -216,10 +222,8 @@ function fileNodes(run, events) {
     }));
     return node;
   };
-  const last = events.findLast((event) => event.type === 'restore')?.payload;
-  const isUndo = Boolean(last && !last.undo);
   const restore = isUndo
-    ? button('Undo restore', true, 'Bring the files back to how they were before the restore? Later changes will be replaced.')
+    ? button('Undo restore', true, UNDO_RESTORE)
     : button('Restore files', false, 'Bring the whole folder back to how it was before this task? Later changes will be undone too. You can undo the restore.');
   const note = element('span', { className: 'restore-note', hidden: true });
   // Undo uses the newer restore snapshot, so only Restore files depends on restorable.
@@ -233,7 +237,7 @@ function fileNodes(run, events) {
   if (run.restorable === false) disableRestore();
   const fill = ({ added, changed, deleted, restorable }) => {
     if (restorable === false) disableRestore();
-    const follow = cards.isConnected && atEnd();
+    const follow = cards.isConnected && follows();
     list.replaceChildren(...[['Added', added], ['Changed', changed], ['Deleted', deleted]].flatMap(([label, paths]) => paths.map((path) => {
       if (paths === deleted) return element('li', { textContent: `${label} ${path}` });
       const button = element('button', { type: 'button', className: 'quiet', textContent: path });
@@ -271,6 +275,7 @@ const secondsOf = (run) => (run.startedAt ? String(Math.max(0, Math.floor((Date.
 setInterval(() => {
   const count = $('log').querySelector('.working b');
   if (count && current) count.textContent = secondsOf(current.runs.findLast(active) ?? {});
+  for (const time of $('work').querySelectorAll('[data-since]')) time.textContent = workedFor(time.dataset.since);
 }, 1000);
 
 function answerNodes(run, events, messages) {
@@ -323,9 +328,45 @@ function answerNodes(run, events, messages) {
   if (answer && !active(run)) {
     const foot = element('footer', {}, copyButton(() => answer.text, 'Copy answer'));
     if (latest && run.kind === 'chat') foot.append(reviewButton(run));
+    if (!run.replacedAt) foot.append(branchButton(run));
+    const used = current.used.get(run.id);
+    if (used) foot.append(element('small', { textContent: tokens(used), title: tokens(used, whole) }));
     nodes.push(foot);
   }
   return nodes;
+}
+
+/** Copies the open chat, up to a run if there is one, and opens the copy. */
+async function branch(upToRunId) {
+  const { chat } = await api('POST', `chats/${current.chat.id}/fork`, { upToRunId });
+  await openChat(chat.id);
+  $('text').focus();
+}
+function branchButton(run) {
+  const button = element('button', { type: 'button', className: 'quiet', textContent: 'Branch from here', title: 'Start a new chat with everything up to this answer', disabled: readOnly });
+  button.addEventListener('click', guard(async () => {
+    button.disabled = true;
+    try {
+      await branch(run.id);
+    } finally {
+      button.disabled = readOnly;
+    }
+  }));
+  return button;
+}
+
+const [short, whole] = [new Intl.NumberFormat('en', { notation: 'compact' }), new Intl.NumberFormat('en')];
+const tokens = ({ inputTokens, outputTokens }, number = short, cached = 0) =>
+  `${number.format(inputTokens)} read${cached ? ` (${number.format(cached)} from cache)` : ''} · ${number.format(outputTokens)} written`;
+function drawUsage() {
+  const { runs, used } = current;
+  const { agents: users, total, missing } = sumUsage(runs, used);
+  const line = (name, one) => element('p', { title: one ? tokens(one, whole, one.cachedInputTokens) : '' }, element('b', { textContent: name }),
+    element('span', { textContent: one ? tokens(one, short, one.cachedInputTokens) : 'not reported' }));
+  $('usage').hidden = !users.length;
+  $('usage-list').replaceChildren(...users.map((user) => line(names[user.agent], user.used)),
+    ...(users.filter((user) => user.used).length > 1 ? [line('Total', total)] : []),
+    ...(missing ? [element('p', { className: 'notice', textContent: `${missing} ${missing === 1 ? 'task' : 'tasks'} did not report usage` })] : []));
 }
 
 function reviewButton(run) {
@@ -348,6 +389,7 @@ function reviewButton(run) {
 /* The open chat */
 
 const atEnd = () => $('log').scrollHeight - $('log').scrollTop - $('log').clientHeight < 80;
+const follows = () => atEnd() && !found.length; // Someone who looks for words is reading, so new text must not move the page.
 
 let figures; // Made with the first answer. Null where they can't be drawn, and then the name is written.
 function speaker(run, label) {
@@ -356,9 +398,138 @@ function speaker(run, label) {
   if (figure) {
     figure.title = names[run.agent];
     // Only the first answer of each agent gets the large one.
-    if (current.runs.find(({ agent }) => agent === run.agent) !== run) figure.classList.add('small');
+    if (current.runs.find(({ agent, replacedAt }) => agent === run.agent && !replacedAt) !== run) figure.classList.add('small');
   }
   return element('h2', {}, ...(figure ? [figure] : []), element('span', { className: figure ? 'unseen' : '', textContent: names[run.agent] }), ...(label ? [' ', element('small', { textContent: label })] : []));
+}
+
+const canEdit = () => current && !readOnly && !current.chat.workspaceMissing && !current.runs.some(active);
+const editors = new Map(); // Messages that are being edited, by run ID. The page is drawn often, and must not lose what was typed.
+function editButton(run, text) {
+  const button = element('button', { type: 'button', className: 'quiet edit', textContent: 'Edit' });
+  button.addEventListener('click', () => {
+    const editor = editorNode(run, text);
+    editors.set(run.id, editor);
+    draw();
+    fit(editor.area);
+    editor.area.focus();
+  });
+  return element('footer', {}, button);
+}
+function editorNode(run, text) {
+  const area = element('textarea', { value: text, rows: 1, maxLength: 200_000, ariaLabel: 'Edit your message' });
+  const back = element('input', { type: 'checkbox', disabled: true });
+  const choice = element('label', { className: 'check' }, back, 'Also bring the folder back to before this message');
+  const reason = element('p', { className: 'notice', hidden: true, textContent: 'The restore point is gone. They are kept for 30 days' });
+  const undo = element('button', { type: 'button', textContent: 'Undo restore' });
+  const restored = element('div', { className: 'restored', hidden: true }, element('p', { className: 'notice', textContent: 'The folder is back to how it was before this message.' }), undo);
+  const about = element('p', { className: 'notice' });
+  const cancel = element('button', { type: 'button', textContent: 'Cancel' });
+  const submit = element('button', { type: 'submit', textContent: 'Send again' });
+  const node = element('form', { className: 'editor' }, area,
+    about, choice, reason, restored,
+    element('div', { className: 'actions' }, cancel, submit));
+  let available = false;
+  const refresh = (undone = false) => {
+    if (undone) restored.hidden = true;
+    submit.disabled = sending || !canEdit() || !area.value.trim();
+    undo.disabled = sending || !canEdit();
+    cancel.disabled = area.readOnly = sending;
+    back.disabled = sending || !available;
+    choice.hidden = !restored.hidden;
+    about.textContent = `Everything after this message is replaced.${back.checked || !restored.hidden ? '' : ' Files stay as they are now.'}`;
+  };
+  const findRestorePoint = async () => {
+    const point = await api('GET', `runs/${run.id}/restore`);
+    available = point.available;
+    if (!available) back.checked = false;
+    reason.hidden = available;
+    refresh();
+    return point;
+  };
+  guardQuietly(findRestorePoint)();
+  back.addEventListener('change', () => refresh());
+  /** Works on this chat, and then shows what is really saved. */
+  const work = (action) => guard(async () => {
+    const { id } = current.chat;
+    sending = true;
+    refresh();
+    drawComposer();
+    try {
+      await action(id);
+    } finally {
+      sending = false;
+      refresh();
+      if (current?.chat.id === id) await openChat(id);
+      else drawComposer();
+    }
+  })();
+  undo.addEventListener('click', () => {
+    if (!confirm(UNDO_RESTORE)) return;
+    void work(async () => {
+      await api('POST', `runs/${run.id}/restore`, { undo: true });
+      restored.hidden = true;
+    });
+  });
+  const close = () => {
+    if (sending) return;
+    editors.delete(run.id);
+    draw();
+    $('log').querySelector(`[data-run="${run.id}"] .edit`)?.focus();
+  };
+  cancel.addEventListener('click', close);
+  area.addEventListener('input', () => { fit(area); refresh(); });
+  area.addEventListener('keydown', (event) => {
+    if (event.isComposing || event.keyCode === 229) return; // As in the message box.
+    if (event.key === 'Escape') { event.preventDefault(); return close(); }
+    if (event.key !== 'Enter' || event.shiftKey || event.altKey) return;
+    event.preventDefault();
+    if (!submit.disabled) node.requestSubmit();
+  });
+  node.addEventListener('submit', guard(async (event) => {
+    event.preventDefault();
+    if (submit.disabled) return;
+    if (!agents.some((item) => item.name === agent && item.available)) throw new Error('No agent is ready yet. The bottom of the sidebar says what to do');
+    const message = { agent, ...chosen[agent], text: area.value, replaces: run.id };
+    await work(async (id) => {
+      if (back.checked) {
+        const { available: ready, otherChats } = await findRestorePoint();
+        if (!ready) throw new Error('The restore point is gone, so nothing was sent');
+        const others = otherChats ? ` ${otherChats} other ${otherChats === 1 ? 'chat has' : 'chats have'} worked in this folder since then.` : '';
+        if (!confirm(`Bring the whole folder back to how it was before this message? Every later change in it will be undone, including your own.${others}`)) return;
+        await api('POST', `runs/${run.id}/restore`, {});
+        back.checked = false; // A second try must not restore again, or the undo would lead back to here.
+        restored.hidden = false;
+      }
+      try {
+        await api('POST', `chats/${id}/messages`, message);
+      } catch (error) {
+        throw restored.hidden ? error : new Error(`The files are back to how they were before this message, but it was not sent. ${error.message}`);
+      }
+      editors.delete(run.id);
+    });
+  }));
+  return { node, area, refresh };
+}
+
+/** Replaced runs are folded where they were. An edit of an earlier message can hold older folds. */
+function runNodes(runs, inside) {
+  const nodes = [];
+  for (let i = 0; i < runs.length; i++) {
+    const { replacedAt } = runs[i];
+    if (!replacedAt || replacedAt === inside) {
+      nodes.push(runNode(runs[i]));
+      continue;
+    }
+    const last = runs.findLastIndex((run) => run.replacedAt === replacedAt);
+    const count = runs.filter((run) => run.replacedAt === replacedAt && current.messages.some((message) => message.runId === run.id && message.author === 'user')).length;
+    const fold = element('details', { className: 'replaced' },
+      element('summary', { textContent: `${count} earlier ${count === 1 ? 'message was' : 'messages were'} replaced` }), ...runNodes(runs.slice(i, last + 1), replacedAt));
+    fold.dataset.run = `replaced ${replacedAt}`;
+    nodes.push(fold);
+    i = last;
+  }
+  return nodes;
 }
 
 function runNode(run) {
@@ -366,20 +537,27 @@ function runNode(run) {
   const mine = messages.filter((message) => message.runId === run.id);
   const label = [run.kind === 'review' && 'Review', run.model && modelName(run.model), run.effort && `${efforts[run.effort]} effort`].filter(Boolean).join(' · ');
   const asked = mine.find((message) => message.author === 'user');
-  return element('section', { className: 'turn' },
+  const editor = asked && !run.replacedAt ? editors.get(run.id) : undefined;
+  // The answer below has an undo of its own.
+  editor?.refresh(!sending && events.findLast((event) => event.runId === run.id && event.type === 'restore')?.payload.undo);
+  const node = element('section', { className: 'turn' },
     element('p', { className: 'time' }, element('time', { textContent: when(run.createdAt) })),
     ...(asked ? [element('article', { className: `user ${asked.text.length > 280 ? 'long' : asked.text.length > 90 ? 'medium' : ''}` },
       element('h2', { className: 'unseen', textContent: names.user }),
-      element('p', { textContent: asked.text }),
-      ...attachments.filter((file) => file.runId === run.id).map((file) => element('p', { className: 'notice', textContent: `Attached: ${file.name}` })))] : []),
+      element('p', { textContent: asked.text, hidden: Boolean(editor) }),
+      ...attachments.filter((file) => file.runId === run.id).map((file) => element('p', { className: 'notice', textContent: `Attached: ${file.name}` })),
+      ...(editor ? [editor.node] : !run.replacedAt && canEdit() ? [editButton(run, asked.text)] : []))] : []),
     element('article', { className: run.agent },
       speaker(run, label),
       ...answerNodes(run, events.filter((event) => event.runId === run.id), mine)));
+  node.dataset.run = run.id;
+  return node;
 }
 
+const shownTurns = () => [...$('log').querySelectorAll(':scope > .turn')].slice(-40);
 /** One mark for each question, to jump to it. */
 function drawRail() {
-  const turns = [...$('log').children].slice(-40); // shortcut: only the last 40 questions, until someone misses the older ones
+  const turns = shownTurns(); // shortcut: only the last 40 questions, until someone misses the older ones
   $('rail').hidden = turns.length < 2;
   $('rail').replaceChildren(...turns.map((turn) => {
     const name = (turn.querySelector('.user p') ?? turn.querySelector('h2')).textContent.slice(0, 80);
@@ -390,33 +568,52 @@ function drawRail() {
   markRail();
 }
 function markRail() {
-  const turns = [...$('log').children].slice(-40);
+  const turns = shownTurns();
   const line = $('log').scrollTop + $('log').clientHeight * 0.4;
   const now = atEnd() ? turns.length - 1 : Math.max(0, turns.findLastIndex((turn) => turn.offsetTop <= line));
   [...$('rail').children].forEach((button, i) => { if (i === now) button.setAttribute('aria-current', 'true'); else button.removeAttribute('aria-current'); });
 }
 const calm = matchMedia('(prefers-reduced-motion: reduce)');
-$('log').addEventListener('scroll', markRail, { passive: true });
+$('log').addEventListener('scroll', () => {
+  markRail();
+  water?.scroll($('log').scrollTop / Math.max(1, $('log').clientHeight));
+}, { passive: true });
+$('work').addEventListener('scroll', () => {
+  water?.scroll($('work').scrollTop / Math.max(1, $('work').clientHeight));
+}, { passive: true });
+
+/** Every fold in the chat, by its run and its place there, so the open ones stay open when others are added. */
+const folds = () => new Map([...$('log').querySelectorAll('details')].map((node) => {
+  const owner = node.closest('[data-run]');
+  return [`${owner.dataset.run} ${[...owner.querySelectorAll('details')].indexOf(node)}`, node];
+}));
 
 function draw() {
   drawComposer();
   if (!current) return;
   const { chat, runs } = current;
+  water?.aura(runs.findLast(active)?.agent ?? null);
   const log = $('log');
-  const follow = atEnd();
-  const opened = new Set([...log.querySelectorAll('details')].flatMap((node, i) => (node.open ? [i] : [])));
+  const follow = follows();
+  const opened = new Set([...folds()].flatMap(([key, node]) => (node.open ? [key] : [])));
+  const writing = document.activeElement?.closest('.editor') && document.activeElement;
   $('title').textContent = chat.title;
   const project = projectOf(chat);
   $('workspace').textContent = (project ? `${project.name} · ` : '') + (ownFolder(chat.workspace) ? `${chat.workspace === project?.workspace ? 'The project folder' : 'Its own folder'} in ~/Samut` : chat.workspace);
   $('workspace').title = chat.workspace;
   $('star').setAttribute('aria-pressed', chat.starred);
-  log.replaceChildren(...runs.map(runNode));
-  log.querySelectorAll('details').forEach((node, i) => { node.open = opened.has(i); });
+  current.used = usageOfRuns(runs, current.events);
+  log.replaceChildren(...runNodes(runs));
+  for (const [key, node] of folds()) node.open = opened.has(key);
+  if (writing?.isConnected) writing.focus({ preventScroll: true });
   if (follow) log.scrollTop = log.scrollHeight;
+  findAgain();
   drawRail();
+  drawUsage();
   $('missing').hidden = !chat.workspaceMissing;
   $('reveal').hidden = !native || chat.workspaceMissing;
   $('delete').disabled = readOnly || runs.some(active);
+  $('branch').disabled = readOnly || runs.every(active);
   for (const id of ['rename', 'star', 'move', 'choose-folder']) $(id).disabled = readOnly;
   if (readOnly) log.querySelectorAll('.retry button, .files > button').forEach((button) => { button.disabled = true; });
 }
@@ -428,13 +625,125 @@ function drawLive() {
     livePaint = 0;
     const node = $('log').querySelector('.live');
     if (!node || !current) return;
-    const follow = atEnd();
+    const follow = follows();
     node.replaceChildren(...textNodes(current.live));
     const run = current.runs.at(-1);
     $('log').querySelector('.working span').textContent = workingLabel(run, current.events.filter((event) => event.runId === run.id));
     if (follow) $('log').scrollTop = $('log').scrollHeight;
+    findAgain();
   });
 }
+
+/* Words in the open chat */
+
+let found = []; // A range for each match, in the order of the page.
+let foundAt = -1;
+/** The text of questions, answers and commands, in blocks that a match can't cross. */
+function textBlocks() {
+  const blocks = [];
+  let last;
+  const walker = document.createTreeWalker($('log'), NodeFilter.SHOW_TEXT);
+  while (walker.nextNode()) {
+    const { parentElement: parent } = walker.currentNode;
+    if (parent.closest('button, header, footer, .time, article > h2, .working, .files, .editor, .replaced > summary, [hidden], summary span')) continue;
+    const block = parent.closest('p, h3, h4, h5, h6, li, th, td, pre, summary');
+    if (block !== last) blocks.push([]);
+    last = block;
+    blocks.at(-1).push(walker.currentNode);
+  }
+  return blocks;
+}
+function readFound() {
+  found = textBlocks().flatMap((nodes) => findText(nodes.map((node) => node.data), $('find-text').value).map(([start, end]) => {
+    const range = new Range();
+    range.setStart(nodes[start[0]], start[1]);
+    range.setEnd(nodes[end[0]], end[1]);
+    return range;
+  }));
+}
+/** A match inside something closed counts as being where that is. */
+function firstOnScreen() {
+  const { top } = $('log').getBoundingClientRect();
+  const first = found.findIndex((range) => (range.startContainer.parentElement.closest('details:not([open])') ?? range).getBoundingClientRect().bottom > top);
+  return found.length ? Math.max(0, first) : -1;
+}
+function markFound() {
+  const count = found.length ? `${foundAt + 1} of ${found.length}` : $('find-text').value.trim() ? 'No matches' : '';
+  if ($('find-count').textContent !== count) $('find-count').textContent = count; // Or it is read out again.
+  for (const id of ['find-back', 'find-next']) $(id).disabled = !found.length;
+  if (!CSS.highlights) return;
+  const [all, now] = [new Highlight(), new Highlight()];
+  found.forEach((range, i) => (i === foundAt ? now : all).add(range));
+  CSS.highlights.set('found', all);
+  CSS.highlights.set('found-now', now);
+}
+/** Scrolls the page and every box around the match, but only as far as it is out of sight. */
+function showFound() {
+  const range = found[foundAt];
+  if (!range) return;
+  // A match in a command can be inside a fold of replaced messages.
+  for (let fold = range.startContainer.parentElement.closest('details'); fold; fold = fold.parentElement.closest('details')) fold.open = true;
+  const bar = $('find').getBoundingClientRect();
+  for (let box = range.startContainer.parentElement; ; box = box.parentElement) {
+    const [at, view] = [range.getBoundingClientRect(), box.getBoundingClientRect()];
+    const covered = box === $('log') && at.right > bar.left && at.top < bar.bottom;
+    if (covered || at.top < view.top || at.bottom > view.bottom) box.scrollTop += at.top - view.top - box.clientHeight / 2;
+    if (at.left < view.left || at.right > view.right) box.scrollLeft += at.left - view.left - box.clientWidth / 2;
+    if (box === $('log')) break;
+  }
+}
+function find() {
+  readFound();
+  foundAt = firstOnScreen();
+  markFound();
+  showFound();
+}
+function step(by) {
+  if (!found.length) return;
+  foundAt = (foundAt + by + found.length) % found.length;
+  markFound();
+  showFound();
+  // shortcut: without highlights (Safari before 17.2) only a match reached with Enter is marked, because a selection ends the typing.
+  if (!CSS.highlights) getSelection().setBaseAndExtent(found[foundAt].startContainer, found[foundAt].startOffset, found[foundAt].endContainer, found[foundAt].endOffset);
+}
+/** After the page is drawn again the old places are gone. New text comes last, so the same number is the same match. */
+function findAgain() {
+  if ($('find').hidden) return;
+  readFound();
+  foundAt = foundAt < 0 ? firstOnScreen() : Math.min(foundAt, found.length - 1);
+  markFound();
+}
+function closeFind() {
+  $('find').hidden = true;
+  $('find-text').value = '';
+  found = [];
+  foundAt = -1;
+  markFound();
+}
+function leaveFind() {
+  closeFind();
+  $('text').focus();
+}
+$('open-find').addEventListener('click', () => {
+  if (!current || document.querySelector('dialog[open]')) return;
+  $('find').hidden = false;
+  $('find-text').select();
+  $('find-text').focus();
+  if (!$('find-text').value) markFound();
+});
+$('find-text').addEventListener('input', find);
+$('find-text').addEventListener('keydown', (event) => {
+  if (event.key !== 'Enter' || event.isComposing || event.keyCode === 229) return;
+  event.preventDefault();
+  step(event.shiftKey ? -1 : 1);
+});
+$('find-back').addEventListener('click', () => step(-1));
+$('find-next').addEventListener('click', () => step(1));
+$('find-close').addEventListener('click', leaveFind);
+document.addEventListener('keydown', (event) => {
+  if (event.key !== 'Escape' || $('find').hidden || event.defaultPrevented || event.isComposing || event.keyCode === 229) return;
+  if (event.target !== $('search') && !document.querySelector('dialog[open], :popover-open')) leaveFind();
+});
 
 function drawComposer() {
   const files = current ? current.attachments.filter((file) => !file.runId) : draft.files;
@@ -453,7 +762,7 @@ function drawComposer() {
   const folder = current ? current.chat.workspace : draft.folder;
   const project = projectOf(current ? current.chat : { projectId: draft.project });
   $('folder-name').textContent = !folder ? 'New folder' : ownFolder(folder) ? (folder === project?.workspace ? 'Project folder' : 'Its own folder') : folder.split('/').at(-1);
-  $('folder').title = folder || 'Samut will make a new folder in ~/Samut. Click to choose one of yours.';
+  $('folder').title = folder || 'Protheon will make a new folder in ~/Samut. Click to choose one of yours.';
   $('network').checked = current ? current.chat.network : draft.network;
   for (const id of ['network', 'attach', 'folder']) $(id).disabled = readOnly;
   const working = Boolean(current?.runs.some(active));
@@ -546,14 +855,22 @@ function placeTuner() {
 $('tuner').addEventListener('beforetoggle', (event) => { if (event.newState === 'open') placeTuner(); });
 addEventListener('resize', () => { if ($('tuner').matches(':popover-open')) placeTuner(); });
 
-/** A folder that Samut made is named by an ID, which says nothing. */
+/** A folder that Protheon made is named by an ID, which says nothing. */
 const ownFolder = (path) => /\/[0-9a-f-]{36}$/.test(path);
 
 function showPage(page) {
-  $('home').hidden = page !== 'home';
-  for (const id of ['log', 'heading', 'chat-actions']) $(id).hidden = page === 'home';
-  if (page === 'home') $('rail').hidden = true;
+  $('home').hidden = false;
+  for (const id of ['log', 'heading', 'chat-actions']) $(id).hidden = page !== 'chat';
+  if (page !== 'chat') $('rail').hidden = true;
+  $('work').hidden = page !== 'work';
+  for (const id of ['composer', 'hint']) $(id).hidden = page === 'work'; // A message there would have no chat to go to.
+  if (page === 'work') $('open-work').setAttribute('aria-current', 'page');
+  else $('open-work').removeAttribute('aria-current');
   $('desk').dataset.page = page;
+  if (page === 'home') water?.aura(null);
+  if (page !== 'chat') water?.scroll(0);
+  // During startup openApp() owns the ice-melt animation; switching early would race it.
+  if (!document.body.classList.contains('entering')) openWater(page);
 }
 
 /* The first page: the water, a greeting and the latest chats. It works without the water. */
@@ -580,12 +897,12 @@ function drawWelcome() {
     ? latest.slice(0, 3).map(({ id, title, updatedAt }) => recentNode(whenOf(updatedAt), title, () => openChat(id)))
     : ideas.map((idea) => recentNode('Try this', idea.trim(), () => { $('text').value = idea; $('text').focus(); fit(); drawComposer(); })));
 }
-function openWater() {
+function openWater(page = $('desk').dataset.page || 'home') {
   water ??= createWater($('water'), document.querySelector('.welcome'));
   if (!water) return;
   $('home').classList.add('drawn');
   setTheme();
-  guardQuietly(() => water.show())();
+  guardQuietly(() => water.scene(page))();
 }
 /** Freezes the water before the chat takes its place. */
 const closeWater = () => leaving ??= (async () => {
@@ -597,12 +914,12 @@ const closeWater = () => leaving ??= (async () => {
   leaving = null;
 })();
 
-/** Opening the app: a zero is drawn and counted up to 99 while Samut gets ready, then the water opens. */
+/** Opening the app: a zero is drawn and counted up to 99 while Protheon gets ready, then the water opens. */
 function openApp() {
   let [ready, shown, hurry, last] = [0, 0, false, performance.now()];
   const hasten = () => { hurry = true; };
   document.body.classList.add('entering', 'wide');
-  water = createWater($('water'), document.querySelector('.welcome'));
+  water ??= createWater($('water'), document.querySelector('.welcome'));
   if (water) $('home').classList.add('drawn');
   for (const type of ['pointerdown', 'keydown']) addEventListener(type, hasten);
   let done;
@@ -611,8 +928,9 @@ function openApp() {
   const timer = setInterval(() => {
     const dt = (performance.now() - last) / 1000;
     last = performance.now();
-    if (ready < 0.7) ready += (0.7 - ready) * (1 - Math.exp(-dt / 2.5)); // Nobody knows how long the agents need, so it slows down.
-    shown = calm.matches || hurry ? ready : Math.min(ready, shown + dt / 1.5);
+    if (ready < 0.7) ready += (0.7 - ready) * (1 - Math.exp(-dt / 0.75)); // Nobody knows how long the agents need, so it slows down.
+    const pace = shown < 0.7 ? 0.85 : 1.35;
+    shown = calm.matches || hurry ? ready : Math.min(ready, shown + dt / pace);
     $('loading').firstElementChild.textContent = String(Math.floor(shown * 99)).padStart(2, '0');
     $('loading').ariaValueNow = Math.floor(shown * 100);
     guardQuietly(async () => water?.load(shown))();
@@ -656,6 +974,7 @@ async function goHome(project = null) {
   lastEvent = 0;
   history.replaceState(null, '', '/');
   closePanel();
+  closeFind();
   $('missing').hidden = true;
   showPage('home');
   draw();
@@ -667,19 +986,107 @@ async function goHome(project = null) {
 /** The first page listens too, so that the list shows what is working. */
 async function listenFromNow() { if (!current) listen(null); }
 
+/* The page with all work */
+
+function workedFor(since) {
+  const seconds = Math.max(0, Math.floor((Date.now() - since) / 1000));
+  const [hours, minutes] = [Math.floor(seconds / 3600), Math.floor(seconds / 60) % 60];
+  return [...(hours ? [hours, String(minutes).padStart(2, '0')] : [minutes]), String(seconds % 60).padStart(2, '0')].join(':');
+}
+function workNode(chat) {
+  const { agent: by, kind, status, errorMessage, startedAt, endedAt } = chat.lastRun;
+  const who = `${status === 'stopped' ? 'Stopped · ' : ''}${names[by]}${kind === 'review' ? ' · Review' : ''} · `;
+  const about = element('small', { className: 'about' }, who);
+  if (status === 'running' && startedAt) {
+    const time = element('span', { textContent: workedFor(startedAt) });
+    time.dataset.since = startedAt;
+    about.append(time);
+  } else about.append(active(chat.lastRun) ? 'Waiting in line' : whenOf(endedAt));
+  const project = projectOf(chat);
+  const button = element('button', { type: 'button' }, element('strong', { textContent: chat.title }), about,
+    ...(project ? [element('small', { textContent: project.name })] : []),
+    ...(needsYou(chat) ? [element('small', { className: 'problem', textContent: errorMessage ?? 'It did not finish' })] : []));
+  button.dataset.chat = chat.id;
+  button.dataset.agent = by;
+  button.dataset.state = active(chat.lastRun) ? 'working' : needsYou(chat) ? 'waiting' : 'done';
+  button.addEventListener('click', guard(() => openChat(chat.id)));
+  return element('li', {}, button);
+}
+const needsYou = ({ lastRun }) => ['failed', 'quota_exhausted'].includes(lastRun?.status);
+let workCastKey = '';
+function drawWork() {
+  const waiting = chats.filter(needsYou);
+  $('work-count').hidden = !waiting.length;
+  $('work-count').replaceChildren(String(waiting.length), element('span', { className: 'unseen', textContent: waiting.length === 1 ? ' needs you' : ' need you' }));
+  if ($('work').hidden) return;
+  const week = Date.now() - 7 * 86_400_000;
+  const at = ({ lastRun }) => lastRun.endedAt ?? lastRun.startedAt ?? Infinity;
+  const working = chats.filter(({ lastRun }) => active(lastRun));
+  const finished = chats.filter(({ lastRun }) => ['succeeded', 'stopped'].includes(lastRun?.status) && lastRun.endedAt > week);
+  water?.aura(working[0]?.lastRun.agent ?? null);
+  const parts = [
+    working.length && `${working.length} working`,
+    waiting.length && `${waiting.length} ${waiting.length === 1 ? 'needs' : 'need'} you`,
+    finished.length && `${finished.length} finished this week`,
+  ].filter(Boolean);
+  $('work-summary').textContent = parts.length ? parts.join(' · ') : 'Calm water — nothing is running';
+  if (figures === undefined) figures = createFigures();
+  const busyAgents = new Set(working.map(({ lastRun }) => lastRun.agent));
+  const castKey = ['claude', 'codex', 'gemini'].map((name) => `${name}:${busyAgents.has(name)}`).join(',');
+  if (figures && castKey !== workCastKey) {
+    workCastKey = castKey;
+    $('work-cast').replaceChildren(...['claude', 'codex', 'gemini'].flatMap((name) => {
+      const node = figures(name, busyAgents.has(name));
+      if (!node) return [];
+      node.title = names[name];
+      return [node];
+    }));
+  }
+  const groups = Object.entries({
+    Working: working,
+    'Needs you': waiting,
+    Finished: finished,
+  }).filter(([, items]) => items.length);
+  const focused = $('work').contains(document.activeElement) && document.activeElement.dataset.chat;
+  $('work-groups').replaceChildren(...groups.map(([name, items]) => element('section', {}, element('h2', { textContent: name }),
+    element('ul', {}, ...items.sort((a, b) => at(b) - at(a)).map(workNode)))));
+  if (!groups.length) {
+    const startBtn = element('button', { type: 'button', textContent: 'Start a new chat' });
+    startBtn.addEventListener('click', guard(() => goHome()));
+    $('work-groups').append(element('div', { className: 'work-empty' },
+      element('p', { className: 'notice', textContent: 'Nothing is running' }), startBtn));
+  }
+  if (focused) $('work').querySelector(`[data-chat="${focused}"]`)?.focus();
+}
+async function goWork() {
+  const request = ++loading;
+  stream?.close();
+  current = null;
+  if (draft.project) Object.assign(draft, { project: null, folder: '' });
+  history.replaceState(null, '', '#work');
+  closePanel();
+  closeFind();
+  $('missing').hidden = true;
+  showPage('work');
+  $('work').scrollTop = 0;
+  if (innerWidth <= 860) document.body.classList.remove('nav-open');
+  listen(null); // Before the list, so that no change falls between them.
+  await loadChats();
+}
+$('open-work').addEventListener('click', guard(goWork));
+
 async function openChat(id) {
   const request = ++loading;
   const data = await api('GET', `chats/${id}`);
   if (request !== loading) return; // Another chat was opened meanwhile.
   const changed = current?.chat.id !== id;
-  if (!current) await closeWater();
-  if (request !== loading) return;
   const grown = !changed && data.runs.length > current.runs.length;
   current = data;
   if (location.hash !== `#${id}`) history.replaceState(null, '', `#${id}`);
   showPage('chat');
   if (changed) {
     closePanel();
+    closeFind();
     $('log').replaceChildren();
   }
   draw();
@@ -861,10 +1268,10 @@ $('folder').addEventListener('click', guard(async () => {
   await chooseFolder();
 }));
 $('reveal').addEventListener('click', guard(() => native.postMessage({ do: 'reveal', path: current.chat.workspace })));
-/** Samut.app sends these: "open folder" or a folder dropped on its Dock icon, and a click on a notification. */
+/** Protheon.app sends these: "open folder" or a folder dropped on its Dock icon, and a click on a notification. */
 window.addEventListener('samut-folder', guard(async ({ detail }) => {
   if (readOnly || document.querySelector('dialog[open]')) return;
-  if (current || draft.project) await goHome();
+  if (current || draft.project || !$('work').hidden) await goHome();
   await setFolder(detail);
   $('text').focus();
 }));
@@ -929,6 +1336,7 @@ $('rename').addEventListener('click', () => {
     await openChat(id);
   });
 });
+$('branch').addEventListener('click', guard(() => branch()));
 $('star').addEventListener('click', guard(async () => {
   const { id, starred } = current.chat;
   await api('PATCH', `chats/${id}`, { starred: !starred });
@@ -958,9 +1366,9 @@ document.addEventListener('pointerdown', (event) => { if (!$('menu').contains(ev
 
 /* Writing */
 
-function fit() {
-  $('text').style.height = 'auto';
-  $('text').style.height = `${$('text').scrollHeight}px`;
+function fit(area = $('text')) {
+  area.style.height = 'auto';
+  area.style.height = `${area.scrollHeight}px`;
 }
 $('text').addEventListener('input', () => {
   fit();
@@ -1068,10 +1476,11 @@ function checkFiles(files, already) {
   if (large) throw new Error(`${large.name} is larger than 25 MB`);
 }
 
-$('composer').addEventListener('submit', guard(async (event) => {
+  $('composer').addEventListener('submit', guard(async (event) => {
   event.preventDefault();
   const text = $('text').value;
   if (!text.trim() || sending || $('send').disabled) return;
+  water?.nudge(true);
   if (!agents.some((item) => item.name === agent && item.available)) throw new Error('No agent is ready yet. The bottom of the sidebar says what to do');
   const choice = { agent, ...chosen[agent] };
   closeList();
@@ -1102,7 +1511,7 @@ $('composer').addEventListener('submit', guard(async (event) => {
 }));
 
 async function attach(files) {
-  if (readOnly) return;
+  if (readOnly || $('composer').hidden) return;
   if (!current) {
     checkFiles(files, draft.files.length);
     draft.files.push(...files);
@@ -1141,7 +1550,7 @@ document.addEventListener('drop', guard(async (event) => {
   event.preventDefault();
   document.body.classList.remove('dropping');
   if ([...event.dataTransfer.items].some((item) => item.webkitGetAsEntry()?.isDirectory)) {
-    throw new Error(native ? 'To start a chat in a folder, drop the folder on the Samut icon in the Dock' : "A whole folder can't be attached. Use the folder button under the message box");
+    throw new Error(native ? 'To start a chat in a folder, drop the folder on the Protheon icon in the Dock' : "A whole folder can't be attached. Use the folder button under the message box");
   }
   await attach([...event.dataTransfer.files]);
 }));
@@ -1220,10 +1629,10 @@ $('desk').addEventListener('pointerdown', () => {
 });
 $('toggle-nav').addEventListener('click', toggleNav);
 $('show-nav').addEventListener('click', toggleNav);
-/** Samut.app has these in its menu. */
+/** Protheon.app has these in its menu. */
 document.addEventListener('keydown', (event) => {
-  if (native || !event.metaKey || event.shiftKey || document.querySelector('dialog[open]')) return;
-  const button = { k: 'open-search', j: 'toggle-files', '\\': 'toggle-nav' }[event.key];
+  if (native || !event.metaKey || event.ctrlKey || event.shiftKey || document.querySelector('dialog[open]')) return;
+  const button = { k: 'open-search', f: 'open-find', j: 'toggle-files', '\\': 'toggle-nav' }[event.key];
   if (!button) return;
   event.preventDefault();
   $(button).click();
@@ -1275,10 +1684,10 @@ function showLease(lease) {
   let text = '';
   let actions = [];
   if (lease.state === 'locked' && lease.released) {
-    text = `Samut was last used on ${lease.deviceName}, ${when(lease.lastSeen)}, and is closed there.`;
+    text = `Protheon was last used on ${lease.deviceName}, ${when(lease.lastSeen)}, and is closed there.`;
     actions = [action('Use it here', 'lease/takeover', {})];
   } else if (lease.state === 'locked') {
-    text = `Samut is in use on ${lease.deviceName}, last seen ${when(lease.lastSeen)}. You can only read here for now.`;
+    text = `Protheon is in use on ${lease.deviceName}, last seen ${when(lease.lastSeen)}. You can only read here for now.`;
     actions = [action('Move it here', 'lease/takeover', {}, `The latest work from ${lease.deviceName} may not have arrived yet. If you move now, it may be missing here. Move anyway?`)];
   } else if (lease.state === 'choose') {
     const { type, deviceName, createdAt, backupId } = lease.choice;
@@ -1291,7 +1700,7 @@ function showLease(lease) {
       action(type === 'unreadable' ? 'Try again' : `Use the chats from ${deviceName}`, 'backups/restore', { backupId }),
       action('Use the chats here', 'lease/keep', {}),
     ];
-  } else if (lease.state === 'offline') text = "The backup folder can't be opened. You can go on, but Samut can't tell whether another computer is in use.";
+  } else if (lease.state === 'offline') text = "The backup folder can't be opened. You can go on, but Protheon can't tell whether another computer is in use.";
   $('lease').hidden = !text;
   $('lease-text').textContent = text;
   $('lease-actions').replaceChildren(...actions);
@@ -1320,7 +1729,7 @@ function showSettings(settings) {
     const button = element('button', { type: 'button', textContent: 'Restore' });
     const time = when(createdAt);
     button.addEventListener('click', inSettings(async () => {
-      if (!confirm(`Replace every chat on this computer with the backup from ${time}? Samut keeps the current chats as a file first.`)) return;
+      if (!confirm(`Replace every chat on this computer with the backup from ${time}? Protheon keeps the current chats as a file first.`)) return;
       await api('POST', 'backups/restore', { backupId: id });
       location.reload();
     }));
@@ -1384,7 +1793,7 @@ $('check-again').addEventListener('click', guard(async () => {
 
 if (native) {
   document.documentElement.classList.add('native');
-  $('workspace-help').textContent = 'Leave this empty and Samut makes a new folder in ~/Samut.';
+  $('workspace-help').textContent = 'Leave this empty and Protheon makes a new folder in ~/Samut.';
 }
 await guard(async () => {
   showPage('home');
@@ -1407,7 +1816,7 @@ await guard(async () => {
     await opening?.step(1, 'Ready');
     $('app').hidden = false;
     const wanted = chats.find((chat) => `#${chat.id}` === location.hash);
-    await (wanted ? openChat(wanted.id) : goHome());
+    await (wanted ? openChat(wanted.id) : location.hash === '#work' ? goWork() : goHome());
   } finally {
     opening?.leave();
   }

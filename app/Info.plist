@@ -3,8 +3,8 @@
 <plist version="1.0">
 <dict>
   <key>CFBundleIdentifier</key><string>io.github.micosz.samut</string>
-  <key>CFBundleName</key><string>Samut</string>
-  <key>CFBundleExecutable</key><string>Samut</string>
+  <key>CFBundleName</key><string>Protheon</string>
+  <key>CFBundleExecutable</key><string>Protheon</string>
   <key>CFBundleIconFile</key><string>icon</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleShortVersionString</key><string>0.1.0</string>

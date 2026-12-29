@@ -11,16 +11,16 @@ export function readPort(): number {
 export async function runCli(readOptions: () => ServerOptions) {
   const app = Number(process.env.SAMUT_APP_PID);
   try {
-    // Samut.app reads these lines. It shows the page in its own window.
+    // Protheon.app reads these lines. It shows the page in its own window.
     const open = (url: string) => app ? console.log(`login ${url}`) : execFile('/usr/bin/open', [url], (error) => {
       if (error) console.error('The browser did not open. Press Enter to try again');
     });
     const server = await startServer({ ...readOptions(), onListen: open, onRunEnd: (run) => { if (app) console.log(`done ${JSON.stringify(run)}`); } });
-    console.log(`Samut is running at http://127.0.0.1:${server.port}`);
+    console.log(`Protheon is running at http://127.0.0.1:${server.port}`);
     console.log('Press Enter to open the page again, or Ctrl+C to quit');
     if (process.stdin.isTTY) createInterface({ input: process.stdin }).on('line', () => open(server.loginUrl()));
     const stop = () => {
-      console.log('Stopping tasks and closing Samut');
+      console.log('Stopping tasks and closing Protheon');
       void server.stop().then(() => process.exit(0));
     };
     for (const signal of ['SIGINT', 'SIGTERM'] as const) process.on(signal, stop);
@@ -28,7 +28,7 @@ export async function runCli(readOptions: () => ServerOptions) {
       const watch = setInterval(() => {
         try {
           process.kill(app, 0);
-        } catch { // Samut.app was killed, so nothing else could stop this process.
+        } catch { // Protheon.app was killed, so nothing else could stop this process.
           clearInterval(watch);
           stop();
         }

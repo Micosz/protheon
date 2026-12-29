@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { createWriteStream, existsSync, mkdirSync, realpathSync, rmSync } from 'node:fs';
+import { constants, copyFileSync, createWriteStream, existsSync, mkdirSync, realpathSync, rmSync } from 'node:fs';
 import type { IncomingMessage } from 'node:http';
 import { join } from 'node:path';
 import { Transform } from 'node:stream';
@@ -64,17 +64,41 @@ export function createAttachments(db: Db, dataDir: string) {
     rmSync(folderOf(row.chat_id, id), { recursive: true, force: true });
   }
 
-  /** Call inside the transaction that saves the message. */
-  function claim(chatId: string, ids: unknown, runId: string) {
-    if (!Array.isArray(ids) || ids.length > MAX_PER_MESSAGE) throw new AppError(400, 'invalid_input', `A message can have up to ${MAX_PER_MESSAGE} files`);
+  /** Gives a message its files, and copies of those sent with `fromRunId`. Call inside the transaction that saves the message. */
+  function claim(chatId: string, ids: unknown, runId: string, fromRunId?: string) {
+    const kept = fromRunId === undefined ? 0 : db.get<{ count: number }>('SELECT count(*) AS count FROM attachments WHERE run_id = ?', fromRunId)!.count;
+    if (!Array.isArray(ids) || ids.length + kept > MAX_PER_MESSAGE) throw new AppError(400, 'invalid_input', `A message can have up to ${MAX_PER_MESSAGE} files`);
     for (const id of ids) {
       const { changes } = db.run('UPDATE attachments SET run_id = ? WHERE id = ? AND chat_id = ? AND run_id IS NULL', runId, String(id), chatId);
       if (changes !== 1) throw new AppError(400, 'invalid_input', 'An attachment is missing. Attach it again');
     }
+    if (fromRunId !== undefined) copy(fromRunId, chatId, runId); // Last, because it can't be rolled back.
+  }
+
+  /** Gives another run its own copies of the files sent with a run. Call inside the transaction that saves that run. */
+  function copy(fromRunId: string, chatId: string, runId: string) {
+    const rows = db.all<{ id: string; chat_id: string; name: string; size: number; created_at: number }>(
+      'SELECT id, chat_id, name, size, created_at FROM attachments WHERE run_id = ? ORDER BY created_at, rowid', fromRunId);
+    const made: string[] = [];
+    try {
+      for (const row of rows) {
+        const id = randomUUID();
+        db.run('INSERT INTO attachments (id, chat_id, run_id, name, size, created_at) VALUES (?, ?, ?, ?, ?, ?)', id, chatId, runId, row.name, row.size, row.created_at);
+        const source = join(folderOf(row.chat_id, row.id), row.name);
+        if (!existsSync(source)) continue; // A restored chat has the names, not the files.
+        const folder = folderOf(chatId, id);
+        made.push(folder);
+        mkdirSync(folder, { recursive: true, mode: 0o700 });
+        copyFileSync(source, join(folder, row.name), constants.COPYFILE_EXCL | constants.COPYFILE_FICLONE);
+      }
+    } catch (error) {
+      for (const folder of made) rmSync(folder, { recursive: true, force: true });
+      throw error;
+    }
   }
 
   return {
-    add, remove, claim,
+    add, remove, claim, copy,
     list: (chatId: string) => db.all<Attachment>(
       'SELECT id, name, size, run_id AS runId FROM attachments WHERE chat_id = ? ORDER BY created_at, rowid', chatId),
     /** Real paths of the files sent with a message. */
