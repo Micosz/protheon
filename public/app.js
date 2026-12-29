@@ -417,6 +417,7 @@ const modelName = (id) => {
 function drawTuner() {
   const mine = chosen[agent];
   const offered = models[agent] ?? [];
+  if (offered.some((model) => model.locked && model.id === mine.model)) mine.model = '';
   const standard = offered.find((model) => model.standard);
   const other = mine.model && !offered.some((model) => model.id === mine.model);
   const using = offered.find((model) => model.id === mine.model) ?? (mine.model ? null : standard);
@@ -424,8 +425,8 @@ function drawTuner() {
   if (!levels.includes(mine.effort)) mine.effort = '';
 
   const focused = $('tuner').contains(document.activeElement) && document.activeElement.id;
-  const option = (kind, value, label) => {
-    const input = element('input', { type: 'radio', name: `next-${kind}`, id: `${kind}-${value || 'standard'}`, value, className: 'unseen', checked: value === mine[kind] });
+  const option = (kind, value, label, disabled = false) => {
+    const input = element('input', { type: 'radio', name: `next-${kind}`, id: `${kind}-${value || 'standard'}`, value, className: 'unseen', checked: value === mine[kind], disabled });
     input.addEventListener('change', () => { mine[kind] = value; drawTuner(); });
     return element('label', {}, input, label);
   };
@@ -436,7 +437,7 @@ function drawTuner() {
     row('Default', standard ? `Now ${nameOf(standard)}` : `Chosen by ${names[agent]}`, option('model', '', 'Auto')),
     ...[...new Set(offered.map((model) => model.family))].map((family) => {
       const versions = offered.filter((model) => model.family === family);
-      return row(family, versions[0].about, ...versions.map(({ id, version }) => option('model', id, version || 'Latest')));
+      return row(family, versions[0].about, ...versions.map(({ id, version, locked }) => option('model', id, version || 'Latest', locked)));
     }), custom);
   $('efforts').hidden = !levels.length;
   $('efforts').replaceChildren($('efforts').querySelector('legend'), ...['', ...levels].map((level) => option('effort', level, efforts[level] ?? 'Auto')));
@@ -1115,6 +1116,7 @@ $('check-again').addEventListener('click', guard(async () => {
   try {
     showAgents(await api('POST', 'status'));
     guard(showQuota)();
+    guardQuietly(loadModels)();
     $('live').textContent = 'Checked';
     draw();
   } finally {

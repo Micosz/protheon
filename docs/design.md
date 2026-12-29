@@ -128,7 +128,7 @@ JSON in and out, with camelCase field names. Errors are `{"error":{"code":"...",
 |---|---|
 | `GET /api/status` | Agents (installed, signed in, sandbox check), lease and backup state |
 | `GET /api/quota` | Quota of each agent, or null. Separate because reading it can take seconds |
-| `GET /api/models` | The models each agent offers, each with its family, version and effort levels. Empty when its CLI does not say |
+| `GET /api/models` | The models each agent offers, each with its family, version, effort levels and whether the plan locks it. Empty when its CLI does not say |
 | `POST /api/status` | Checks the agents again, then returns the same as `GET` |
 | `GET /api/chats?q=` | List, newest activity first. `q` searches titles and messages |
 | `POST /api/chats` | `{title?, workspace?}` |
@@ -168,7 +168,7 @@ JSON in and out, with camelCase field names. Errors are `{"error":{"code":"...",
 
 Limits: message 200,000 characters, attachment 25 MB, 10 attachments per message, title 200 characters. `model` must match `^[A-Za-z0-9._\[\]-]{1,64}$`; when absent, the CLI chooses. `effort` is `low`, `medium`, `high`, `xhigh` or `max`; the page offers the levels that the model has.
 
-Run `errorCode` values: `interrupted`, `timeout`, `agent_failed`, `bad_output`, `session_missing`, `snapshot_failed`, `sandbox_failed`, `workspace_missing`.
+Run `errorCode` values: `interrupted`, `timeout`, `agent_failed`, `bad_output`, `session_missing`, `snapshot_failed`, `sandbox_failed`, `workspace_missing`, `model_locked`.
 
 ## 5. Runs
 
@@ -222,7 +222,7 @@ JSON encoding is required so a message cannot fake the end of the records. Leave
 
 ## 7. Agent adapters
 
-Each adapter does five things: `check()` (installed, signed in, version), `quota()`, `models()` (`model/list` of Codex's app server; for Claude the `initialize` control request, which lists each family and version, with older versions from `src/claude.ts` when an older CLI leaves them out, and without Haiku; `agy models` for Gemini), `start(run)` and turning CLI output into these events:
+Each adapter does five things: `check()` (installed, signed in, version), `quota()`, `models()` (`model/list` of Codex's app server; for Claude the `initialize` control request, which lists each family and version, with older versions from `src/claude.ts` when an older CLI leaves them out, and without Haiku. Fable is `locked` unless `claude auth status` names a Max or Ultra plan, because `claude -p` bills it to usage credits without asking; `agy models` for Gemini), `start(run)` and turning CLI output into these events:
 
 | Event | Payload |
 |---|---|

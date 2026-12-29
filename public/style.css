@@ -302,7 +302,7 @@ article > footer { display: flex; align-items: center; gap: 4px; margin-left: -8
 #agents { display: flex; margin: 0 0 0 auto; padding: 3px; border: 0; border-radius: 99px; background: var(--rule); }
 #agents label { padding: 1px 12px; border-radius: 99px; color: var(--ink); font-size: .87rem; cursor: pointer; }
 #agents label:has(:checked) { background: var(--pill); color: var(--on-pill); }
-#agents label:has(:disabled) { opacity: .5; cursor: default; }
+#agents label:has(:disabled), .family label:has(:disabled) { opacity: .5; cursor: default; }
 #tune svg { transition: rotate .3s; }
 body:has(#tuner:popover-open) #tune svg { rotate: 180deg; }
 body:has(#tuner:popover-open) #tune { color: var(--ink); background: var(--soft); }
@@ -319,7 +319,7 @@ body:has(#tuner:popover-open) #tune { color: var(--ink); background: var(--soft)
 .family small { color: var(--faint); font-size: .78rem; }
 .family > div { display: flex; flex: none; gap: 2px; }
 .family label { min-width: 38px; padding: 4px 9px; border-radius: 99px; font: 500 .87rem/1.5 var(--code); text-align: center; cursor: pointer; transition: background-color .15s, color .15s; }
-.family label:hover { background: var(--soft); }
+.family label:not(:has(:disabled)):hover { background: var(--soft); }
 .family label:has(:checked) { background: var(--pill); color: var(--on-pill); }
 #tuner label:has(:focus-visible) { outline: 2px solid var(--water); outline-offset: 2px; }
 #model-name { width: 100%; margin: 12px 0 16px; min-height: 34px; font-size: .87rem; }

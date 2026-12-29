@@ -115,6 +115,7 @@ export async function startServer(options: ServerOptions) {
   const models: Partial<Record<AgentName, AgentModel[]>> = {};
   const checkAgents = () => Promise.all(Object.entries(options.agents).map(async ([name, agent]) => {
     statuses[name as AgentName] = await agent.check();
+    delete models[name as AgentName]; // The plan may have changed.
   }));
   const readStatus = () => ({
     ...readLooks(),
