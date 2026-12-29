@@ -137,6 +137,8 @@ CREATE TABLE run_files (
   change TEXT NOT NULL CHECK (change IN ('added', 'changed', 'deleted')),
   PRIMARY KEY (run_id, path)
 ) STRICT;
+`, `
+ALTER TABLE runs ADD COLUMN replaced_at INTEGER;
 `];
 
 function inTransaction<T>(sql: DatabaseSync, work: () => T): T {

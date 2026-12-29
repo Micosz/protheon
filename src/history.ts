@@ -23,7 +23,7 @@ export function buildPrompt(db: Db, run: {
     'SELECT seen_seq FROM agent_state WHERE chat_id = ? AND agent = ?', run.chatId, run.agentName)?.seen_seq ?? 0;
   const records = db.all<{ seq: number; author: string; kind: string; partial: number; text: string }>(
     `SELECT m.seq, m.author, m.kind, m.partial, m.text FROM messages m JOIN runs r ON r.id = m.run_id
-     WHERE m.chat_id = ? AND m.seq > ? AND m.seq < ?
+     WHERE m.chat_id = ? AND m.seq > ? AND m.seq < ? AND r.replaced_at IS NULL
        AND NOT (m.partial = 1 AND EXISTS (
          SELECT 1 FROM runs later WHERE later.chat_id = r.chat_id AND later.prompt_seq = r.prompt_seq AND later.rowid > r.rowid))
      ORDER BY m.seq`, run.chatId, seen, run.promptSeq ?? Number.MAX_SAFE_INTEGER)

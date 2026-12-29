@@ -28,7 +28,7 @@ One Node.js process (Node 26 or later, macOS only) serves the page and API on `1
 | `app.js` | The page: chats, the open chat, all work (`#work`), files, settings |
 | `render.js` | Markdown to DOM nodes. It takes the document as an argument, so tests can use a stand-in |
 | `find.js` | Finds words in text nodes that follow each other, for the find bar (⌘F). It knows no DOM, so tests can call it |
-| `usage.js` | Adds up the tokens of a chat for each agent. Codex reports the running total of its session, so the total before a run is taken off |
+| `usage.js` | Adds up the tokens of a chat for each agent. Codex reports the running total of its session, so the total before a run is taken off, unless an edited message began a new session. Replaced runs still count |
 | `water.js` | The lagoon scene behind every page, in plain WebGL 2. On the first page it shows the full lagoon with the name on its floor; on a chat it opens into clean paper down the center with parallax water margins, ripples on send and an active-agent tint; on All work it gathers into a top banner that shrinks on scroll. While Protheon opens it lies under ice, and a zero melts into it as far as the start has come. It stops drawing after 20 seconds without the reader, and returns null without WebGL 2 |
 | `figures.js` | Claude, Codex and Gemini as standing figures in place of the name over each answer (and standing together in the All work banner), in plain WebGL 2. An agent's first answer in a chat gets a large one above it, and the rest a small one in front of the text. The shapes are written in the shader, so there are no model files. They breathe, blink, look toward the pointer and hop while their agent works. They stop after 20 seconds without the reader unless an agent works, and on a computer that can't keep up. Without WebGL 2 the name is written instead |
 | `fonts/` | Newsreader and Noto Serif Thai for titles and questions, Google Sans Code for code and numbers (OFL) |
@@ -85,7 +85,8 @@ CREATE TABLE runs (
   pid_started TEXT,
   created_at INTEGER NOT NULL,
   started_at INTEGER,
-  ended_at INTEGER
+  ended_at INTEGER,
+  replaced_at INTEGER
 ) STRICT;
 
 CREATE UNIQUE INDEX one_active_run_per_chat
@@ -138,7 +139,7 @@ CREATE TABLE attachments (
 CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL) STRICT;
 ```
 
-IDs are random UUIDs, times are Unix milliseconds, and `PRAGMA user_version` holds the schema version. Run each migration in a transaction. `runs.prompt_seq` is the user message a run answers; it is null for reviews.
+IDs are random UUIDs, times are Unix milliseconds, and `PRAGMA user_version` holds the schema version. Run each migration in a transaction. `runs.prompt_seq` is the user message a run answers; it is null for reviews. `runs.replaced_at` is when an edited message took the place of this run; it is null for a normal run.
 
 ## 4. HTTP API
 
@@ -163,7 +164,7 @@ JSON in and out, with camelCase field names. Errors are `{"error":{"code":"...",
 | `GET`, `POST /api/projects` | List, or create from `{name, workspace?, instructions?}` |
 | `PATCH /api/projects/:id` | The same fields. A new folder is only for new chats |
 | `DELETE /api/projects/:id` | Deletes the name and the instructions. Its chats and its folder stay |
-| `POST /api/chats/:id/messages` | `{agent, model?, effort?, text, attachmentIds?}` → 202 `{runId}` |
+| `POST /api/chats/:id/messages` | `{agent, model?, effort?, text, attachmentIds?, replaces?}` → 202 `{runId}`. `replaces` is a run whose message this one replaces, with everything after it. See section 6 |
 | `POST /api/chats/:id/review` | `{agent, model?, effort?}` → 202 `{runId}` |
 | `POST /api/chats/:id/attachments` | Raw body, with URL-encoded `X-File-Name` → 201 `{attachment}` |
 | `DELETE /api/attachments/:id` | Removes one that was not sent yet |
@@ -245,7 +246,11 @@ JSON encoding is required so a message cannot fake the end of the records. Leave
 
 **Project instructions** come first in the prompt, with every message and review. An agent's session may have begun before they were changed or the chat was moved, so they are not sent only once. Chats of one project share a folder, so their runs take turns.
 
-**Branches:** a branch copies the finished runs of a chat in `rowid` order, with their messages (same `seq`) and sent attachments, under new IDs. A failed run and its retries keep their shared `prompt_seq`, so a retried partial answer stays left out. The branch keeps the workspace and project. It starts without `agent_state`, so each agent's first message there carries the whole copied history. Not copied: `run_events`, snapshots and `run_files` (files are restored from the first chat), attachments not sent yet, the star, and the network switch, which starts off.
+**Edited messages:** a message sent with `replaces` takes the place of that run's message. After every check in section 5 has passed, and in the transaction that saves the new message, Protheon sets `replaced_at` on the first run with the same `prompt_seq` and on every later run that has none, clears the session and `seen_seq` of every agent in the chat, and copies the old message's attachments to the new run (at most 10 files in all). The new message gets the next `seq` as usual.
+
+Everything that reads the history skips replaced runs: prompts, the skills chosen earlier, the test for an answer to review, and branches. The page folds them where they were, for reading only. Runs with the same `replaced_at` belong together, and a later edit can fold an earlier one inside it. Files in the workspace are not touched.
+
+**Branches:** a branch copies the finished, not replaced runs of a chat in `rowid` order, with their messages (same `seq`) and sent attachments, under new IDs. A failed run and its retries keep their shared `prompt_seq`, so a retried partial answer stays left out. The branch keeps the workspace and project. It starts without `agent_state`, so each agent's first message there carries the whole copied history. Not copied: `run_events`, snapshots and `run_files` (files are restored from the first chat), attachments not sent yet, the star, and the network switch, which starts off.
 
 **Long history:** the records may use up to 100,000 characters. If they do not fit, keep the first unseen user message and as many recent whole messages as fit. Write the complete records to `history.jsonl` in the run folder, which the agent may read, and name that file in the prompt. Show in the chat how many messages were left out. No extra model call is made. If the newest record alone is too long, put it only in the file.
 

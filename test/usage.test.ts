@@ -28,6 +28,14 @@ test('the running total of a Codex session is not counted twice', () => {
   ]);
 });
 
+test('an edited message starts a new Codex session, and what it replaced still counts', () => {
+  const at = (id: string, replacedAt: number | null) => ({ ...run(id, 'codex'), replacedAt });
+  // b and c were replaced by d, and then a to d by e.
+  const runs = [at('a', 2), at('b', 1), at('c', 1), at('d', 2), at('e', null), at('f', null)];
+  const used = usageOfRuns(runs, [usage('a', 10, 0, 1), usage('b', 30, 0, 2), usage('c', 60, 0, 3), usage('d', 70, 0, 4), usage('e', 80, 0, 5), usage('f', 95, 0, 6)]);
+  assert.deepEqual([...used].map(([id, { inputTokens }]) => [id, inputTokens]), [['a', 10], ['b', 20], ['c', 30], ['d', 70], ['e', 80], ['f', 15]]);
+});
+
 test('a chat gives the usage of every run', async (t) => {
   const app = await start(t);
   const chat = await app.createChat();

@@ -12,7 +12,7 @@ const MAX_TITLE = 200;
  */
 export function forkChat(db: Db, attachments: Attachments, chatId: string, upToRunId?: string): string {
   const runs = db.all<{ id: string }>(
-    "SELECT id FROM runs WHERE chat_id = ? AND status NOT IN ('queued', 'running') ORDER BY rowid", chatId);
+    "SELECT id FROM runs WHERE chat_id = ? AND status NOT IN ('queued', 'running') AND replaced_at IS NULL ORDER BY rowid", chatId);
   if (upToRunId !== undefined) {
     const last = runs.findIndex(({ id }) => id === upToRunId);
     if (last < 0) throw new AppError(400, 'invalid_input', 'Only a finished answer of this chat can start a branch');
