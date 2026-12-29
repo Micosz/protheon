@@ -518,7 +518,13 @@ function markRail() {
   [...$('rail').children].forEach((button, i) => { if (i === now) button.setAttribute('aria-current', 'true'); else button.removeAttribute('aria-current'); });
 }
 const calm = matchMedia('(prefers-reduced-motion: reduce)');
-$('log').addEventListener('scroll', markRail, { passive: true });
+$('log').addEventListener('scroll', () => {
+  markRail();
+  water?.scroll($('log').scrollTop / Math.max(1, $('log').clientHeight));
+}, { passive: true });
+$('work').addEventListener('scroll', () => {
+  water?.scroll($('work').scrollTop / Math.max(1, $('work').clientHeight));
+}, { passive: true });
 
 /** Every fold in the chat, by its run and its place there, so the open ones stay open when others are added. */
 const folds = () => new Map([...$('log').querySelectorAll('details')].map((node) => {
@@ -530,6 +536,7 @@ function draw() {
   drawComposer();
   if (!current) return;
   const { chat, runs } = current;
+  water?.aura(runs.findLast(active)?.agent ?? null);
   const log = $('log');
   const follow = follows();
   const opened = new Set([...folds()].flatMap(([key, node]) => (node.open ? [key] : [])));
@@ -796,7 +803,7 @@ addEventListener('resize', () => { if ($('tuner').matches(':popover-open')) plac
 const ownFolder = (path) => /\/[0-9a-f-]{36}$/.test(path);
 
 function showPage(page) {
-  $('home').hidden = page !== 'home';
+  $('home').hidden = false;
   for (const id of ['log', 'heading', 'chat-actions']) $(id).hidden = page !== 'chat';
   if (page !== 'chat') $('rail').hidden = true;
   $('work').hidden = page !== 'work';
@@ -804,6 +811,9 @@ function showPage(page) {
   if (page === 'work') $('open-work').setAttribute('aria-current', 'page');
   else $('open-work').removeAttribute('aria-current');
   $('desk').dataset.page = page;
+  if (page === 'home') water?.aura(null);
+  if (page !== 'chat') water?.scroll(0);
+  openWater(page);
 }
 
 /* The first page: the water, a greeting and the latest chats. It works without the water. */
@@ -830,12 +840,12 @@ function drawWelcome() {
     ? latest.slice(0, 3).map(({ id, title, updatedAt }) => recentNode(whenOf(updatedAt), title, () => openChat(id)))
     : ideas.map((idea) => recentNode('Try this', idea.trim(), () => { $('text').value = idea; $('text').focus(); fit(); drawComposer(); })));
 }
-function openWater() {
+function openWater(page = $('desk').dataset.page || 'home') {
   water ??= createWater($('water'), document.querySelector('.welcome'));
   if (!water) return;
   $('home').classList.add('drawn');
   setTheme();
-  guardQuietly(() => water.show())();
+  guardQuietly(() => water.scene(page))();
 }
 /** Freezes the water before the chat takes its place. */
 const closeWater = () => leaving ??= (async () => {
@@ -939,10 +949,13 @@ function workNode(chat) {
     ...(project ? [element('small', { textContent: project.name })] : []),
     ...(needsYou(chat) ? [element('small', { className: 'problem', textContent: errorMessage ?? 'It did not finish' })] : []));
   button.dataset.chat = chat.id;
+  button.dataset.agent = by;
+  button.dataset.state = active(chat.lastRun) ? 'working' : needsYou(chat) ? 'waiting' : 'done';
   button.addEventListener('click', guard(() => openChat(chat.id)));
   return element('li', {}, button);
 }
 const needsYou = ({ lastRun }) => ['failed', 'quota_exhausted'].includes(lastRun?.status);
+let workCastKey = '';
 function drawWork() {
   const waiting = chats.filter(needsYou);
   $('work-count').hidden = !waiting.length;
@@ -950,21 +963,45 @@ function drawWork() {
   if ($('work').hidden) return;
   const week = Date.now() - 7 * 86_400_000;
   const at = ({ lastRun }) => lastRun.endedAt ?? lastRun.startedAt ?? Infinity;
+  const working = chats.filter(({ lastRun }) => active(lastRun));
+  const finished = chats.filter(({ lastRun }) => ['succeeded', 'stopped'].includes(lastRun?.status) && lastRun.endedAt > week);
+  water?.aura(working[0]?.lastRun.agent ?? null);
+  const parts = [
+    working.length && `${working.length} working`,
+    waiting.length && `${waiting.length} ${waiting.length === 1 ? 'needs' : 'need'} you`,
+    finished.length && `${finished.length} finished this week`,
+  ].filter(Boolean);
+  $('work-summary').textContent = parts.length ? parts.join(' · ') : 'Calm water — nothing is running';
+  if (figures === undefined) figures = createFigures();
+  const busyAgents = new Set(working.map(({ lastRun }) => lastRun.agent));
+  const castKey = ['claude', 'codex', 'gemini'].map((name) => `${name}:${busyAgents.has(name)}`).join(',');
+  if (figures && castKey !== workCastKey) {
+    workCastKey = castKey;
+    $('work-cast').replaceChildren(...['claude', 'codex', 'gemini'].flatMap((name) => {
+      const node = figures(name, busyAgents.has(name));
+      if (!node) return [];
+      node.title = names[name];
+      return [node];
+    }));
+  }
   const groups = Object.entries({
-    Working: chats.filter(({ lastRun }) => active(lastRun)),
+    Working: working,
     'Needs you': waiting,
-    Finished: chats.filter(({ lastRun }) => ['succeeded', 'stopped'].includes(lastRun?.status) && lastRun.endedAt > week),
+    Finished: finished,
   }).filter(([, items]) => items.length);
   const focused = $('work').contains(document.activeElement) && document.activeElement.dataset.chat;
   $('work-groups').replaceChildren(...groups.map(([name, items]) => element('section', {}, element('h2', { textContent: name }),
     element('ul', {}, ...items.sort((a, b) => at(b) - at(a)).map(workNode)))));
-  if (!groups.length) $('work-groups').append(element('p', { className: 'notice', textContent: 'Nothing is running' }));
+  if (!groups.length) {
+    const startBtn = element('button', { type: 'button', textContent: 'Start a new chat' });
+    startBtn.addEventListener('click', guard(() => goHome()));
+    $('work-groups').append(element('div', { className: 'work-empty' },
+      element('p', { className: 'notice', textContent: 'Nothing is running' }), startBtn));
+  }
   if (focused) $('work').querySelector(`[data-chat="${focused}"]`)?.focus();
 }
 async function goWork() {
   const request = ++loading;
-  if (!current) await closeWater();
-  if (request !== loading) return;
   stream?.close();
   current = null;
   if (draft.project) Object.assign(draft, { project: null, folder: '' });
@@ -973,6 +1010,7 @@ async function goWork() {
   closeFind();
   $('missing').hidden = true;
   showPage('work');
+  $('work').scrollTop = 0;
   if (innerWidth <= 860) document.body.classList.remove('nav-open');
   listen(null); // Before the list, so that no change falls between them.
   await loadChats();
@@ -984,8 +1022,6 @@ async function openChat(id) {
   const data = await api('GET', `chats/${id}`);
   if (request !== loading) return; // Another chat was opened meanwhile.
   const changed = current?.chat.id !== id;
-  if (!current) await closeWater();
-  if (request !== loading) return;
   const grown = !changed && data.runs.length > current.runs.length;
   current = data;
   if (location.hash !== `#${id}`) history.replaceState(null, '', `#${id}`);
@@ -1341,10 +1377,11 @@ function checkFiles(files, already) {
   if (large) throw new Error(`${large.name} is larger than 25 MB`);
 }
 
-$('composer').addEventListener('submit', guard(async (event) => {
+  $('composer').addEventListener('submit', guard(async (event) => {
   event.preventDefault();
   const text = $('text').value;
   if (!text.trim() || sending || $('send').disabled) return;
+  water?.nudge(true);
   if (!agents.some((item) => item.name === agent && item.available)) throw new Error('No agent is ready yet. The bottom of the sidebar says what to do');
   const choice = { agent, ...chosen[agent] };
   closeSkills();
