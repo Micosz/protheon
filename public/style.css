@@ -307,6 +307,12 @@ article > footer { display: flex; align-items: center; gap: 4px; margin-left: -8
 [data-theme=light] [data-page=home] #composer:focus-within { border-color: transparent; }
 #text { display: block; width: 100%; min-height: 54px; max-height: 38vh; padding: 8px 12px; border: 0; outline: 0; background: none; resize: none; font-size: 1.1rem; line-height: 1.55; }
 #text::placeholder { color: var(--faint); opacity: 1; }
+#skills { position: absolute; inset: auto 0 calc(100% + 8px); max-height: min(22rem, 45vh); padding: 6px; overflow-y: auto; border: 1px solid var(--rule); border-radius: 18px; background: var(--ground); box-shadow: 0 24px 70px var(--shade); }
+#skills li { padding: 7px 12px; border-radius: 12px; line-height: 1.45; cursor: pointer; }
+#skills [aria-selected=true] { background: var(--soft); }
+#skills b { display: block; font: 500 .9rem/1.5 var(--code); }
+#skills small { display: -webkit-box; overflow: hidden; color: var(--faint); font-size: .8rem; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+#skills .notice { cursor: default; }
 #attached { display: flex; flex-wrap: wrap; gap: 6px; }
 #attached li { display: flex; align-items: center; gap: 4px; margin: 2px; padding-left: 12px; background: var(--soft); border-radius: 99px; font-size: .87rem; overflow-wrap: anywhere; }
 #attached button { min-height: 28px; padding: 0 10px; border: 0; }

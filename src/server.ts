@@ -12,6 +12,7 @@ import { AppError } from './errors.ts';
 import { listFiles, readFileInside } from './files.ts';
 import { createLease } from './lease.ts';
 import { createRunner, type RunEvent } from './runner.ts';
+import { listSkills } from './skills.ts';
 import { createSnapshots } from './snapshot.ts';
 import { checkWorkspace, defaultForbidden, type WorkspaceRules } from './workspace.ts';
 
@@ -222,6 +223,8 @@ export async function startServer(options: ServerOptions) {
           if (!models[name] && !statuses[name]?.problem) models[name] = await agent.models() ?? undefined;
           return [name, models[name] ?? []];
         }))));
+      case 'GET skills':
+        return reply(200, { skills: listSkills(options.home).map(({ name, description }) => ({ name, description })) });
       case 'GET chats': {
         const query = `%${(url.searchParams.get('q') ?? '').slice(0, 200).replace(/[\\%_]/g, '\\$&')}%`;
         return reply(200, {
