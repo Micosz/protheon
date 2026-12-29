@@ -2,8 +2,8 @@
  * Claude, Codex and Gemini as small standing figures, in plain WebGL 2. One hidden canvas draws each figure once a frame,
  * and every answer on screen gets a copy, so a long chat costs no more than a short one.
  */
-const WIDE = 108; // In CSS pixels, as in style.css.
-const HIGH = 124;
+const WIDE = 82; // In CSS pixels, as in style.css.
+const HIGH = 94;
 const RESTS_AFTER = 20; // Seconds without the reader. Unless one is at work, the figures then stand still and nothing is drawn.
 const order = ['claude', 'codex', 'gemini'];
 

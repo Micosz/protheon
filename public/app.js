@@ -307,7 +307,11 @@ let figures; // Made with the first answer. Null where they can't be drawn, and 
 function speaker(run, label) {
   if (figures === undefined) figures = createFigures();
   const figure = figures?.(run.agent, active(run));
-  if (figure) figure.title = names[run.agent];
+  if (figure) {
+    figure.title = names[run.agent];
+    // Only the first answer of each agent gets the large one.
+    if (current.runs.find(({ agent }) => agent === run.agent) !== run) figure.classList.add('small');
+  }
   return element('h2', {}, ...(figure ? [figure] : []), element('span', { className: figure ? 'unseen' : '', textContent: names[run.agent] }), ...(label ? [' ', element('small', { textContent: label })] : []));
 }
 
