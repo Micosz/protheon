@@ -25,7 +25,7 @@ One Node.js process (Node 26 or later, macOS only) serves the page and API on `1
 
 | File in `public/` | Contents |
 |---|---|
-| `app.js` | The page: chats, the open chat, files, settings |
+| `app.js` | The page: chats, the open chat, all work (`#work`), files, settings |
 | `render.js` | Markdown to DOM nodes. It takes the document as an argument, so tests can use a stand-in |
 | `find.js` | Finds words in text nodes that follow each other, for the find bar (⌘F). It knows no DOM, so tests can call it |
 | `water.js` | The water on the first page, in plain WebGL 2. The greeting and the latest chats are on the page over it, and stay still. While Samut opens it lies under ice, and a zero melts into it as far as the start has come. It stops drawing after 20 seconds without the reader, and returns null without WebGL 2 |
@@ -150,7 +150,7 @@ JSON in and out, with camelCase field names. Errors are `{"error":{"code":"...",
 | `GET /api/models` | The models each agent offers, each with its family, version, effort levels and whether the plan locks it. Empty when its CLI does not say |
 | `POST /api/status` | Checks the agents again, then returns the same as `GET` |
 | `GET /api/skills` | `{skills: [{name, description}]}`, read from disk each time |
-| `GET /api/chats?q=` | List, newest activity first. `q` searches titles and messages |
+| `GET /api/chats?q=` | List, newest activity first. `q` searches titles and messages. Each chat has `active`, and `lastRun`: `{agent, kind, status, errorMessage, startedAt, endedAt}` of its newest run, or null |
 | `POST /api/chats` | `{title?, workspace?, projectId?}`. Without `workspace` it uses the project's folder |
 | `GET /api/chats/:id` | Chat, messages, runs (with fallback `files` counts from `run_files` and `restorable` when a run has no `files` event), saved run events, `latestEventId`, and `live`: the text that is being written now |
 | `GET /api/chats/:id/files?path=` | `{more, entries}` of one folder in the workspace, at most 1,000 |

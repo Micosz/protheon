@@ -249,11 +249,15 @@ export async function startServer(options: ServerOptions) {
       case 'GET chats': {
         const query = `%${(url.searchParams.get('q') ?? '').slice(0, 200).replace(/[\\%_]/g, '\\$&')}%`;
         return reply(200, {
-          chats: db.all<ChatRow & { active: number }>(
-            `SELECT ${chatColumns}, EXISTS (SELECT 1 FROM runs WHERE chat_id = chats.id AND status IN ('queued', 'running')) AS active
-             FROM chats WHERE title LIKE ?1 ESCAPE '\\' OR EXISTS (SELECT 1 FROM messages WHERE chat_id = chats.id AND text LIKE ?1 ESCAPE '\\')
-             ORDER BY updated_at DESC, rowid DESC`, query)
-            .map((chat) => ({ ...chat, network: Boolean(chat.network), starred: Boolean(chat.starred), active: Boolean(chat.active) })),
+          chats: db.all<ChatRow & { active: number; lastRun: string | null }>( // max(rowid) picks the row that the other columns come from.
+            `SELECT ${chatColumns}, EXISTS (SELECT 1 FROM runs WHERE chat_id = chats.id AND status IN ('queued', 'running')) AS active, lastRun
+             FROM chats LEFT JOIN (
+               SELECT chat_id, max(rowid), json_object('agent', agent, 'kind', kind, 'status', status, 'errorMessage', error_message,
+                 'startedAt', started_at, 'endedAt', ended_at) AS lastRun
+               FROM runs GROUP BY chat_id) ON chat_id = chats.id
+             WHERE title LIKE ?1 ESCAPE '\\' OR EXISTS (SELECT 1 FROM messages WHERE chat_id = chats.id AND text LIKE ?1 ESCAPE '\\')
+             ORDER BY updated_at DESC, chats.rowid DESC`, query)
+            .map((chat) => ({ ...chat, network: Boolean(chat.network), starred: Boolean(chat.starred), active: Boolean(chat.active), lastRun: chat.lastRun && JSON.parse(chat.lastRun) })),
         });
       }
       case 'POST chats': {
