@@ -45,6 +45,8 @@ export function createBackups(options: { db: Db; dataDir: string; deviceName?: s
   function digest() {
     const hash = createHash('sha256');
     for (const [table, columns] of Object.entries(tables)) {
+      // Backfilling old runs adds rows here without new user work, and new runs already change `runs`.
+      if (table === 'run_files') continue;
       for (const row of db.all(`SELECT ${columns} FROM ${table} ORDER BY rowid`)) hash.update(JSON.stringify(row));
     }
     return hash.digest('hex');

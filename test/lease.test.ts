@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { test, type TestContext } from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { startServer } from '../src/server.ts';
@@ -140,4 +141,34 @@ test('an unreadable newest backup is not ignored, and a missing folder does not 
   assert.equal((await b.lease()).state, 'none');
   assert.equal(files().length, 4); // The work done while it was away was saved as soon as it came back.
   assert.equal(JSON.parse(readFileSync(join(backups, 'samut-lease.json'), 'utf8')).released, true);
+});
+
+test('backfilling run_files on startup does not look like a local conflict', async (t) => {
+  const { open } = devices(t);
+  const a1 = await open('MacBook', true);
+  const chat = await a1.createChat({ title: 'จาก A' });
+  await a1.send(chat.id, '[run] echo hi > a.txt');
+  await a1.finished(chat.id);
+  await a1.server.stop();
+
+  // Back up A while run_files is empty (as an older Samut would), while keeping its snapshots on disk.
+  const dbPathA = join(a1.dataDir, 'samut.sqlite');
+  const execA = (sqlText: string) => { const sql = new DatabaseSync(dbPathA); sql.exec(sqlText); sql.close(); };
+  execA('DELETE FROM run_files');
+  const a2 = await open('MacBook');
+  assert.equal((await a2.request('POST', 'backups')).status, 201);
+  await a2.server.stop();
+
+  const b = await open('iMac', true);
+  const { choice: choiceB } = await b.lease();
+  assert.equal(choiceB.type, 'restore');
+  assert.equal((await b.request('POST', 'backups/restore', { backupId: choiceB.backupId })).status, 200);
+  await b.createChat({ title: 'จาก B' });
+  await b.server.stop();
+
+  // Re-trigger backfill on A: the added run_files rows must not make A look locally changed.
+  execA("DELETE FROM settings WHERE key = 'runFilesBackfilled'");
+  const a3 = await open('MacBook');
+  const { state, choice } = await a3.lease();
+  assert.deepEqual([state, choice.type, choice.deviceName], ['choose', 'restore', 'iMac']);
 });

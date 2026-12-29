@@ -248,3 +248,36 @@ test('a run that creates 3,000 files finishes cleanly and keeps the 2,000 shallo
   assert.equal(body.added.filter((p: string) => p.startsWith('a/b/g')).length, 500);
   assert.equal(body.added.filter((p: string) => p.startsWith('a/b/c/')).length, 0);
 });
+
+test('changes returns 404 when snapshots and run_files are gone for a non-empty run, and 200 for an empty one', async (t) => {
+  const root = tempFolder(t);
+  const options = testOptions(root);
+  const folder = join(root, 'work');
+  mkdirSync(folder);
+
+  const first = await startServer(options);
+  const api1 = await client(first.port, first.loginUrl());
+  const chat = await api1.createChat({ workspace: folder });
+  const { body: { runId: changedRun } } = await api1.send(chat.id, '[run] echo x > x.txt');
+  await api1.finished(chat.id);
+  const { body: { runId: emptyRun } } = await api1.send(chat.id, '[run] true');
+  await api1.finished(chat.id);
+  await first.stop();
+
+  // Simulate runs whose snapshots expired before run_files existed.
+  rmSync(join(options.dataDir, 'snapshots'), { recursive: true, force: true });
+  const sql = new DatabaseSync(join(options.dataDir, 'samut.sqlite'));
+  sql.exec('DELETE FROM run_files');
+  sql.close();
+
+  const second = await startServer(options);
+  t.after(() => second.stop());
+  const api2 = await client(second.port, second.loginUrl());
+  const missing = await api2.request('GET', `runs/${changedRun}/changes`);
+  assert.equal(missing.status, 404);
+  assert.equal(missing.body.error.code, 'not_found');
+  assert.deepEqual(await api2.request('GET', `runs/${emptyRun}/changes`), {
+    status: 200,
+    body: { added: [], changed: [], deleted: [], skipped: [], restorable: false },
+  });
+});

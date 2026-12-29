@@ -375,8 +375,13 @@ export async function startServer(options: ServerOptions) {
         }
         const rows = db.all<{ path: string; change: 'added' | 'changed' | 'deleted' }>(
           'SELECT path, change FROM run_files WHERE run_id = ? ORDER BY path', id!);
-        const hasFilesEvent = Boolean(db.get("SELECT 1 FROM run_events WHERE run_id = ? AND type = 'files'", id!));
-        if (!rows.length && !hasFilesEvent) throw new AppError(404, 'not_found', 'The file list of this task is gone');
+        if (!rows.length) {
+          const filesEvent = db.get<{ payload: string }>("SELECT payload FROM run_events WHERE run_id = ? AND type = 'files' ORDER BY id DESC", id!);
+          const counts = filesEvent && JSON.parse(filesEvent.payload) as { added: number; changed: number; deleted: number };
+          if (!counts || counts.added + counts.changed + counts.deleted > 0) {
+            throw new AppError(404, 'not_found', 'The file list of this task is gone');
+          }
+        }
         const added: string[] = [];
         const changed: string[] = [];
         const deleted: string[] = [];
