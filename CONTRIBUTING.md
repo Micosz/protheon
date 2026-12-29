@@ -7,6 +7,8 @@
 3. [SECURITY.md](SECURITY.md): rules a change must not break
 4. Your issue: scope and acceptance criteria
 
+Coding agents: [AGENTS.md](AGENTS.md) has the short rules. Antigravity loads it by itself.
+
 ## Setup
 
 You need macOS, Node.js 26 or later, and Git. `npm test` uses fake agents, so most issues need no Claude or ChatGPT account. Changes to an agent's adapter need that agent signed in: a paid Claude plan, a ChatGPT account (a free one works), or a Google account. Run `npm ci --ignore-scripts` once, then `npm run dev:fake` to use the app with a fake agent.
