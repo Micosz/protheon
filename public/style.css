@@ -88,6 +88,9 @@ input:not([type=radio], [type=checkbox]), select { min-height: 36px; padding: 4p
 #nav > button:hover, #open-search:hover { background: var(--soft); border-color: transparent; }
 #nav > #new-chat { background: var(--pill); color: var(--on-pill); }
 #nav > #new-chat:hover { background: var(--water); color: var(--ground); }
+#open-work[aria-current] { background: var(--pale); font-weight: 600; }
+[data-theme=dark] #open-work[aria-current] { background: var(--rule); }
+#work-count { min-width: 22px; margin-left: auto; padding: 0 7px; border-radius: 99px; background: var(--bad); color: var(--ground); font-size: .8rem; font-weight: 600; line-height: 22px; text-align: center; }
 #open-search kbd { margin-left: auto; }
 #search { width: 100%; border-radius: 99px; }
 #chats { flex: 1; min-height: 0; overflow-y: auto; margin: 6px -12px 0; padding: 0 12px 12px; scrollbar-width: thin; scrollbar-color: var(--rule) transparent; }
@@ -172,7 +175,7 @@ body:is(.nav-peek, .nav-open) #nav { transition-property: translate, box-shadow;
 [data-theme=dark] .still { color: #bfe9da; }
 .drawn:not(:has(canvas[hidden])) .still { display: none; }
 .welcome { position: relative; z-index: 1; flex: none; width: min(var(--column), 100% - 48px); margin: auto auto 18px; text-align: center; pointer-events: none; transition: opacity .25s; }
-[data-page=chat] .welcome { display: none; }
+#desk:not([data-page=home]) .welcome { display: none; }
 #greeting { font: 400 clamp(2rem, 4.6cqw, 3.5rem)/1.08 var(--serif); letter-spacing: -.025em; text-wrap: balance; }
 #count { margin-bottom: 8px; font-size: .87rem; }
 #recent { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); column-gap: 22px; margin-top: 22px; }
@@ -203,6 +206,18 @@ body:has(> #app[hidden]):has(> #signed-out[hidden]), body.entering, .entering #h
 body.entering #nav { translate: -100% 0; }
 .entering :is(.welcome, #composer, #hint, #bar) { opacity: 0; translate: 0 34px; }
 .wide:not(.entering) #loading { opacity: 0; translate: 0 30px; }
+
+/* The page with all work */
+#work { flex: 1; min-height: 0; overflow-y: auto; padding: 8px max(24px, (100% - var(--column)) / 2) 40px; }
+#work h1 { font: 400 2.15rem/1.18 var(--serif); letter-spacing: -.018em; }
+#work h2 { margin: 30px 0 4px; color: var(--faint); font-size: .87rem; font-weight: 500; }
+#work .notice { margin-top: 16px; }
+#work li button { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0 16px; width: 100%; padding: 10px 0; border: 0; border-bottom: 1px solid var(--rule); border-radius: 0; text-align: left; overflow-wrap: anywhere; }
+#work li button:hover { border-color: var(--ink); }
+#work strong { font-weight: 600; }
+#work small { color: var(--faint); font-size: .87rem; }
+#work .about { text-align: right; font-variant-numeric: tabular-nums; }
+#work .problem { grid-column: 1 / -1; color: var(--bad); }
 
 /* A conversation */
 #log { position: relative; flex: 1; min-height: 0; overflow-y: auto; padding: 8px max(24px, (100% - var(--column)) / 2) 40px; scrollbar-width: none; overflow-wrap: anywhere; mask-image: linear-gradient(transparent, #000 12px); }

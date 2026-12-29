@@ -23,6 +23,7 @@
         <button id="toggle-nav" class="icon" type="button" aria-label="Hide or show the sidebar" title="Sidebar ⌘\"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3.5 4.5h13v11h-13zM8 4.5v11"/></svg></button>
       </header>
       <button id="new-chat" type="button"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 4v12M4 10h12"/></svg>New chat</button>
+      <button id="open-work" type="button"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 5.500h.01M4 10h.01M4 14.500h.01" stroke-width="2.600"/><path d="M8 5.500h8.500M8 10h8.500M8 14.500h8.500"/></svg>All work<span id="work-count" hidden></span></button>
       <div class="search">
         <button id="open-search" type="button"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M8.7 13.9a5.2 5.2 0 1 0 0-10.4 5.2 5.2 0 0 0 0 10.4zM12.6 12.6l4 4"/></svg>Search<kbd>⌘K</kbd></button>
         <input id="search" type="search" aria-label="Search every chat" placeholder="Search every chat" autocomplete="off" spellcheck="false" hidden>
@@ -68,6 +69,10 @@
       <section id="home" aria-labelledby="greeting">
         <p class="still" aria-hidden="true">Samut</p>
         <canvas id="water" aria-hidden="true"></canvas>
+      </section>
+      <section id="work" aria-labelledby="work-title" hidden>
+        <h1 id="work-title">All work</h1>
+        <div id="work-groups"></div>
       </section>
       <div id="find" role="search" aria-label="Find in this chat" hidden>
         <input id="find-text" type="text" aria-label="Words to find" placeholder="Find in this chat" autocomplete="off" spellcheck="false">

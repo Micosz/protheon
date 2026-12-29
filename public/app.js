@@ -144,10 +144,10 @@ let searches = 0;
 async function loadChats() {
   const request = ++searches;
   const query = $('search').value.trim();
-  const [{ chats: found }, saved] = await Promise.all([api('GET', `chats${query ? `?q=${encodeURIComponent(query)}` : ''}`), api('GET', 'projects')]);
+  const [{ chats: all }, saved, { chats: found } = { chats: all }] = await Promise.all([api('GET', 'chats'), api('GET', 'projects'), query ? api('GET', `chats?q=${encodeURIComponent(query)}`) : undefined]);
   if (request !== searches) return;
   projects = saved.projects;
-  if (!query) chats = found;
+  chats = all;
   const listed = query ? found : found.filter((chat) => chat.starred || !chat.projectId); // The others are under their project.
   const groups = new Map();
   for (const chat of [...listed.filter((item) => item.starred), ...listed.filter((item) => !item.starred)]) {
@@ -157,6 +157,7 @@ async function loadChats() {
   $('chats').replaceChildren(...(query ? [] : [projectsNode()]), ...[...groups].map(([name, items]) => element('section', {}, element('h2', { textContent: name }), element('ul', {}, ...items))));
   if (!found.length) $('chats').append(element('p', { className: 'notice', textContent: query ? 'No chat has these words' : 'No chats yet' }));
   if (!current) drawWelcome();
+  drawWork();
 }
 
 /* One answer */
@@ -270,6 +271,7 @@ const secondsOf = (run) => (run.startedAt ? String(Math.max(0, Math.floor((Date.
 setInterval(() => {
   const count = $('log').querySelector('.working b');
   if (count && current) count.textContent = secondsOf(current.runs.findLast(active) ?? {});
+  for (const time of $('work').querySelectorAll('[data-since]')) time.textContent = workedFor(time.dataset.since);
 }, 1000);
 
 function answerNodes(run, events, messages) {
@@ -641,8 +643,12 @@ const ownFolder = (path) => /\/[0-9a-f-]{36}$/.test(path);
 
 function showPage(page) {
   $('home').hidden = page !== 'home';
-  for (const id of ['log', 'heading', 'chat-actions']) $(id).hidden = page === 'home';
-  if (page === 'home') $('rail').hidden = true;
+  for (const id of ['log', 'heading', 'chat-actions']) $(id).hidden = page !== 'chat';
+  if (page !== 'chat') $('rail').hidden = true;
+  $('work').hidden = page !== 'work';
+  for (const id of ['composer', 'hint']) $(id).hidden = page === 'work'; // A message there would have no chat to go to.
+  if (page === 'work') $('open-work').setAttribute('aria-current', 'page');
+  else $('open-work').removeAttribute('aria-current');
   $('desk').dataset.page = page;
 }
 
@@ -757,6 +763,67 @@ async function goHome(project = null) {
 }
 /** The first page listens too, so that the list shows what is working. */
 async function listenFromNow() { if (!current) listen(null); }
+
+/* The page with all work */
+
+function workedFor(since) {
+  const seconds = Math.max(0, Math.floor((Date.now() - since) / 1000));
+  const [hours, minutes] = [Math.floor(seconds / 3600), Math.floor(seconds / 60) % 60];
+  return [...(hours ? [hours, String(minutes).padStart(2, '0')] : [minutes]), String(seconds % 60).padStart(2, '0')].join(':');
+}
+function workNode(chat) {
+  const { agent: by, kind, status, errorMessage, startedAt, endedAt } = chat.lastRun;
+  const who = `${status === 'stopped' ? 'Stopped · ' : ''}${names[by]}${kind === 'review' ? ' · Review' : ''} · `;
+  const about = element('small', { className: 'about' }, who);
+  if (status === 'running' && startedAt) {
+    const time = element('span', { textContent: workedFor(startedAt) });
+    time.dataset.since = startedAt;
+    about.append(time);
+  } else about.append(active(chat.lastRun) ? 'Waiting in line' : whenOf(endedAt));
+  const project = projectOf(chat);
+  const button = element('button', { type: 'button' }, element('strong', { textContent: chat.title }), about,
+    ...(project ? [element('small', { textContent: project.name })] : []),
+    ...(needsYou(chat) ? [element('small', { className: 'problem', textContent: errorMessage ?? 'It did not finish' })] : []));
+  button.dataset.chat = chat.id;
+  button.addEventListener('click', guard(() => openChat(chat.id)));
+  return element('li', {}, button);
+}
+const needsYou = ({ lastRun }) => ['failed', 'quota_exhausted'].includes(lastRun?.status);
+function drawWork() {
+  const waiting = chats.filter(needsYou);
+  $('work-count').hidden = !waiting.length;
+  $('work-count').replaceChildren(String(waiting.length), element('span', { className: 'unseen', textContent: waiting.length === 1 ? ' needs you' : ' need you' }));
+  if ($('work').hidden) return;
+  const week = Date.now() - 7 * 86_400_000;
+  const at = ({ lastRun }) => lastRun.endedAt ?? lastRun.startedAt ?? Infinity;
+  const groups = Object.entries({
+    Working: chats.filter(({ lastRun }) => active(lastRun)),
+    'Needs you': waiting,
+    Finished: chats.filter(({ lastRun }) => ['succeeded', 'stopped'].includes(lastRun?.status) && lastRun.endedAt > week),
+  }).filter(([, items]) => items.length);
+  const focused = $('work').contains(document.activeElement) && document.activeElement.dataset.chat;
+  $('work-groups').replaceChildren(...groups.map(([name, items]) => element('section', {}, element('h2', { textContent: name }),
+    element('ul', {}, ...items.sort((a, b) => at(b) - at(a)).map(workNode)))));
+  if (!groups.length) $('work-groups').append(element('p', { className: 'notice', textContent: 'Nothing is running' }));
+  if (focused) $('work').querySelector(`[data-chat="${focused}"]`)?.focus();
+}
+async function goWork() {
+  const request = ++loading;
+  if (!current) await closeWater();
+  if (request !== loading) return;
+  stream?.close();
+  current = null;
+  if (draft.project) Object.assign(draft, { project: null, folder: '' });
+  history.replaceState(null, '', '#work');
+  closePanel();
+  closeFind();
+  $('missing').hidden = true;
+  showPage('work');
+  if (innerWidth <= 860) document.body.classList.remove('nav-open');
+  listen(null); // Before the list, so that no change falls between them.
+  await loadChats();
+}
+$('open-work').addEventListener('click', guard(goWork));
 
 async function openChat(id) {
   const request = ++loading;
@@ -956,7 +1023,7 @@ $('reveal').addEventListener('click', guard(() => native.postMessage({ do: 'reve
 /** Samut.app sends these: "open folder" or a folder dropped on its Dock icon, and a click on a notification. */
 window.addEventListener('samut-folder', guard(async ({ detail }) => {
   if (readOnly || document.querySelector('dialog[open]')) return;
-  if (current || draft.project) await goHome();
+  if (current || draft.project || !$('work').hidden) await goHome();
   await setFolder(detail);
   $('text').focus();
 }));
@@ -1153,7 +1220,7 @@ $('composer').addEventListener('submit', guard(async (event) => {
 }));
 
 async function attach(files) {
-  if (readOnly) return;
+  if (readOnly || $('composer').hidden) return;
   if (!current) {
     checkFiles(files, draft.files.length);
     draft.files.push(...files);
@@ -1457,7 +1524,7 @@ await guard(async () => {
     await opening?.step(1, 'Ready');
     $('app').hidden = false;
     const wanted = chats.find((chat) => `#${chat.id}` === location.hash);
-    await (wanted ? openChat(wanted.id) : goHome());
+    await (wanted ? openChat(wanted.id) : location.hash === '#work' ? goWork() : goHome());
   } finally {
     opening?.leave();
   }
