@@ -319,6 +319,11 @@ article > footer { display: flex; align-items: center; gap: 4px; margin-left: -8
 #skills b { display: block; font: 500 .9rem/1.5 var(--code); }
 #skills small { display: -webkit-box; overflow: hidden; color: var(--faint); font-size: .8rem; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
 #skills .notice { cursor: default; }
+#limit { position: relative; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; }
+#limit:has(button:not([hidden])) { padding: 0 44px 4px 0; }
+#limit-text:not(:empty) { flex: 1 1 15rem; margin: 0; padding: 6px 12px; font-size: .87rem; }
+#limit-switch { margin-left: 8px; }
+#limit-close { position: absolute; top: 0; right: 0; }
 #attached { display: flex; flex-wrap: wrap; gap: 6px; }
 #attached li { display: flex; align-items: center; gap: 4px; margin: 2px; padding-left: 12px; background: var(--soft); border-radius: 99px; font-size: .87rem; overflow-wrap: anywhere; }
 #attached button { min-height: 28px; padding: 0 10px; border: 0; }
