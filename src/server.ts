@@ -48,6 +48,7 @@ const files: Record<string, [string, string]> = {
   '/app.js': ['app.js', 'text/javascript; charset=utf-8'],
   '/render.js': ['render.js', 'text/javascript; charset=utf-8'],
   '/water.js': ['water.js', 'text/javascript; charset=utf-8'],
+  '/figures.js': ['figures.js', 'text/javascript; charset=utf-8'],
   '/fonts/newsreader.woff2': ['fonts/newsreader.woff2', 'font/woff2'],
   '/fonts/newsreader-italic.woff2': ['fonts/newsreader-italic.woff2', 'font/woff2'],
   '/fonts/noto-serif-thai.woff2': ['fonts/noto-serif-thai.woff2', 'font/woff2'],
