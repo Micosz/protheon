@@ -259,6 +259,7 @@ final class App: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDele
   @objc func newChat() { press("new-chat") }
   @objc func openSettings() { press("open-settings") }
   @objc func search() { press("open-search") }
+  @objc func find() { press("open-find") }
   @objc func toggleSidebar() { press("toggle-nav") }
   @objc func toggleFiles() { press("toggle-files") }
   @objc func larger() { web.pageZoom = min(2, web.pageZoom + 0.1) }
@@ -303,6 +304,7 @@ final class App: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDele
     ])
     add("View", [
       item("Search Chats", #selector(search), "k"),
+      item("Find in Chat", #selector(find), "f"),
       item("Sidebar", #selector(toggleSidebar), "\\"),
       item("Files", #selector(toggleFiles), "j"), .separator(),
       item("Zoom In", #selector(larger), "+"), item("Zoom Out", #selector(smaller), "-"), item("Actual Size", #selector(normalSize), "0"),

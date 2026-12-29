@@ -1,4 +1,5 @@
 import { renderText } from './render.js';
+import { findText } from './find.js';
 import { createWater } from './water.js';
 import { createFigures } from './figures.js';
 import { quotaWarning } from './composer.js';
@@ -233,7 +234,7 @@ function fileNodes(run, events) {
   if (run.restorable === false) disableRestore();
   const fill = ({ added, changed, deleted, restorable }) => {
     if (restorable === false) disableRestore();
-    const follow = cards.isConnected && atEnd();
+    const follow = cards.isConnected && follows();
     list.replaceChildren(...[['Added', added], ['Changed', changed], ['Deleted', deleted]].flatMap(([label, paths]) => paths.map((path) => {
       if (paths === deleted) return element('li', { textContent: `${label} ${path}` });
       const button = element('button', { type: 'button', className: 'quiet', textContent: path });
@@ -368,6 +369,7 @@ function reviewButton(run) {
 /* The open chat */
 
 const atEnd = () => $('log').scrollHeight - $('log').scrollTop - $('log').clientHeight < 80;
+const follows = () => atEnd() && !found.length; // Someone who looks for words is reading, so new text must not move the page.
 
 let figures; // Made with the first answer. Null where they can't be drawn, and then the name is written.
 function speaker(run, label) {
@@ -423,7 +425,7 @@ function draw() {
   if (!current) return;
   const { chat, runs } = current;
   const log = $('log');
-  const follow = atEnd();
+  const follow = follows();
   const opened = new Set([...log.querySelectorAll('details')].flatMap((node, i) => (node.open ? [i] : [])));
   $('title').textContent = chat.title;
   const project = projectOf(chat);
@@ -433,6 +435,7 @@ function draw() {
   log.replaceChildren(...runs.map(runNode));
   log.querySelectorAll('details').forEach((node, i) => { node.open = opened.has(i); });
   if (follow) log.scrollTop = log.scrollHeight;
+  findAgain();
   drawRail();
   $('missing').hidden = !chat.workspaceMissing;
   $('reveal').hidden = !native || chat.workspaceMissing;
@@ -449,13 +452,125 @@ function drawLive() {
     livePaint = 0;
     const node = $('log').querySelector('.live');
     if (!node || !current) return;
-    const follow = atEnd();
+    const follow = follows();
     node.replaceChildren(...textNodes(current.live));
     const run = current.runs.at(-1);
     $('log').querySelector('.working span').textContent = workingLabel(run, current.events.filter((event) => event.runId === run.id));
     if (follow) $('log').scrollTop = $('log').scrollHeight;
+    findAgain();
   });
 }
+
+/* Words in the open chat */
+
+let found = []; // A range for each match, in the order of the page.
+let foundAt = -1;
+/** The text of questions, answers and commands, in blocks that a match can't cross. */
+function textBlocks() {
+  const blocks = [];
+  let last;
+  const walker = document.createTreeWalker($('log'), NodeFilter.SHOW_TEXT);
+  while (walker.nextNode()) {
+    const { parentElement: parent } = walker.currentNode;
+    if (parent.closest('button, header, .time, article > h2, .working, .files, summary span')) continue;
+    const block = parent.closest('p, h3, h4, h5, h6, li, th, td, pre, summary');
+    if (block !== last) blocks.push([]);
+    last = block;
+    blocks.at(-1).push(walker.currentNode);
+  }
+  return blocks;
+}
+function readFound() {
+  found = textBlocks().flatMap((nodes) => findText(nodes.map((node) => node.data), $('find-text').value).map(([start, end]) => {
+    const range = new Range();
+    range.setStart(nodes[start[0]], start[1]);
+    range.setEnd(nodes[end[0]], end[1]);
+    return range;
+  }));
+}
+/** A match inside something closed counts as being where that is. */
+function firstOnScreen() {
+  const { top } = $('log').getBoundingClientRect();
+  const first = found.findIndex((range) => (range.startContainer.parentElement.closest('details:not([open])') ?? range).getBoundingClientRect().bottom > top);
+  return found.length ? Math.max(0, first) : -1;
+}
+function markFound() {
+  const count = found.length ? `${foundAt + 1} of ${found.length}` : $('find-text').value.trim() ? 'No matches' : '';
+  if ($('find-count').textContent !== count) $('find-count').textContent = count; // Or it is read out again.
+  for (const id of ['find-back', 'find-next']) $(id).disabled = !found.length;
+  if (!CSS.highlights) return;
+  const [all, now] = [new Highlight(), new Highlight()];
+  found.forEach((range, i) => (i === foundAt ? now : all).add(range));
+  CSS.highlights.set('found', all);
+  CSS.highlights.set('found-now', now);
+}
+/** Scrolls the page and every box around the match, but only as far as it is out of sight. */
+function showFound() {
+  const range = found[foundAt];
+  if (!range) return;
+  const closed = range.startContainer.parentElement.closest('details');
+  if (closed) closed.open = true;
+  const bar = $('find').getBoundingClientRect();
+  for (let box = range.startContainer.parentElement; ; box = box.parentElement) {
+    const [at, view] = [range.getBoundingClientRect(), box.getBoundingClientRect()];
+    const covered = box === $('log') && at.right > bar.left && at.top < bar.bottom;
+    if (covered || at.top < view.top || at.bottom > view.bottom) box.scrollTop += at.top - view.top - box.clientHeight / 2;
+    if (at.left < view.left || at.right > view.right) box.scrollLeft += at.left - view.left - box.clientWidth / 2;
+    if (box === $('log')) break;
+  }
+}
+function find() {
+  readFound();
+  foundAt = firstOnScreen();
+  markFound();
+  showFound();
+}
+function step(by) {
+  if (!found.length) return;
+  foundAt = (foundAt + by + found.length) % found.length;
+  markFound();
+  showFound();
+  // shortcut: without highlights (Safari before 17.2) only a match reached with Enter is marked, because a selection ends the typing.
+  if (!CSS.highlights) getSelection().setBaseAndExtent(found[foundAt].startContainer, found[foundAt].startOffset, found[foundAt].endContainer, found[foundAt].endOffset);
+}
+/** After the page is drawn again the old places are gone. New text comes last, so the same number is the same match. */
+function findAgain() {
+  if ($('find').hidden) return;
+  readFound();
+  foundAt = foundAt < 0 ? firstOnScreen() : Math.min(foundAt, found.length - 1);
+  markFound();
+}
+function closeFind() {
+  $('find').hidden = true;
+  $('find-text').value = '';
+  found = [];
+  foundAt = -1;
+  markFound();
+}
+function leaveFind() {
+  closeFind();
+  $('text').focus();
+}
+$('open-find').addEventListener('click', () => {
+  if (!current || document.querySelector('dialog[open]')) return;
+  $('find').hidden = false;
+  $('find-text').select();
+  $('find-text').focus();
+  if (!$('find-text').value) markFound();
+});
+$('find-text').addEventListener('input', find);
+$('find-text').addEventListener('keydown', (event) => {
+  if (event.key !== 'Enter' || event.isComposing || event.keyCode === 229) return;
+  event.preventDefault();
+  step(event.shiftKey ? -1 : 1);
+});
+$('find-back').addEventListener('click', () => step(-1));
+$('find-next').addEventListener('click', () => step(1));
+$('find-close').addEventListener('click', leaveFind);
+document.addEventListener('keydown', (event) => {
+  if (event.key !== 'Escape' || $('find').hidden || event.defaultPrevented || event.isComposing || event.keyCode === 229) return;
+  if (event.target !== $('search') && !document.querySelector('dialog[open], :popover-open')) leaveFind();
+});
 
 function drawComposer() {
   const files = current ? current.attachments.filter((file) => !file.runId) : draft.files;
@@ -677,6 +792,7 @@ async function goHome(project = null) {
   lastEvent = 0;
   history.replaceState(null, '', '/');
   closePanel();
+  closeFind();
   $('missing').hidden = true;
   showPage('home');
   draw();
@@ -701,6 +817,7 @@ async function openChat(id) {
   showPage('chat');
   if (changed) {
     closePanel();
+    closeFind();
     $('log').replaceChildren();
   }
   draw();
@@ -1203,8 +1320,8 @@ $('toggle-nav').addEventListener('click', toggleNav);
 $('show-nav').addEventListener('click', toggleNav);
 /** Samut.app has these in its menu. */
 document.addEventListener('keydown', (event) => {
-  if (native || !event.metaKey || event.shiftKey || document.querySelector('dialog[open]')) return;
-  const button = { k: 'open-search', j: 'toggle-files', '\\': 'toggle-nav' }[event.key];
+  if (native || !event.metaKey || event.ctrlKey || event.shiftKey || document.querySelector('dialog[open]')) return;
+  const button = { k: 'open-search', f: 'open-find', j: 'toggle-files', '\\': 'toggle-nav' }[event.key];
   if (!button) return;
   event.preventDefault();
   $(button).click();
