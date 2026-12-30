@@ -4,7 +4,7 @@ import { mkdirSync, realpathSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Agent, AgentName, Agents } from './agent.ts';
 import type { Attachments } from './attachments.ts';
-import { coordinatorPrompt, formatTaskReports, listSubtasks, parseCoordinatorTasks, type TaskReport } from './coordinator.ts';
+import { coordinatorPrompt, formatTaskReports, listSubtasks, parseCoordinatorMemory, parseCoordinatorTasks, type TaskReport } from './coordinator.ts';
 import type { Db } from './db.ts';
 import { AppError } from './errors.ts';
 import { buildPrompt } from './history.ts';
@@ -137,12 +137,21 @@ export function createRunner(options: {
       const ok = result.status === 'succeeded';
       const rawText = db.all<{ payload: string }>("SELECT payload FROM run_events WHERE run_id = ? AND type = 'text' ORDER BY id", runId)
         .map((row) => JSON.parse(row.payload).text).join('\n\n');
-      const parsed = ok && chat?.role === 'coordinator' && kind === 'chat' && rawText
+      const parsedTasks = ok && chat?.role === 'coordinator' && kind === 'chat' && rawText
         ? parseCoordinatorTasks(rawText, defaultProjectAgent(chatId, agent as AgentName))
         : { text: rawText, tasks: [] };
+      const parsedMemory = ok && chat?.role === 'coordinator' && kind === 'chat' && parsedTasks.text
+        ? parseCoordinatorMemory(parsedTasks.text)
+        : { text: parsedTasks.text, memories: [] };
+      const parsed = { text: parsedMemory.text, tasks: parsedTasks.tasks, memories: parsedMemory.memories };
       const text = parsed.text;
       const seen = text ? addMessage(chatId, runId, agent, text, !ok, kind) : prompt_seq;
       const now = Date.now();
+      for (const item of parsed.memories) {
+        db.run(
+          "INSERT INTO memory_proposals (id, chat_id, run_id, text, status, created_at) VALUES (?, ?, ?, ?, 'pending', ?)",
+          randomUUID(), chatId, runId, item, now);
+      }
       let newCount = 0;
       for (const task of parsed.tasks) {
         const proposalId = randomUUID();

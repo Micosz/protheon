@@ -47,6 +47,8 @@ if (process.argv[2] === 'heartbeat') {
     say({ type: 'item.completed', item: { id: 'extra_1', type: 'extra_usage', message: 'using extra usage' } });
     await sleep(300);
     text('finished despite extra usage');
+  } else if (request.includes('[propose-memory]')) {
+    text('Noted that convention.\n\n```protheon-memory\n["Use English in the UI","Keep buttons plain"]\n```');
   } else if (request.includes('[propose]')) {
     text('I broke this into two tasks.\n\n```protheon-tasks\n' + JSON.stringify([
       { title: 'Fix export button', prompt: 'Update the export button in app.js' },
