@@ -16,6 +16,7 @@ import { forkChat } from './fork.ts';
 import { copyRepository, readRepository } from './github.ts';
 import { createLease } from './lease.ts';
 import { readLinks, savedLinks } from './links.ts';
+import { findOfficeTools } from './office.ts';
 import { injectPickerScript } from './preview-picker.ts';
 import { createRunner, type RunEvent } from './runner.ts';
 import { createScheduler, nextScheduleAt, scheduleColumns, type ScheduleRow } from './schedules.ts';
@@ -826,7 +827,10 @@ export async function startServer(options: ServerOptions) {
         return reply(200, {});
       }
       case 'GET settings':
-        return reply(200, await backups.status());
+        return reply(200, {
+          ...await backups.status(),
+          officeTools: { installed: Boolean(findOfficeTools(options.dataDir)), command: 'npm run install-office' },
+        });
       case 'PUT settings': {
         const body = await readJson(req);
         if (typeof body.dailyBackup !== 'boolean') throw bad('That setting is not valid');

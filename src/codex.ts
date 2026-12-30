@@ -14,7 +14,7 @@ const disabled = [
 ].flatMap((feature) => ['--disable', feature]);
 
 /** Never add --sandbox or sandbox_mode next to these: they switch the profile off. */
-export function permissionArgs({ runDir, network, attachments, readOnly }: Omit<RunAccess, 'workspace'>): string[] {
+export function permissionArgs({ runDir, network, attachments, readOnly, office }: Omit<RunAccess, 'workspace'>): string[] {
   // JSON's string escapes are also TOML's, so a path cannot end its string early.
   const table = (entries: [string, string][]) => `{${entries.map(([key, value]) => `${JSON.stringify(key)}=${value}`).join(',')}}`;
   const filesystem = table([
@@ -25,6 +25,7 @@ export function permissionArgs({ runDir, network, attachments, readOnly }: Omit<
     ['/opt/homebrew', '"read"'],
     [runDir, '"write"'],
     ...attachments.map((path): [string, string] => [path, '"read"']),
+    ...(!readOnly && office ? [[office.dir, '"read"'], [office.nodePath, '"read"']] as [string, string][] : []),
     [':workspace_roots', table([['.', readOnly ? '"read"' : '"write"'], ['.git', '"read"'], ['.codex', '"read"'], ['.claude', '"read"']])],
   ]);
   return [

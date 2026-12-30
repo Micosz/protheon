@@ -496,6 +496,8 @@ The prompt goes to stdin as `{"event":"user","message":{"content":"..."}}`.
 | `result` | Completion, or failure if `status` is not `SUCCESS` or something was refused |
 | `result`, `conversation "..." not found` | `session_missing` |
 
+- **Office tools (#81):** optional read-only libraries (`docx`, `exceljs`, `pptxgenjs`) live in `office/package.json` + `office/package-lock.json` (never in root `package.json`, never loaded by Protheon itself). Installed only when the user runs `npm run install-office` (`npm ci --ignore-scripts`) into `<dataDir>/samut-office-<hash>/`. When installed, chat runs (never reviews) pass `{ dir, nodePath }` in `RunAccess` (Claude: `dir` in `readable` and `nodePath` in `sandbox.filesystem.allowRead` only; Codex: both `"read"`; Gemini: `read_file(...)` for both and `write_file(dir)` denied) and append a short usage hint to the prompt. When absent, arguments and prompts stay unchanged.
+
 ### Reviews
 
 A review is a new session with read-only access. It gets the current records and this request: "Review the latest assistant answer and the files it changed. List concrete problems, most serious first. Do not change files." It does not read or update `agent_state`. Its answer is a normal message of kind `review`, so both agents see it as unseen next time.

@@ -27,9 +27,10 @@ export function findExtensions(workspace: string): string | undefined {
   return (inRepository ? folders : [workspace]).flatMap((folder) => extensions.map((name) => join(folder, name))).find((path) => existsSync(path));
 }
 
-export function geminiSettings({ workspace, runDir, network, attachments, readOnly }: RunAccess) {
+export function geminiSettings({ workspace, runDir, network, attachments, readOnly, office }: RunAccess) {
   const rules = (action: string, paths: string[]) => paths.map((path) => `${action}(${path})`);
   const shared = ['/tmp', '/private/tmp', '/var/tmp', '/private/var/tmp'];
+  const officeRead = !readOnly && office ? [office.dir, office.nodePath] : [];
   return {
     // These two confine commands. Everything that would need a question is refused, because nobody is asked here.
     enableTerminalSandbox: true,
@@ -38,14 +39,14 @@ export function geminiSettings({ workspace, runDir, network, attachments, readOn
     // The file tools run outside the sandbox and follow these rules. The sandbox follows them too. A denial wins.
     permissions: {
       allow: [
-        ...rules('read_file', [workspace, runDir, ...attachments.map((path) => dirname(path))]),
+        ...rules('read_file', [workspace, runDir, ...attachments.map((path) => dirname(path)), ...officeRead]),
         ...(readOnly ? [] : rules('write_file', [workspace])),
         ...(network ? ['read_url(*)'] : []),
       ],
       deny: [
         'mcp(*)', 'execute_url(*)', ...(network ? [] : ['read_url(*)']),
         ...rules('read_file', shared),
-        ...rules('write_file', [...shared, ...(readOnly ? [workspace] : keptSpellings.map((name) => join(workspace, name)))]),
+        ...rules('write_file', [...shared, ...(!readOnly && office ? [office.dir] : []), ...(readOnly ? [workspace] : keptSpellings.map((name) => join(workspace, name)))]),
       ],
     },
   };

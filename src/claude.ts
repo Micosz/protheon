@@ -20,8 +20,9 @@ const localWebFetchDeny = [
   ...Array.from({ length: 16 }, (_, i) => `172.${16 + i}.*.*`),
 ].map((host) => `WebFetch(domain:${host})`);
 
-export function claudeSettings({ workspace, runDir, network, attachments, readOnly }: RunAccess, tmp: string) {
-  const readable = [runDir, ...attachments.map((path) => dirname(path))];
+export function claudeSettings({ workspace, runDir, network, attachments, readOnly, office }: RunAccess, tmp: string) {
+  const readable = [runDir, ...attachments.map((path) => dirname(path)), ...(!readOnly && office ? [office.dir] : [])];
+  const allowRead = [tmp, ...readable, ...(!readOnly && office ? [office.nodePath] : [])];
   const webFetch = network && !readOnly;
   return {
     permissions: {
@@ -44,7 +45,7 @@ export function claudeSettings({ workspace, runDir, network, attachments, readOn
       allowUnsandboxedCommands: false,
       filesystem: {
         denyRead: ['/private/tmp', '/private/var/tmp'],
-        allowRead: [tmp, ...readable],
+        allowRead,
         allowWrite: [tmp],
         // Claude opens its own shared folders in /tmp by default. Other sessions of the user keep files there.
         denyWrite: ['/private/tmp/claude', `/private/tmp/claude-${userInfo().uid}`, '/private/var/tmp', ...readable,

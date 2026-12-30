@@ -2406,6 +2406,14 @@ function showSettings(settings) {
     return element('li', {}, time, button);
   }));
   if (!settings.backups.length) $('backups').append(element('li', { textContent: 'No backups yet' }));
+  if (settings.officeTools) {
+    $('office-status').replaceChildren(
+      settings.officeTools.installed
+        ? 'Installed. Agents can read these libraries to create .docx, .xlsx and .pptx files without internet.'
+        : 'Not installed. To let agents create Word, Excel and PowerPoint files offline, run: ',
+      ...(settings.officeTools.installed ? [] : [element('code', { textContent: settings.officeTools.command })]),
+    );
+  }
 }
 
 /** Errors belong inside the dialog, which covers the page. */
