@@ -760,8 +760,8 @@ function drawComposer() {
   }));
   $('pdf-hint').hidden = !files.some((file) => /\.pdf$/i.test(file.name));
   const folder = current ? current.chat.workspace : draft.folder;
-  const project = projectOf(current ? current.chat : { projectId: draft.project });
-  $('folder-name').textContent = !folder ? 'New folder' : ownFolder(folder) ? (folder === project?.workspace ? 'Project folder' : 'Its own folder') : folder.split('/').at(-1);
+  $('folder').hidden = Boolean(current ? current.chat.projectId : draft.project); // The project has settled it.
+  $('folder-name').textContent = !folder ? 'New folder' : ownFolder(folder) ? 'Its own folder' : folder.split('/').at(-1);
   $('folder').title = folder || 'Protheon will make a new folder in ~/Samut. Click to choose one of yours.';
   $('network').checked = current ? current.chat.network : draft.network;
   for (const id of ['network', 'attach', 'folder']) $(id).disabled = readOnly;
