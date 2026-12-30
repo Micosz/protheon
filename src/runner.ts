@@ -536,6 +536,7 @@ export function createRunner(options: {
       db.run('DELETE FROM queued_messages WHERE id = ?', item.id);
       db.run('UPDATE queued_messages SET paused = 0, problem = NULL WHERE chat_id = ?', chatId);
       db.run('UPDATE chats SET updated_at = ? WHERE id = ?', now, chatId);
+      if (row.role === 'coordinator' && item.origin === 'user' && row.projectId) haltedProjects.delete(row.projectId);
       created = true;
     });
     if (!created) return null;
