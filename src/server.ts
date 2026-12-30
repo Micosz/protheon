@@ -16,6 +16,7 @@ import { forkChat } from './fork.ts';
 import { copyRepository, readRepository } from './github.ts';
 import { createLease } from './lease.ts';
 import { readLinks, savedLinks } from './links.ts';
+import { injectPickerScript } from './preview-picker.ts';
 import { createRunner, type RunEvent } from './runner.ts';
 import { createScheduler, nextScheduleAt, scheduleColumns, type ScheduleRow } from './schedules.ts';
 import { listSkills } from './skills.ts';
@@ -71,6 +72,7 @@ const files: Record<string, [string, string]> = {
   '/find.js': ['find.js', 'text/javascript; charset=utf-8'],
   '/usage.js': ['usage.js', 'text/javascript; charset=utf-8'],
   '/composer.js': ['composer.js', 'text/javascript; charset=utf-8'],
+  '/picker.js': ['picker.js', 'text/javascript; charset=utf-8'],
   '/water.js': ['water.js', 'text/javascript; charset=utf-8'],
   '/figures.js': ['figures.js', 'text/javascript; charset=utf-8'],
   '/fonts/newsreader.woff2': ['fonts/newsreader.woff2', 'font/woff2'],
@@ -751,7 +753,8 @@ export async function startServer(options: ServerOptions) {
       }
       case 'GET chats/:id/preview': {
         const { data } = await readFileInside(findChat(id!).workspace, url.searchParams.get('path'));
-        return void res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Content-Security-Policy': previewPolicy }).end(data);
+        const body = isUtf8(data) && !data.includes(0) ? injectPickerScript(data.toString('utf8')) : data;
+        return void res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Content-Security-Policy': previewPolicy }).end(body);
       }
       case 'GET chats/:id/export': {
         const chat = findChat(id!);

@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 // @ts-ignore: a plain browser module
 import { renderText } from '../public/render.js';
+import { injectPickerScript } from '../src/preview-picker.ts';
 import { checkWorkspace, defaultForbidden } from '../src/workspace.ts';
 import { start, tempFolder } from './helper.ts';
 
@@ -91,7 +92,7 @@ test('files are shown only from inside the workspace', async (t) => {
   if (process.platform === 'darwin') for (const path of ['link.txt', 'folder/secret.txt']) assert.equal((await get('file', path)).status, 404, path); // Only macOS has O_NOFOLLOW_ANY.
 
   const page = await fetch(`${app.origin}/api/chats/${chat.id}/preview?path=page.html`, { headers: { cookie: app.cookie } });
-  assert.equal(await page.text(), '<script>1</script>');
+  assert.equal(await page.text(), injectPickerScript('<script>1</script>'));
   const policy = page.headers.get('content-security-policy')!;
   assert.match(policy, /^sandbox allow-scripts; default-src 'none';/); // An origin of its own, and no network.
   assert.doesNotMatch(policy, /allow-same-origin|https?:|connect-src/);

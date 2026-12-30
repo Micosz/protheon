@@ -4,6 +4,7 @@ import { sumUsage, usageOfRuns } from './usage.js';
 import { createWater } from './water.js';
 import { createFigures } from './figures.js';
 import { fileWord, matching, quotaWarning, quoted } from './composer.js';
+import { formatPickedMessage, pickedChipLabel, sanitizePicked } from './picker.js';
 
 const $ = (id) => document.getElementById(id);
 const names = { user: 'You', claude: 'Claude', codex: 'Codex', gemini: 'Gemini' };
@@ -914,8 +915,58 @@ function drawQueue() {
   $('queue').replaceChildren(head, list);
 }
 
+let picked = null; // { file, data } picked from HTML preview for the next message.
+let picking = false;
+let pickTimer = 0;
+let previewFrame = null;
+function stopPicking(notifyFrame = true) {
+  picking = false;
+  clearTimeout(pickTimer);
+  pickTimer = 0;
+  $('panel-pick').setAttribute('aria-pressed', 'false');
+  if (notifyFrame && previewFrame?.contentWindow) {
+    previewFrame.contentWindow.postMessage({ type: 'protheon-pick', active: false }, '*');
+  }
+}
+function drawPicked() {
+  $('picked').hidden = !picked;
+  if (!picked) {
+    $('picked').replaceChildren();
+    return;
+  }
+  const head = element('div', { className: 'picked-head' },
+    element('span', { textContent: pickedChipLabel(picked.file, picked.data) }));
+  const remove = element('button', { type: 'button', className: 'quiet', textContent: '×', ariaLabel: 'Remove picked element' });
+  remove.addEventListener('click', () => { picked = null; drawPicked(); });
+  head.append(remove);
+  const detail = element('details', {},
+    element('summary', { textContent: 'Show details' }),
+    element('pre', { textContent: JSON.stringify(picked.data, null, 2) }));
+  $('picked').replaceChildren(head, detail);
+}
+window.addEventListener('message', (event) => {
+  if (!picking || !previewFrame || event.source !== previewFrame.contentWindow) return;
+  const msg = event.data;
+  if (msg?.type === 'protheon-pick-ready') {
+    clearTimeout(pickTimer);
+    pickTimer = 0;
+    return;
+  }
+  if (msg?.type === 'protheon-pick-cancel') {
+    stopPicking(false);
+    return;
+  }
+  const clean = sanitizePicked(msg);
+  if (!clean || !shown.file) return;
+  stopPicking(false);
+  picked = { file: shown.file, data: clean };
+  drawPicked();
+  $('text').focus();
+});
+
 function drawComposer() {
   drawQueue();
+  drawPicked();
   const files = current ? current.attachments.filter((file) => !file.runId && !file.queuedId) : draft.files;
   $('attached').replaceChildren(...files.map((file) => {
     const remove = element('button', { type: 'button', textContent: '×', ariaLabel: `Remove ${file.name}` });
@@ -1385,6 +1436,7 @@ async function openChat(id) {
   if (location.hash !== `#${id}`) history.replaceState(null, '', `#${id}`);
   showPage('chat');
   if (changed) {
+    picked = null;
     closePanel();
     closeFind();
     $('log').replaceChildren();
@@ -1442,6 +1494,8 @@ const encode = (path) => encodeURIComponent(path);
 let shown = { folder: '', file: null, code: false, runId: null, view: 'file', fileExists: true, tasks: false };
 
 function closePanel() {
+  stopPicking(true);
+  previewFrame = null;
   $('panel').hidden = true;
   $('toggle-files').setAttribute('aria-expanded', 'false');
   $('toggle-tasks').setAttribute('aria-expanded', 'false');
@@ -1459,6 +1513,9 @@ function showPanel(title) {
   $('panel-file').setAttribute('aria-pressed', shown.view === 'file');
   $('panel-file').disabled = !shown.fileExists;
   $('panel-reveal').hidden = shown.tasks || !native || (shown.view === 'changes' && !shown.fileExists);
+  const htmlPreview = !shown.tasks && shown.view !== 'changes' && !shown.code && native && shown.file !== null && /\.html?$/i.test(shown.file);
+  $('panel-pick').hidden = !htmlPreview;
+  if (!htmlPreview) stopPicking(false);
   $('panel-code').hidden = shown.tasks || shown.view === 'changes' || shown.file === null || !/\.(md|html?)$/i.test(shown.file) || !canPreview(shown.file);
   $('panel-code').setAttribute('aria-pressed', shown.code);
 }
@@ -1517,11 +1574,14 @@ async function openFile(path, code = false, runId = null) {
   const { id } = current.chat;
   const url = `chats/${id}/file?path=${encode(path)}`;
   let nodes;
+  previewFrame = null;
+  stopPicking(false);
   if (/\.(png|jpe?g|gif|webp)$/i.test(path)) nodes = [element('img', { src: `/api/${url}`, alt: path })];
   else if (!code && native && /\.html?$/i.test(path)) {
     const frame = element('iframe', { title: `Preview of ${path}` });
     frame.setAttribute('sandbox', 'allow-scripts');
     frame.src = `/api/chats/${id}/preview?path=${encode(path)}`;
+    previewFrame = frame;
     nodes = [frame];
   } else {
     const { text } = await api('GET', url);
@@ -1607,6 +1667,19 @@ $('panel-close').addEventListener('click', closePanel);
 $('panel-back').addEventListener('click', guard(() => openFolder(shown.file === null ? shown.folder.split('/').slice(0, -1).join('/') : shown.folder)));
 $('panel-changes').addEventListener('click', guard(() => shown.runId && shown.file && openDiff(shown.runId, shown.file)));
 $('panel-file').addEventListener('click', guard(() => shown.file && openFile(shown.file, false, shown.runId)));
+$('panel-pick').addEventListener('click', () => {
+  if (!previewFrame?.contentWindow) return;
+  if (picking) return stopPicking(true);
+  picking = true;
+  $('panel-pick').setAttribute('aria-pressed', 'true');
+  previewFrame.contentWindow.postMessage({ type: 'protheon-pick', active: true }, '*');
+  clearTimeout(pickTimer);
+  pickTimer = setTimeout(() => {
+    if (!picking) return;
+    stopPicking(false);
+    showProblem("This page doesn't allow picking");
+  }, 1000);
+});
 $('panel-code').addEventListener('click', guard(() => openFile(shown.file, !shown.code, shown.runId)));
 $('panel-reveal').addEventListener('click', guard(() => native.postMessage({ do: 'reveal', path: [current.chat.workspace, shown.file ?? shown.folder].filter(Boolean).join('/') })));
 
@@ -2047,7 +2120,10 @@ async function collectFolderEntry(rootEntry) {
       attachmentIds = [];
       for (const file of files) attachmentIds.push((await upload(id, file)).attachment.id);
     }
-    await api('POST', `chats/${id}/messages`, { ...choice, text, attachmentIds });
+    const fullText = picked ? formatPickedMessage(text, picked.file, picked.data) : text;
+    await api('POST', `chats/${id}/messages`, { ...choice, text: fullText, attachmentIds });
+    picked = null;
+    drawPicked();
     if ($('text').value === text) $('text').value = '';
     fit();
   } finally {
