@@ -106,3 +106,41 @@ test('backup carries shared memory, and restoring an older backup without memory
   assert.equal((await apiB.request('POST', 'backups/restore', { backupId: memBackupId })).status, 200);
   assert.equal((await apiB.request('GET', 'memory')).body.text, 'Memory from A');
 });
+
+test('coordinator proposes project memory, user saves or dismisses, new sub-tasks receive it, and user can view/edit/clear it', async (t) => {
+  const app = await start(t, { agents: { claude: fakeCodex, codex: fakeCodex, gemini: fakeCodex } });
+  const folder = join(app.root, 'work');
+  mkdirSync(folder);
+  const { body: { project } } = await app.request('POST', 'projects', {
+    name: 'ProjMem', workspace: folder, instructions: 'Project rule.', agent: 'codex', autoStart: false,
+  });
+  const { body: { chat: coord } } = await app.request('POST', `projects/${project.id}/coordinator`);
+
+  // Coordinator suggests two memory items; nothing is saved automatically.
+  await app.send(coord.id, '[propose-memory]', { agent: 'codex' });
+  const afterProp = await app.finished(coord.id);
+  assert.equal(afterProp.memoryProposals.length, 2);
+  assert.equal((await app.request('GET', `projects/${project.id}/memory`)).body.text, '');
+
+  // User saves first (with an edit) and dismisses second.
+  const saveRes = await app.request('POST', `memory-proposals/${afterProp.memoryProposals[0].id}/save`, { text: 'Use English in the app UI' });
+  assert.equal(saveRes.status, 200);
+  assert.equal(saveRes.body.memory, 'Use English in the app UI');
+  assert.equal((await app.request('POST', `memory-proposals/${afterProp.memoryProposals[1].id}/dismiss`)).status, 200);
+  assert.equal((await app.request('GET', `projects/${project.id}/memory`)).body.text, 'Use English in the app UI');
+
+  // Every new sub-task in this project receives both project instructions and project memory.
+  await app.send(coord.id, '[propose]', { agent: 'codex' });
+  const proposed = await app.finished(coord.id);
+  const started = await app.request('POST', `proposals/${proposed.proposals[0].id}/start`, { prompt: '[inspect] sub-task' });
+  const taskDone = await app.finished(started.body.chat.id);
+  const taskPrompt = JSON.parse(taskDone.messages.at(-1).text).prompt as string;
+  assert.ok(taskPrompt.includes('Project rule.'));
+  assert.ok(taskPrompt.includes('Use English in the app UI'));
+
+  // User can edit and completely clear project memory.
+  assert.equal((await app.request('PUT', `projects/${project.id}/memory`, { text: 'Edited project memory' })).status, 200);
+  assert.equal((await app.request('GET', `projects/${project.id}/memory`)).body.text, 'Edited project memory');
+  assert.equal((await app.request('PUT', `projects/${project.id}/memory`, { text: '' })).status, 200);
+  assert.equal((await app.request('GET', `projects/${project.id}/memory`)).body.text, '');
+});

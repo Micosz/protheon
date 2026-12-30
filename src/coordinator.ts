@@ -14,7 +14,9 @@ export type TaskReport = {
 };
 
 const MAX_PROPOSALS = 20;
+const MAX_MEMORY_PROPOSALS = 10;
 const FENCE = /```protheon-tasks\s*\r?\n([\s\S]*?)```/;
+const MEMORY_FENCE = /```protheon-memory\s*\r?\n([\s\S]*?)```/;
 
 export function coordinatorPrompt(defaultAgent: AgentName, tasks: TaskSummaryRef[] = []): string {
   const existing = tasks.length
@@ -25,7 +27,8 @@ If the user asks a simple question, answer directly without proposing tasks.
 If the user asks for changes or multi-part work, explain briefly and end your reply with a fenced block labeled \`\`\`protheon-tasks containing a JSON array of tasks:
 [{"title": "Short task title", "prompt": "Complete instructions for the worker", "agent": "${defaultAgent}"}]
 Use "${defaultAgent}" as the default agent unless the user named another agent (claude, codex or gemini).
-If a message starts with "[Sub-task report]", summarize what was done, which files changed, and any decision needed from the user in one concise message without proposing duplicate tasks.${existing}`;
+If a message starts with "[Sub-task report]", summarize what was done, which files changed, and any decision needed from the user in one concise message without proposing duplicate tasks.
+If an important lasting project decision was agreed on, you may suggest saving it to project memory with a fenced block labeled \`\`\`protheon-memory containing a JSON array of short strings: ["Use English in the UI"].${existing}`;
 }
 
 /**
@@ -62,6 +65,28 @@ export function parseCoordinatorTasks(text: string, defaultAgent: AgentName): { 
   }
   const prose = `${text.slice(0, match.index).trimEnd()}${text.slice(match.index + match[0].length)}`.trim();
   return { text: prose || 'Proposed tasks below.', tasks };
+}
+
+/** Extracts optional project memory suggestions from a coordinator reply. */
+export function parseCoordinatorMemory(text: string): { text: string; memories: string[] } {
+  const match = MEMORY_FENCE.exec(text);
+  if (!match) return { text, memories: [] };
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(match[1]!);
+  } catch {
+    return { text, memories: [] };
+  }
+  if (!Array.isArray(parsed) || !parsed.length || parsed.length > MAX_MEMORY_PROPOSALS) return { text, memories: [] };
+  const memories: string[] = [];
+  for (const item of parsed) {
+    if (typeof item !== 'string') return { text, memories: [] };
+    const clean = item.replace(/[\r\n]+/g, ' ').trim();
+    if (!clean || clean.length > 1000) return { text, memories: [] };
+    memories.push(clean);
+  }
+  const prose = `${text.slice(0, match.index).trimEnd()}${text.slice(match.index + match[0].length)}`.trim();
+  return { text: prose || 'Suggested project memory below.', memories };
 }
 
 /** True when a sub-task's final answer ends by asking the user a question. */

@@ -194,8 +194,8 @@ export async function startServer(options: ServerOptions) {
     if (!chat) throw new AppError(404, 'not_found', 'This chat was not found');
     return { ...chat, network: Boolean(chat.network), starred: Boolean(chat.starred), workspaceMissing: !existsSync(chat.workspace) };
   };
-  type ProjectRow = { id: string; name: string; workspace: string; instructions: string; agent: AgentName | null; links: string; autoStart: number };
-  const projectColumns = 'id, name, workspace, instructions, agent, links, auto_start AS autoStart';
+  type ProjectRow = { id: string; name: string; workspace: string; instructions: string; agent: AgentName | null; links: string; autoStart: number; memory: string };
+  const projectColumns = 'id, name, workspace, instructions, agent, links, auto_start AS autoStart, memory';
   const showProject = ({ links, autoStart, ...project }: ProjectRow) => ({ ...project, autoStart: Boolean(autoStart), links: savedLinks(links).map((path) => ({ path, missing: !existsSync(path) })) });
   const findProject = (id: unknown) => {
     const project = typeof id === 'string' && db.get<ProjectRow>(`SELECT ${projectColumns} FROM projects WHERE id = ?`, id);
@@ -213,10 +213,10 @@ export async function startServer(options: ServerOptions) {
     if (typeof value !== 'string') throw bad('That folder is not valid');
     return checkWorkspace(value, rules);
   };
-  type NewProject = { id: string; name: string; instructions: string; agent: AgentName | null; links: string[]; autoStart: boolean };
+  type NewProject = { id: string; name: string; instructions: string; agent: AgentName | null; links: string[]; autoStart: boolean; memory: string };
   const addProject = (project: NewProject, workspace: string) => {
-    db.run('INSERT INTO projects (id, name, workspace, instructions, agent, links, auto_start, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
-      project.id, project.name, workspace, project.instructions, project.agent, JSON.stringify(project.links), project.autoStart ? 1 : 0, Date.now());
+    db.run('INSERT INTO projects (id, name, workspace, instructions, agent, links, auto_start, memory, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+      project.id, project.name, workspace, project.instructions, project.agent, JSON.stringify(project.links), project.autoStart ? 1 : 0, project.memory, Date.now());
     return showProject(findProject(project.id));
   };
   /** Projects whose repository is being copied, or was. Kept by project ID until Protheon closes. */
@@ -283,6 +283,8 @@ export async function startServer(options: ServerOptions) {
         status: 'pending' | 'started' | 'dismissed'; reason: string | null; taskChatId: string | null; createdAt: number;
       }>(`SELECT id, run_id AS runId, title, prompt, agent, status, reason, task_chat_id AS taskChatId, created_at AS createdAt
           FROM task_proposals WHERE chat_id = ? ORDER BY rowid`, id),
+      memoryProposals: db.all<{ id: string; runId: string; text: string; status: 'pending' | 'saved' | 'dismissed'; createdAt: number }>(
+        'SELECT id, run_id AS runId, text, status, created_at AS createdAt FROM memory_proposals WHERE chat_id = ? ORDER BY rowid', id),
       tasks: chat.role === 'coordinator' ? listSubtasks(db, id) : [],
       events,
       live: runner.live(id),
@@ -457,10 +459,11 @@ export async function startServer(options: ServerOptions) {
       case 'POST projects': {
         const body = await readJson(req);
         if (body.autoStart !== undefined && typeof body.autoStart !== 'boolean') throw bad('That automatic start setting is not valid');
+        const memory = body.memory === undefined ? '' : (typeof body.memory === 'string' && body.memory.length <= 8000 ? body.memory : (() => { throw bad('Project memory can be up to 8,000 characters'); })());
         const project = {
           id: randomUUID(), name: readTitle(body.name, 'project'), instructions: readInstructions(body.instructions ?? ''),
           agent: readProjectAgent(body.agent ?? null), links: readLinks(body.links ?? [], [], rules),
-          autoStart: body.autoStart ?? true,
+          autoStart: body.autoStart ?? true, memory,
         };
         if (body.repository) {
           if (body.workspace) throw bad('Choose a folder or a GitHub repository, not both');
@@ -490,10 +493,46 @@ export async function startServer(options: ServerOptions) {
         const agent = body.agent === undefined ? project.agent : readProjectAgent(body.agent);
         if (body.autoStart !== undefined && typeof body.autoStart !== 'boolean') throw bad('That automatic start setting is not valid');
         const autoStart = body.autoStart === undefined ? Boolean(project.autoStart) : body.autoStart;
+        const memory = body.memory === undefined ? project.memory : (typeof body.memory === 'string' && body.memory.length <= 8000 ? body.memory : (() => { throw bad('Project memory can be up to 8,000 characters'); })());
         const saved = savedLinks(project.links);
         const links = body.links === undefined ? saved : readLinks(body.links, saved, rules);
-        db.run('UPDATE projects SET name = ?, workspace = ?, instructions = ?, agent = ?, links = ?, auto_start = ? WHERE id = ?', name, workspace, instructions, agent, JSON.stringify(links), autoStart ? 1 : 0, project.id);
+        db.run('UPDATE projects SET name = ?, workspace = ?, instructions = ?, agent = ?, links = ?, auto_start = ?, memory = ? WHERE id = ?', name, workspace, instructions, agent, JSON.stringify(links), autoStart ? 1 : 0, memory, project.id);
         return reply(200, { project: showProject(findProject(project.id)) });
+      }
+      case 'GET projects/:id/memory':
+        return reply(200, { text: findProject(id).memory });
+      case 'PUT projects/:id/memory': {
+        const project = findProject(id);
+        const body = await readJson(req);
+        if (typeof body.text !== 'string') throw bad('Project memory must be text');
+        if (body.text.length > 8000) throw bad('Project memory can be up to 8,000 characters');
+        db.run('UPDATE projects SET memory = ? WHERE id = ?', body.text, project.id);
+        return reply(200, { text: body.text });
+      }
+      case 'POST memory-proposals/:id/save': {
+        const proposal = db.get<{ id: string; chatId: string; text: string; status: string }>(
+          'SELECT id, chat_id AS chatId, text, status FROM memory_proposals WHERE id = ?', id!);
+        if (!proposal) throw new AppError(404, 'not_found', 'This memory suggestion was not found');
+        if (proposal.status !== 'pending') throw new AppError(409, 'invalid_state', 'This memory suggestion was already handled');
+        const body = await readJson(req);
+        const text = body.text === undefined ? proposal.text : (typeof body.text === 'string' && body.text.trim() && body.text.length <= 1000 ? body.text.trim() : (() => { throw bad('Type a note to save'); })());
+        const chat = findChat(proposal.chatId);
+        if (!chat.projectId) throw new AppError(400, 'invalid_input', 'This chat is not in a project');
+        const project = findProject(chat.projectId);
+        const next = project.memory.trim() ? `${project.memory.trimEnd()}\n${text}` : text;
+        if (next.length > 8000) throw bad('Project memory can be up to 8,000 characters');
+        db.transaction(() => {
+          db.run('UPDATE projects SET memory = ? WHERE id = ?', next, project.id);
+          db.run("UPDATE memory_proposals SET text = ?, status = 'saved' WHERE id = ?", text, proposal.id);
+        });
+        return reply(200, { memory: next });
+      }
+      case 'POST memory-proposals/:id/dismiss': {
+        const proposal = db.get<{ id: string; status: string }>('SELECT id, status FROM memory_proposals WHERE id = ?', id!);
+        if (!proposal) throw new AppError(404, 'not_found', 'This memory suggestion was not found');
+        if (proposal.status !== 'pending') throw new AppError(409, 'invalid_state', 'This memory suggestion was already handled');
+        db.run("UPDATE memory_proposals SET status = 'dismissed' WHERE id = ?", proposal.id);
+        return reply(200, {});
       }
       case 'POST projects/:id/stop': {
         const project = findProject(id);

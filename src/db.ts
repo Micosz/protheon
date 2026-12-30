@@ -228,6 +228,16 @@ CREATE TABLE memory (
   text TEXT NOT NULL,
   updated_at INTEGER NOT NULL
 ) STRICT;
+`, `
+ALTER TABLE projects ADD COLUMN memory TEXT NOT NULL DEFAULT '';
+CREATE TABLE memory_proposals (
+  id TEXT PRIMARY KEY,
+  chat_id TEXT NOT NULL REFERENCES chats(id) ON DELETE CASCADE,
+  run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+  text TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'saved', 'dismissed')),
+  created_at INTEGER NOT NULL
+) STRICT;
 `];
 
 function inTransaction<T>(sql: DatabaseSync, work: () => T): T {

@@ -369,6 +369,35 @@ function answerNodes(run, events, messages) {
         ...(proposal.reason ? [element('p', { className: 'notice', textContent: proposal.reason })] : []), controls);
     })));
   }
+  const memProposals = (current.memoryProposals ?? []).filter((p) => p.runId === run.id && p.status !== 'dismissed');
+  if (memProposals.length) {
+    nodes.push(element('div', { className: 'proposals' }, ...memProposals.map((proposal) => {
+      const input = element('input', { type: 'text', value: proposal.text, maxLength: 1000, disabled: readOnly || proposal.status !== 'pending', ariaLabel: 'Suggested project memory' });
+      const controls = element('div', { className: 'proposal-actions' });
+      if (proposal.status === 'pending') {
+        const saveBtn = element('button', { type: 'button', className: 'primary', textContent: 'Save to project memory', disabled: readOnly });
+        const dismissBtn = element('button', { type: 'button', className: 'quiet', textContent: 'Dismiss', disabled: readOnly });
+        saveBtn.addEventListener('click', guard(async () => {
+          saveBtn.disabled = true;
+          try {
+            await api('POST', `memory-proposals/${proposal.id}/save`, { text: input.value });
+            await loadChats();
+            await openChat(current.chat.id);
+          } finally {
+            saveBtn.disabled = readOnly;
+          }
+        }));
+        dismissBtn.addEventListener('click', guard(async () => {
+          await api('POST', `memory-proposals/${proposal.id}/dismiss`);
+          await openChat(current.chat.id);
+        }));
+        controls.append(dismissBtn, saveBtn);
+      } else {
+        controls.append(element('span', { className: 'notice', textContent: 'Saved to project memory' }));
+      }
+      return element('div', { className: 'proposal-card' }, element('small', { className: 'notice', textContent: 'Remember for this project' }), input, controls);
+    })));
+  }
   const answer = messages.findLast((message) => message.author !== 'user');
   if (answer && !active(run)) {
     if (isSide(run)) nodes.push(element('p', { className: 'notice', textContent: 'The main task has not seen this. Files may have been changing while it was read.' }));
@@ -1734,6 +1763,7 @@ function editProject(project) {
   $('project-title').textContent = project ? 'Edit project' : 'New project';
   $('project-name').value = project?.name ?? '';
   $('project-instructions').value = project?.instructions ?? '';
+  $('project-memory').value = project?.memory ?? '';
   $('repository-field').hidden = Boolean(project);
   $('project-repository').value = '';
   $('project-link').value = '';
@@ -1765,7 +1795,7 @@ $('project-dialog').addEventListener('submit', (event) => {
     addLink(); // One that was typed but not added yet.
     const folder = repository() ? undefined : links.find(({ work }) => work);
     const saved = await api(editing ? 'PATCH' : 'POST', editing ? `projects/${editing.id}` : 'projects', {
-      name: $('project-name').value, instructions: $('project-instructions').value, agent: $('project-agent').value,
+      name: $('project-name').value, instructions: $('project-instructions').value, memory: $('project-memory').value, agent: $('project-agent').value,
       autoStart: $('project-autostart').checked,
       // A folder that Protheon made stays the project's when no other is chosen.
       workspace: folder?.path ?? (editing && ownFolder(editing.workspace) ? undefined : ''),

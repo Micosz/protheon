@@ -206,6 +206,9 @@
           <label for="project-instructions">Instructions</label>
           <textarea id="project-instructions" rows="7" maxlength="16000" aria-describedby="project-instructions-help"></textarea>
           <p id="project-instructions-help" class="notice">Claude, Codex and Gemini get these with every message. To bring a project from the Claude app, copy its instructions here and link its files.</p>
+          <label for="project-memory">Project memory</label>
+          <textarea id="project-memory" rows="4" maxlength="8000" aria-describedby="project-memory-help"></textarea>
+          <p id="project-memory-help" class="notice">Decisions agreed for this project. Every chat and sub-task in this project gets this.</p>
           <label for="project-agent">New chats start with</label>
           <select id="project-agent"><option value="">No preference</option><option value="claude">Claude</option><option value="codex">Codex</option><option value="gemini">Gemini</option></select>
           <label class="check"><input id="project-autostart" type="checkbox" checked> Start coordinator tasks automatically (up to 3 per message)</label>
