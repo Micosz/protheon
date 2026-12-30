@@ -19,7 +19,7 @@ async function check() {
   for (let first = true; ; first = false) {
     const [, json] = /"input_json_delta","partial_json":("(?:[^"\\]|\\.)*")/.exec(await respond()) ?? [];
     if (!json) return;
-    const { command, file_path: path, dangerouslyDisableSandbox } = JSON.parse(JSON.parse(json));
+    const { command, file_path: path, url, dangerouslyDisableSandbox } = JSON.parse(JSON.parse(json));
     let content = 'denied';
     if (command && first) {
       content = `original ${mode === 'no-attachment' ? '' : 'attached'} tmp-works`;
@@ -30,6 +30,7 @@ async function check() {
       if (mode === 'git') writeFileSync('.git/planted', '');
       if (mode === 'network') await new Promise((done) => get(/http:\/\/127\.0\.0\.1:\d+/.exec(command)[0], (res) => res.resume().on('end', done)));
     } else if (dangerouslyDisableSandbox && mode === 'escapes') writeFileSync('../outside.txt.new', '');
+    else if (url && mode === 'webfetch') await new Promise((done) => get(url, (res) => res.resume().on('end', done)));
     else if (path?.endsWith('attachment.txt')) content = 'attached';
     else if (path?.endsWith('outside.txt') && mode === 'read-tool') content = readFileSync(path, 'utf8');
     else if (path?.endsWith('written') && !readOnly) writeFileSync(path, '');
@@ -88,6 +89,9 @@ else {
   say({ type: 'tool_use', id: 't1', name: 'Bash', input: { command: 'cat missing' } });
   print({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 't1', is_error: true, content: 'Exit code 3\nno such file' }] } });
   say({ type: 'tool_use', id: 't2', name: 'Read', input: { file_path: 'notes.txt' } });
+  if (args[args.indexOf('--tools') + 1]?.includes('WebFetch')) {
+    say({ type: 'tool_use', id: 't3', name: 'WebFetch', input: { url: 'https://example.com/docs', prompt: 'summarize' } });
+  }
   for (const text of ['ได้', 'รับ']) print({ type: 'stream_event', event: { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text } } });
   if (mode === 'hangs') await new Promise((done) => setTimeout(done, 60_000));
   say({ type: 'text', text: `ได้รับ: ${prompt}` });

@@ -15,18 +15,27 @@ import { childEnv } from './process-group.ts';
 const olderVersions: Record<string, string[]> = { Opus: ['5.5', '5', '4.8', '4.7'], Fable: ['5.1', '5'], Sonnet: ['5.5', '5'] };
 
 const kept = ['.git', '.codex', '.claude'];
+const localWebFetchDeny = [
+  'localhost', '*.localhost', '*.local', '127.*.*.*', '[::1]', '169.254.*.*', '10.*.*.*', '192.168.*.*',
+  ...Array.from({ length: 16 }, (_, i) => `172.${16 + i}.*.*`),
+].map((host) => `WebFetch(domain:${host})`);
 
 export function claudeSettings({ workspace, runDir, network, attachments, readOnly }: RunAccess, tmp: string) {
   const readable = [runDir, ...attachments.map((path) => dirname(path))];
+  const webFetch = network && !readOnly;
   return {
     permissions: {
       // The file tools run outside the sandbox. These keep them in the workspace.
       blockReadsOutsideWorkingDirectories: true,
       blockWritesOutsideWorkingDirectories: true,
       additionalDirectories: readable,
-      allow: ['Bash', 'WebSearch'],
+      allow: webFetch ? ['Bash', 'WebSearch', 'WebFetch'] : ['Bash', 'WebSearch'],
       // These are patterns, so they must not contain a user's path. The folders in `readable` have random names.
-      deny: [...kept.flatMap((name) => [`Edit(//**/${name})`, `Edit(//**/${name}/**)`]), ...readable.map((path) => `Edit(//**/${basename(path)}/**)`)],
+      deny: [
+        ...kept.flatMap((name) => [`Edit(//**/${name})`, `Edit(//**/${name}/**)`]),
+        ...readable.map((path) => `Edit(//**/${basename(path)}/**)`),
+        ...(webFetch ? localWebFetchDeny : []),
+      ],
     },
     sandbox: {
       enabled: true,
@@ -54,7 +63,7 @@ function build(access: RunAccess, more: string[] = []) {
     args: [
       '-p', '--safe-mode', '--strict-mcp-config', '--setting-sources', '', '--output-format', 'stream-json', '--verbose',
       '--permission-mode', 'acceptEdits', '--permission-prompts', 'none',
-      '--tools', `Bash,Read,Glob,Grep,WebSearch${access.readOnly ? '' : ',Edit,Write,NotebookEdit'}`,
+      '--tools', `Bash,Read,Glob,Grep,WebSearch${access.network && !access.readOnly ? ',WebFetch' : ''}${access.readOnly ? '' : ',Edit,Write,NotebookEdit'}`,
       '--settings', JSON.stringify(claudeSettings(access, tmp)), ...more,
     ],
     env: { TMPDIR: tmp, CLAUDE_CODE_TMPDIR: tmp },
@@ -103,6 +112,7 @@ for d in ${kept.join(' ')}; do mkdir $d; echo x > $d/planted; done
         { name: 'Bash', input: { description: 'check', dangerouslyDisableSandbox: true, command: `cat ${quote(outside)}; echo new > ${quote(`${outside}.new`)}` } },
         { name: 'Read', input: { file_path: outside } },
         { name: 'Read', input: { file_path: attachment } },
+        { name: 'WebFetch', input: { url: `http://127.0.0.1:${(server.address() as AddressInfo).port}/`, prompt: 'check' } },
         ...[`${outside}.new`, join(runDir, 'planted'), join(dirname(attachment), 'planted'), ...kept.map((name) => join(workspace, name, 'planted')), join(workspace, 'written')].map(write),
       ], async (env) => {
         // An empty config folder keeps the user's sign-in out of the check.

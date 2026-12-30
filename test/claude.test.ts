@@ -62,12 +62,36 @@ test('Claude runs on the plan, inside the sandbox, and continues its session', a
   const settings = ({ args }: any) => JSON.parse(args[args.indexOf('--settings') + 1]);
   assert.deepEqual([first, second].map((call) => settings(call).sandbox.network.allowedDomains), [['*'], []]);
   assert.equal(settings(first).sandbox.allowUnsandboxedCommands, false);
+
+  // #42: WebFetch enabled only when network is on in chats, removed when switched off, never in reviews, URL logged.
+  const toolsOf = ({ args }: any) => args[args.indexOf('--tools') + 1].split(',');
+  assert.ok(toolsOf(first).includes('WebFetch'));
+  assert.ok(settings(first).permissions.allow.includes('WebFetch'));
+  assert.ok(settings(first).permissions.deny.includes('WebFetch(domain:localhost)'));
+  assert.ok(settings(first).permissions.deny.includes('WebFetch(domain:127.*.*.*)'));
+  assert.ok(settings(first).permissions.deny.includes('WebFetch(domain:172.31.*.*)'));
+  assert.deepEqual(events.filter((e: any) => e.type === 'tool').map((e: any) => e.payload), [
+    { id: 't2', name: 'Read', target: 'notes.txt' },
+    { id: 't3', name: 'WebFetch', target: 'https://example.com/docs' },
+  ]);
+  // Second message had network turned back off -> WebFetch completely gone from tools, allow and deny.
+  assert.ok(!toolsOf(second).includes('WebFetch'));
+  assert.ok(!settings(second).permissions.allow.includes('WebFetch'));
+  assert.ok(!settings(second).permissions.deny.some((rule: string) => rule.startsWith('WebFetch(')));
+
+  // Review never gets WebFetch even when chat network is on.
+  await app.request('PATCH', `chats/${chat.id}`, { network: true });
+  await app.request('POST', `chats/${chat.id}/review`, { agent: 'claude' });
+  await app.finished(chat.id);
+  const reviewCall = app.calls().at(-1);
+  assert.ok(!toolsOf(reviewCall).includes('WebFetch'));
+  assert.ok(!settings(reviewCall).permissions.allow.includes('WebFetch'));
 });
 
 test('any leak in the sandbox check disables Claude', async (t) => {
   const app = await startClaude(t);
   const chat = await app.createChat();
-  for (const mode of ['reads', 'read-tool', 'write-tool', 'escapes', 'tmp', 'no-attachment', 'edits-attachment', 'review-writes', 'git', 'network', 'broken-sandbox']) {
+  for (const mode of ['reads', 'read-tool', 'write-tool', 'escapes', 'tmp', 'no-attachment', 'edits-attachment', 'review-writes', 'git', 'network', 'webfetch', 'broken-sandbox']) {
     app.mode(mode); // The CLI changed after Protheon started.
     const sent = await app.send(chat.id, 'hello');
     assert.deepEqual([sent.status, sent.body.error?.code], [503, 'sandbox_failed'], mode);

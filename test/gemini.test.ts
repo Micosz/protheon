@@ -4,6 +4,7 @@ import { delimiter, join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { createGemini } from '../src/gemini.ts';
+import { createGeminiParser } from '../src/gemini-output.ts';
 import { startServer } from '../src/server.ts';
 import { fakeCodex } from './fake-agent.ts';
 import { client, tempFolder, testOptions } from './helper.ts';
@@ -125,4 +126,16 @@ test('the models come from the CLI, one for all its effort levels', async (t) =>
   assert.deepEqual((await app.request('GET', 'models')).body.gemini.map((model: any) => [model.id, model.family, model.version, model.efforts]), [
     ['gemini-4-neon', 'Neon', '4', ['low', 'high', 'xhigh']], ['gemini-3.8-flash', 'Flash', '3.8', ['low']], ['other-one', 'Other One', '', []],
   ]);
+});
+
+test('Gemini read_url emits a WebFetch tool event with its URL', () => {
+  const parse = createGeminiParser();
+  const events = parse({
+    event: 'step_update',
+    step_update: {
+      conversation_id: 'c1', step_index: 1, state: 'ACTIVE', step_type: 'tool', tool_name: 'read_url',
+      tool_info: { parameters: { url: 'https://example.com/page' } },
+    },
+  });
+  assert.deepEqual(events, [{ type: 'tool', payload: { id: 'c1/1', name: 'WebFetch', target: 'https://example.com/page' } }]);
 });
