@@ -1111,17 +1111,22 @@ let libraryRequest = 0;
 let librarySearchTimer = 0;
 
 function drawLibraryTypes() {
-  $('library-types').replaceChildren(...libraryTypes.map(([value, label]) => {
-    const button = element('button', { type: 'button', textContent: label });
-    button.setAttribute('aria-pressed', libraryState.type === value);
-    button.addEventListener('click', guard(() => {
-      if (libraryState.type === value) return;
-      libraryState.type = value;
-      drawLibraryTypes();
-      return loadLibrary(true);
+  if (!$('library-types').childElementCount) {
+    $('library-types').replaceChildren(...libraryTypes.map(([value, label]) => {
+      const button = element('button', { type: 'button', textContent: label });
+      button.dataset.type = value;
+      button.addEventListener('click', guard(() => {
+        if (libraryState.type === value) return;
+        libraryState.type = value;
+        drawLibraryTypes();
+        return loadLibrary(true);
+      }));
+      return button;
     }));
-    return button;
-  }));
+  }
+  for (const button of $('library-types').children) {
+    button.setAttribute('aria-pressed', libraryState.type === button.dataset.type);
+  }
 }
 
 function libraryRow(item) {
@@ -1138,6 +1143,7 @@ function libraryRow(item) {
     element('small', { textContent: whenOf(item.at) }),
     ...(item.missing ? [element('small', { className: 'library-missing', textContent: 'Moved or deleted' })] : []));
   const openBtn = element('button', { type: 'button', className: item.missing ? 'library-open missing' : 'library-open' }, info, about);
+  openBtn.dataset.key = `${item.workspace}\0${item.path}`;
   openBtn.addEventListener('click', guard(async () => {
     await openChat(item.chatId);
     if (!item.missing && current?.chat.id === item.chatId) await openFile(item.path);
@@ -1149,6 +1155,46 @@ function libraryRow(item) {
     row.append(finder);
   }
   return row;
+}
+
+async function refreshLibrary() {
+  const request = ++libraryRequest;
+  const pages = Math.max(1, libraryState.page);
+  const seen = new Set();
+  const items = [];
+  let more = false;
+  let loadedPages = pages;
+  try {
+    for (let page = 1; page <= pages; page++) {
+      const data = await api('GET', `library?q=${encode(libraryState.q)}&type=${encode(libraryState.type)}&page=${page}`);
+      if (request !== libraryRequest || $('library').hidden) return;
+      for (const item of data.files) {
+        const key = `${item.workspace}\0${item.path}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        items.push(item);
+      }
+      more = data.more;
+      if (!more) { loadedPages = page; break; }
+    }
+    if (request !== libraryRequest || $('library').hidden) return;
+    const top = $('library').scrollTop;
+    const focused = $('library-list').contains(document.activeElement) && document.activeElement.dataset.key;
+    libraryState.page = loadedPages;
+    libraryState.seen = seen;
+    libraryState.items = items;
+    libraryState.more = more;
+    $('library-list').replaceChildren(...items.map(libraryRow));
+    $('library-more').hidden = !more;
+    $('library-empty').hidden = items.length > 0;
+    $('library-empty').textContent = libraryState.q || libraryState.type !== 'all'
+      ? 'No files match this filter'
+      : 'No files created by agents yet';
+    $('library').scrollTop = top;
+    if (focused) [...$('library-list').querySelectorAll('.library-open')].find((button) => button.dataset.key === focused)?.focus({ preventScroll: true });
+  } finally {
+    if (request === libraryRequest) $('library-more').disabled = false; // A load that this one replaced had turned it off.
+  }
 }
 
 async function loadLibrary(reset = false) {
@@ -1250,7 +1296,10 @@ function listen(after) {
   stream.onmessage = guard(async ({ data }) => {
     const event = JSON.parse(data);
     if (event.chatId !== current?.chat.id) {
-      if (event.type === 'status') await loadChats();
+      if (event.type === 'status') {
+        await loadChats();
+        if (!$('library').hidden && !['queued', 'running'].includes(event.payload.status)) guardQuietly(refreshLibrary)();
+      }
       return;
     }
     if (event.type === 'delta') {
@@ -1639,7 +1688,7 @@ async function deleteChat({ id, title, projectId }) {
   if (current?.chat.id === id) await goHome(projectOf({ projectId }));
   else {
     await loadChats();
-    if (!$('library').hidden) await loadLibrary(true);
+    if (!$('library').hidden) await refreshLibrary();
   }
 }
 $('delete').addEventListener('click', guard(() => deleteChat(current.chat)));
@@ -1892,6 +1941,7 @@ document.addEventListener('visibilitychange', guard(async () => {
   else {
     await loadChats();
     await listenFromNow();
+    if (!$('library').hidden) await refreshLibrary();
   }
 }));
 
