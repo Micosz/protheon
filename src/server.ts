@@ -194,9 +194,9 @@ export async function startServer(options: ServerOptions) {
     if (!chat) throw new AppError(404, 'not_found', 'This chat was not found');
     return { ...chat, network: Boolean(chat.network), starred: Boolean(chat.starred), workspaceMissing: !existsSync(chat.workspace) };
   };
-  type ProjectRow = { id: string; name: string; workspace: string; instructions: string; agent: AgentName | null; links: string };
-  const projectColumns = 'id, name, workspace, instructions, agent, links';
-  const showProject = ({ links, ...project }: ProjectRow) => ({ ...project, links: savedLinks(links).map((path) => ({ path, missing: !existsSync(path) })) });
+  type ProjectRow = { id: string; name: string; workspace: string; instructions: string; agent: AgentName | null; links: string; autoStart: number };
+  const projectColumns = 'id, name, workspace, instructions, agent, links, auto_start AS autoStart';
+  const showProject = ({ links, autoStart, ...project }: ProjectRow) => ({ ...project, autoStart: Boolean(autoStart), links: savedLinks(links).map((path) => ({ path, missing: !existsSync(path) })) });
   const findProject = (id: unknown) => {
     const project = typeof id === 'string' && db.get<ProjectRow>(`SELECT ${projectColumns} FROM projects WHERE id = ?`, id);
     if (!project) throw new AppError(404, 'not_found', 'This project was not found');
@@ -213,10 +213,10 @@ export async function startServer(options: ServerOptions) {
     if (typeof value !== 'string') throw bad('That folder is not valid');
     return checkWorkspace(value, rules);
   };
-  type NewProject = { id: string; name: string; instructions: string; agent: AgentName | null; links: string[] };
+  type NewProject = { id: string; name: string; instructions: string; agent: AgentName | null; links: string[]; autoStart: boolean };
   const addProject = (project: NewProject, workspace: string) => {
-    db.run('INSERT INTO projects (id, name, workspace, instructions, agent, links, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
-      project.id, project.name, workspace, project.instructions, project.agent, JSON.stringify(project.links), Date.now());
+    db.run('INSERT INTO projects (id, name, workspace, instructions, agent, links, auto_start, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+      project.id, project.name, workspace, project.instructions, project.agent, JSON.stringify(project.links), project.autoStart ? 1 : 0, Date.now());
     return showProject(findProject(project.id));
   };
   /** Projects whose repository is being copied, or was. Kept by project ID until Protheon closes. */
@@ -280,8 +280,8 @@ export async function startServer(options: ServerOptions) {
         .map((row) => ({ ...row, paused: Boolean(row.paused) })),
       proposals: db.all<{
         id: string; runId: string; title: string; prompt: string; agent: AgentName;
-        status: 'pending' | 'started' | 'dismissed'; taskChatId: string | null; createdAt: number;
-      }>(`SELECT id, run_id AS runId, title, prompt, agent, status, task_chat_id AS taskChatId, created_at AS createdAt
+        status: 'pending' | 'started' | 'dismissed'; reason: string | null; taskChatId: string | null; createdAt: number;
+      }>(`SELECT id, run_id AS runId, title, prompt, agent, status, reason, task_chat_id AS taskChatId, created_at AS createdAt
           FROM task_proposals WHERE chat_id = ? ORDER BY rowid`, id),
       tasks: chat.role === 'coordinator' ? listSubtasks(db, id) : [],
       events,
@@ -297,7 +297,7 @@ export async function startServer(options: ServerOptions) {
     const [, , kind, id, action] = url.pathname.split('/');
     const route = `${req.method} ${[kind, id && ':id', action].filter(Boolean).join('/')}`;
 
-    const always = ['POST status', 'PUT settings', 'PATCH settings', 'POST lease/:id', 'POST runs/:id/stop'];
+    const always = ['POST status', 'PUT settings', 'PATCH settings', 'POST lease/:id', 'POST runs/:id/stop', 'POST projects/:id/stop'];
     const choosing = lease.state().state === 'choose' && route === 'POST backups/:id';
     if (req.method !== 'GET' && !always.includes(route) && !choosing) lease.assertWritable();
 
@@ -446,9 +446,11 @@ export async function startServer(options: ServerOptions) {
         return reply(200, { projects: db.all<ProjectRow>(`SELECT ${projectColumns} FROM projects ORDER BY rowid`).map(showProject) });
       case 'POST projects': {
         const body = await readJson(req);
+        if (body.autoStart !== undefined && typeof body.autoStart !== 'boolean') throw bad('That automatic start setting is not valid');
         const project = {
           id: randomUUID(), name: readTitle(body.name, 'project'), instructions: readInstructions(body.instructions ?? ''),
           agent: readProjectAgent(body.agent ?? null), links: readLinks(body.links ?? [], [], rules),
+          autoStart: body.autoStart ?? true,
         };
         if (body.repository) {
           if (body.workspace) throw bad('Choose a folder or a GitHub repository, not both');
@@ -476,10 +478,16 @@ export async function startServer(options: ServerOptions) {
         // An unchanged folder is not checked, so the rest can be saved while it is missing.
         const workspace = body.workspace === undefined || body.workspace === project.workspace ? project.workspace : readWorkspace(body.workspace, project.id);
         const agent = body.agent === undefined ? project.agent : readProjectAgent(body.agent);
+        if (body.autoStart !== undefined && typeof body.autoStart !== 'boolean') throw bad('That automatic start setting is not valid');
+        const autoStart = body.autoStart === undefined ? Boolean(project.autoStart) : body.autoStart;
         const saved = savedLinks(project.links);
         const links = body.links === undefined ? saved : readLinks(body.links, saved, rules);
-        db.run('UPDATE projects SET name = ?, workspace = ?, instructions = ?, agent = ?, links = ? WHERE id = ?', name, workspace, instructions, agent, JSON.stringify(links), project.id);
+        db.run('UPDATE projects SET name = ?, workspace = ?, instructions = ?, agent = ?, links = ?, auto_start = ? WHERE id = ?', name, workspace, instructions, agent, JSON.stringify(links), autoStart ? 1 : 0, project.id);
         return reply(200, { project: showProject(findProject(project.id)) });
+      }
+      case 'POST projects/:id/stop': {
+        const project = findProject(id);
+        return reply(202, { stopped: runner.stopProject(project.id) });
       }
       case 'DELETE projects/:id': // Its chats stay, outside any project.
         db.run('DELETE FROM projects WHERE id = ?', findProject(id).id);

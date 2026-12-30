@@ -22,6 +22,31 @@ if (process.argv[2] === 'heartbeat') {
   if (request.includes('[inspect]')) text(JSON.stringify({ args: process.argv.slice(2), env: process.env, cwd: process.cwd(), prompt }));
   else if (request.includes('[propose-bad]')) {
     text('Here are the tasks:\n\n```protheon-tasks\n{not valid json\n```');
+  } else if (request.includes('[propose-4]')) {
+    text('Four tasks:\n\n```protheon-tasks\n' + JSON.stringify([
+      { title: 'Task 1', prompt: 'Do task 1 [propose-on-report]' },
+      { title: 'Task 2', prompt: 'Do task 2' },
+      { title: 'Task 3', prompt: 'Do task 3' },
+      { title: 'Task 4', prompt: 'Do task 4' },
+    ]) + '\n```');
+  } else if (request.includes('[Sub-task report]') && request.includes('[propose-on-report]')) {
+    text('Summary with follow-up proposal:\n\n```protheon-tasks\n' + JSON.stringify([
+      { title: 'Loop task', prompt: 'Must never auto-start' },
+    ]) + '\n```');
+  } else if (request.includes('[propose-extra]')) {
+    text('Two tasks:\n\n```protheon-tasks\n' + JSON.stringify([
+      { title: 'Paid task 1', prompt: '[extra-usage] first', agent: 'claude' },
+      { title: 'Paid task 2', prompt: '[slow] second', agent: 'claude' },
+    ]) + '\n```');
+  } else if (request.includes('[propose-slow]')) {
+    text('Slow tasks:\n\n```protheon-tasks\n' + JSON.stringify([
+      { title: 'Slow task 1', prompt: '[slow] work 1' },
+      { title: 'Slow task 2', prompt: '[slow] work 2' },
+    ]) + '\n```');
+  } else if (request.includes('[extra-usage]')) {
+    say({ type: 'item.completed', item: { id: 'extra_1', type: 'extra_usage', message: 'using extra usage' } });
+    await sleep(300);
+    text('finished despite extra usage');
   } else if (request.includes('[propose]')) {
     text('I broke this into two tasks.\n\n```protheon-tasks\n' + JSON.stringify([
       { title: 'Fix export button', prompt: 'Update the export button in app.js' },

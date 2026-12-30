@@ -218,6 +218,10 @@ ALTER TABLE attachments ADD COLUMN queued_id TEXT REFERENCES queued_messages(id)
 ALTER TABLE chats ADD COLUMN closed_at INTEGER;
 ALTER TABLE runs ADD COLUMN origin TEXT NOT NULL DEFAULT 'user' CHECK (origin IN ('user', 'report', 'schedule'));
 ALTER TABLE queued_messages ADD COLUMN origin TEXT NOT NULL DEFAULT 'user' CHECK (origin IN ('user', 'report'));
+`, `
+ALTER TABLE projects ADD COLUMN auto_start INTEGER NOT NULL DEFAULT 1 CHECK (auto_start IN (0, 1));
+ALTER TABLE task_proposals ADD COLUMN reason TEXT;
+ALTER TABLE runs ADD COLUMN unattended INTEGER NOT NULL DEFAULT 0 CHECK (unattended IN (0, 1));
 `];
 
 function inTransaction<T>(sql: DatabaseSync, work: () => T): T {
