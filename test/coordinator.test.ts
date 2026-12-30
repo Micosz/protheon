@@ -172,14 +172,13 @@ test('sub-tasks report back to coordinator, batch close completions, group by st
   assert.equal(whileWorking.tasks.find((task: any) => task.id === t2.id).group, 'working');
 
   // Follow-up from coordinator forwards to busy sub-task t2 and queues via #63.
-  await app.send(coord.id, `[forward:${t2.id}]`, { agent: 'codex' });
-  await app.finished(coord.id);
+  await app.send(coord.id, `[forward:${t2.id}]`, { queue: true, agent: 'codex' }); // A report can be running at any moment.
   const t2Queued = await app.until(t2.id, (d) => d.queued.length === 1 || d.runs.length >= 3);
   assert.ok(t2Queued.queued.length === 1 || t2Queued.runs.length >= 3);
 
   // Also add a failed sub-task and a pending proposal before restart.
-  await app.send(coord.id, '[propose]', { agent: 'codex' });
-  const moreProposals = await app.finished(coord.id);
+  await app.send(coord.id, '[propose]', { queue: true, agent: 'codex' });
+  const moreProposals = await app.until(coord.id, (d) => d.proposals.filter((p: any) => p.status === 'pending').length >= 2);
   const pendingBefore = moreProposals.proposals.filter((p: any) => p.status === 'pending').length;
   assert.ok(pendingBefore >= 2);
   const t3 = (await app.request('POST', `proposals/${moreProposals.proposals.find((p: any) => p.status === 'pending').id}/start`, { prompt: '[fail]' })).body.chat;
