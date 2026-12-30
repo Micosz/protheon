@@ -136,11 +136,8 @@ meter::-webkit-meter-optimum-value { background: var(--ink); }
 [data-page=chat] #bar { background: color-mix(in srgb, var(--ground) 76%, transparent); backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px); border-bottom: 1px solid color-mix(in srgb, var(--rule) 65%, transparent); }
 [data-page=home] #bar { pointer-events: none; }
 [data-page=home] #bar > * { pointer-events: auto; }
-:is([data-page=home], [data-page=work]) #show-nav { background: var(--ground); color: var(--ink); }
 /* The side bar and the page move as one. A closed side bar comes out over the page when the mouse touches the left edge. */
-#nav, #desk, #bar, #show-nav { transition: .48s var(--ease-spring); transition-property: translate, margin-left, padding-left, opacity, visibility, box-shadow, background-color, border-color; }
-#show-nav { margin-left: -46px; opacity: 0; visibility: hidden; }
-.nav-closed #show-nav { margin-left: 0; opacity: 1; visibility: visible; }
+#nav, #desk, #bar { transition: .48s var(--ease-spring); transition-property: translate, margin-left, padding-left, opacity, visibility, box-shadow, background-color, border-color; }
 .nav-closed #nav { translate: -100% 0; visibility: hidden; }
 .nav-closed #desk { margin-left: 0; }
 .native .nav-closed #bar { padding-left: 84px; }
@@ -524,10 +521,9 @@ input[type=radio], input[type=checkbox] { accent-color: var(--water); }
 }
 @media (max-width: 860px) {
   :root { --nav: min(300px, 86vw); }
-  body:not(.nav-open) #nav { translate: -100% 0; visibility: hidden; }
+  body:not(.nav-open, .nav-peek) #nav { translate: -100% 0; visibility: hidden; }
   body.nav-open #nav { translate: 0 0; visibility: visible; box-shadow: 0 0 60px var(--shade); }
   #desk { margin-left: 0; }
-  #show-nav { margin-left: 0; opacity: 1; visibility: visible; }
   #edge { display: block; }
   .native #bar { padding-left: 84px; }
 }
