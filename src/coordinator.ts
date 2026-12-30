@@ -3,7 +3,7 @@ import { agentNames, type AgentName } from './agent.ts';
 export type ProposedTask = { title: string; prompt: string; agent: AgentName };
 
 const MAX_PROPOSALS = 20;
-const FENCE = /```protheon-tasks\s*\r?\n([\s\S]*?)```/;
+const FENCE = /```protheon-tasks[^\S\n]*\n([\s\S]*?)\n[^\S\n]*```/; // Instructions can hold fences of their own, but never at the start of a line.
 
 export function coordinatorPrompt(defaultAgent: AgentName): string {
   return `\n\nYou are the coordinator for this project. You have read-only access to the project folder and cannot edit files directly.

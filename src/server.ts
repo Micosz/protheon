@@ -405,6 +405,7 @@ export async function startServer(options: ServerOptions) {
         const starred = body.starred ?? chat.starred;
         if (typeof starred !== 'boolean') throw bad('The star setting is not valid');
         const projectId = body.projectId === undefined ? chat.projectId : body.projectId === null ? null : findProject(body.projectId).id;
+        if (chat.role !== 'chat' && projectId !== chat.projectId) throw bad("This chat belongs to its project and can't be moved");
         let { workspace } = chat;
         if (body.workspace !== undefined) {
           const used = db.get('SELECT 1 FROM runs WHERE chat_id = ?', chat.id);
