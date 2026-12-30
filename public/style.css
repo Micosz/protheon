@@ -443,6 +443,13 @@ article > footer small { margin-left: auto; color: var(--faint); font-size: .8re
 #limit-switch { margin-left: 8px; }
 #limit-close { position: absolute; top: 0; right: 0; }
 #attached { display: flex; flex-wrap: wrap; gap: 6px; }
+#queue { margin-bottom: 6px; padding: 6px 10px; border-radius: 12px; background: var(--soft); font-size: .85rem; }
+.queue-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 4px; color: var(--faint); font-weight: 600; }
+.queue-list { display: grid; gap: 4px; }
+.queue-list li { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.queue-agent { padding: 1px 8px; border-radius: 99px; background: var(--rule); font-size: .78rem; font-weight: 600; }
+.queue-text { flex: 1; min-width: 8rem; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.queue-problem { flex-basis: 100%; color: var(--bad); font-size: .8rem; }
 #attached li { display: flex; align-items: center; gap: 4px; margin: 2px; padding-left: 12px; background: var(--soft); border-radius: 99px; font-size: .87rem; overflow-wrap: anywhere; transition: opacity .26s var(--ease-silk), scale .3s var(--ease-spring), background-color var(--dur-fast) var(--ease-silk); }
 @starting-style { #attached li { opacity: 0; scale: .92; } }
 #attached button { min-height: 28px; padding: 0 10px; border: 0; }

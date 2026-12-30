@@ -103,7 +103,8 @@ export function createBackups(options: { db: Db; dataDir: string; deviceName?: s
         copy.exec(`
           PRAGMA foreign_keys = ON;
           DELETE FROM run_events; DELETE FROM agent_state; DELETE FROM settings;
-          DELETE FROM attachments WHERE run_id IS NULL;
+          DELETE FROM attachments WHERE run_id IS NULL OR queued_id IS NOT NULL;
+          DELETE FROM queued_messages;
           UPDATE runs SET before_snapshot = NULL, after_snapshot = NULL, pid = NULL, pid_started = NULL;
           UPDATE runs SET status = 'failed', error_code = 'interrupted', error_message = 'This backup was made while the task was running' WHERE status IN ('queued', 'running');
           CREATE TABLE backup_info (id TEXT, parent_id TEXT, device_id TEXT, device_name TEXT, created_at INTEGER) STRICT;`);

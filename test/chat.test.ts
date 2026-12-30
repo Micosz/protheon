@@ -105,7 +105,7 @@ test('stop ends a stubborn agent and its children, and keeps partial text', asyn
   const { body: { runId } } = await app.send(chat.id, '[stubborn]');
   await app.until(chat.id, beating(chat.workspace));
   assert.equal((await app.request('DELETE', `chats/${chat.id}`)).body.error.code, 'run_active');
-  assert.equal((await app.send(chat.id, 'another')).body.error.code, 'run_active');
+  assert.equal((await app.request('POST', `chats/${chat.id}/review`, { agent: 'claude' })).body.error.code, 'run_active');
   assert.equal((await app.request('POST', `runs/${runId}/stop`)).status, 202);
   const data = await app.finished(chat.id);
   assert.equal(data.runs[0].status, 'stopped');
