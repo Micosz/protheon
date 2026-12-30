@@ -1690,6 +1690,13 @@ async function deleteChat({ id, title, projectId }) {
   }
 }
 $('delete').addEventListener('click', guard(() => deleteChat(current.chat)));
+$('export-md').addEventListener('click', () => {
+  if (!current) return;
+  const link = element('a', { href: `/api/chats/${current.chat.id}/export`, download: '' });
+  document.body.append(link);
+  link.click();
+  link.remove();
+});
 $('menu').addEventListener('click', (event) => { if (event.target.closest('button')) $('menu').open = false; });
 document.addEventListener('pointerdown', (event) => { if (!$('menu').contains(event.target)) $('menu').open = false; });
 

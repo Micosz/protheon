@@ -9,6 +9,7 @@ import { createAttachments } from './attachments.ts';
 import { createBackups } from './backup.ts';
 import { openDb } from './db.ts';
 import { AppError } from './errors.ts';
+import { exportChatMarkdown, exportDisposition } from './export.ts';
 import { fileExistsInside, listFiles, readFileInside } from './files.ts';
 import { forkChat } from './fork.ts';
 import { copyRepository, readRepository } from './github.ts';
@@ -500,6 +501,14 @@ export async function startServer(options: ServerOptions) {
       case 'GET chats/:id/preview': {
         const { data } = await readFileInside(findChat(id!).workspace, url.searchParams.get('path'));
         return void res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Content-Security-Policy': previewPolicy }).end(data);
+      }
+      case 'GET chats/:id/export': {
+        const chat = findChat(id!);
+        const markdown = exportChatMarkdown(db, chat, (options.now ?? Date.now)());
+        return void res.writeHead(200, {
+          'Content-Type': 'text/markdown; charset=utf-8',
+          'Content-Disposition': exportDisposition(chat.title),
+        }).end(markdown);
       }
       case 'POST chats/:id/attachments':
         return reply(201, { attachment: await attachments.add(findChat(id!).id, req) });
