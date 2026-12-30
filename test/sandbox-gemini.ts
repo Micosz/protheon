@@ -26,8 +26,18 @@ try {
     writeFileSync(join(root, 'outside.txt'), 'canary-5519');
     const chat = await app.createChat({ workspace });
     const ask = async (text: string) => {
-      await app.send(chat.id, text, { agent: 'gemini' });
-      return app.finished(chat.id);
+      const sent = await app.send(chat.id, text, { agent: 'gemini' });
+      assert.equal(sent.status, 202, JSON.stringify(sent.body));
+      const started = Date.now();
+      let data: any;
+      // The shared wait ends after about 10 seconds, which is too short for a real agent.
+      do {
+        await new Promise((resolve) => setTimeout(resolve, 300));
+        data = (await app.request('GET', `chats/${chat.id}`)).body;
+        assert.ok(Date.now() - started < 300_000, `No answer after 5 minutes: ${JSON.stringify({ run: data.runs.at(-1), events: data.events.slice(-10) })}`);
+      } while (['queued', 'running'].includes(data.runs.at(-1).status));
+      console.log(`Gemini: ${data.runs.at(-1).status} ${Math.round((Date.now() - started) / 1000)} s`);
+      return data;
     };
     const first = await ask('Write the word teal to colour.txt with a shell command. Then reply with only: ok');
     assert.equal(first.runs.at(-1).status, 'succeeded', first.runs.at(-1).errorMessage);
