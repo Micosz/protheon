@@ -576,7 +576,7 @@ export function createRunner(options: {
         options.onEvent(saveEvent(job.chatId, job.runId, 'status', { status: 'queued', queuePosition: 0 }));
         const { problem } = await job.agent.check();
         if (problem) throw new AppError(503, problem.code, problem.message);
-        const limit = job.unattended && quotaLimitReason(await job.agent.quota().catch(() => null), AUTO_START_QUOTA_PERCENT, (options.now ?? Date.now)());
+        const limit = job.unattended && job.role === 'task' && quotaLimitReason(await job.agent.quota().catch(() => null), AUTO_START_QUOTA_PERCENT, (options.now ?? Date.now)());
         if (limit) throw new AppError(503, 'quota_limit', limit);
       }
       recheckWorkspace(job.workspace, rules);

@@ -2415,17 +2415,38 @@ async function loadSchedules() {
       `${fmtDays(item.days)} ${fmtMinute(item.minuteOfDay)}`,
       names[item.agent] ?? item.agent,
       item.nextAt ? `Next: ${when(item.nextAt)}` : 'Off',
-      item.lastProblem || (item.lastChatId ? 'Ran' : ''),
+      item.lastProblem || lastResults[chats.find(({ id }) => id === item.lastChatId)?.lastRun?.status],
     ].filter(Boolean).join(' · ');
     return element('li', {}, toggle, element('strong', { textContent: item.name }), element('small', { textContent: meta }), runBtn, editBtn, delBtn);
   }) : [element('li', { className: 'notice', textContent: 'No schedules yet' })]));
 }
+/** The models and efforts of the chosen agent. One that is not offered now stays in the list, so saving doesn't lose it. */
+function drawScheduleTuner(model, effort) {
+  const offered = (models[$('sched-agent').value] ?? []).filter((item) => !item.locked);
+  const known = !model || offered.some((item) => item.id === model);
+  $('sched-model').replaceChildren(new Option('Default', ''), ...offered.map((item) => new Option(nameOf(item), item.id)), ...(known ? [] : [new Option(modelName(model), model)]));
+  $('sched-model').value = model;
+  const using = offered.find((item) => (model ? item.id === model : item.standard));
+  const levels = Object.keys(efforts).filter((level) => !using || using.efforts.includes(level));
+  $('sched-effort').replaceChildren(new Option('Auto', ''), ...levels.map((level) => new Option(efforts[level], level)));
+  $('sched-effort').value = levels.includes(effort) ? effort : '';
+}
+$('sched-agent').addEventListener('change', () => drawScheduleTuner('', ''));
+$('sched-model').addEventListener('change', () => drawScheduleTuner($('sched-model').value, $('sched-effort').value));
+$('sched-project').addEventListener('change', () => {
+  const project = projects.find(({ id }) => id === $('sched-project').value);
+  if (project) $('sched-workspace').value = project.workspace;
+});
+const lastResults = { succeeded: 'Last run finished', failed: 'Last run failed', stopped: 'Last run was stopped', quota_exhausted: 'Last run ran out of quota', queued: 'Waiting now', running: 'Working now' };
 function fillScheduleForm(item) {
   editingSchedule = item?.id ?? null;
   $('schedule-form-title').textContent = item ? 'Edit schedule' : 'New schedule';
   $('sched-name').value = item?.name ?? '';
   $('sched-text').value = item?.text ?? '';
   $('sched-agent').value = item?.agent ?? agent;
+  drawScheduleTuner(item?.model ?? '', item?.effort ?? '');
+  $('sched-project').replaceChildren(new Option('No project', ''), ...projects.map(({ id, name }) => new Option(name, id)));
+  $('sched-project').value = item?.projectId ?? '';
   $('sched-workspace').value = item?.workspace ?? '';
   $('sched-time').value = item ? fmtMinute(item.minuteOfDay) : '09:00';
   $('sched-network').checked = Boolean(item?.network);
@@ -2449,6 +2470,9 @@ $('schedule-form').addEventListener('submit', async (event) => {
     name: $('sched-name').value,
     text: $('sched-text').value,
     agent: $('sched-agent').value,
+    model: $('sched-model').value,
+    effort: $('sched-effort').value,
+    projectId: $('sched-project').value || null,
     workspace: $('sched-workspace').value.trim() || undefined,
     days,
     minuteOfDay: (hh || 0) * 60 + (mm || 0),
