@@ -185,6 +185,21 @@ CREATE TABLE new_messages (
 INSERT INTO new_messages SELECT * FROM messages ORDER BY rowid;
 DROP TABLE messages;
 ALTER TABLE new_messages RENAME TO messages;
+`, `
+ALTER TABLE chats ADD COLUMN role TEXT NOT NULL DEFAULT 'chat' CHECK (role IN ('chat', 'coordinator', 'task'));
+ALTER TABLE chats ADD COLUMN parent_chat_id TEXT REFERENCES chats(id) ON DELETE SET NULL;
+CREATE UNIQUE INDEX one_coordinator_per_project ON chats(project_id) WHERE role = 'coordinator';
+CREATE TABLE task_proposals (
+  id TEXT PRIMARY KEY,
+  chat_id TEXT NOT NULL REFERENCES chats(id) ON DELETE CASCADE,
+  run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+  title TEXT NOT NULL,
+  prompt TEXT NOT NULL,
+  agent TEXT NOT NULL CHECK (agent IN ('claude', 'codex', 'gemini')),
+  status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'started', 'dismissed')),
+  task_chat_id TEXT REFERENCES chats(id) ON DELETE SET NULL,
+  created_at INTEGER NOT NULL
+) STRICT;
 `];
 
 function inTransaction<T>(sql: DatabaseSync, work: () => T): T {

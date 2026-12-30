@@ -128,17 +128,26 @@ function iconButton(icon, title, ariaLabel, action) {
   return button;
 }
 
-/** The open project shows its chats. */
+/** The open project shows its chats. Clicking the project opens its main coordinator chat. */
+async function openProjectCoordinator(project) {
+  const { chat } = await api('POST', `projects/${project.id}/coordinator`);
+  if (project.agent && agents.some(({ name, available }) => name === project.agent && available)) {
+    agent = project.agent;
+    drawPickers();
+  }
+  await openChat(chat.id);
+}
 function projectsNode() {
   const open = current ? current.chat.projectId : draft.project;
   const add = element('button', { type: 'button', className: 'icon add', title: 'New project', ariaLabel: 'New project', textContent: '+', disabled: readOnly });
   add.addEventListener('click', () => editProject(null));
   return element('section', { className: 'projects' }, element('h2', {}, 'Projects', add), element('ul', {}, ...projects.map((project) => {
-    const mine = chats.filter((chat) => chat.projectId === project.id);
+    const mine = chats.filter((chat) => chat.projectId === project.id && chat.role !== 'coordinator');
+    const isCoord = current?.chat.projectId === project.id && current.chat.role === 'coordinator';
     const button = element('button', { type: 'button', ariaExpanded: String(project.id === open) }, $('case').content.cloneNode(true), element('span', { textContent: project.name }));
-    if (!current && project.id === open) button.setAttribute('aria-current', 'true');
+    if ((!current && project.id === open) || isCoord) button.setAttribute('aria-current', 'true');
     if (project.id !== open && mine.some((chat) => chat.active)) button.append(workingMark());
-    button.addEventListener('click', guard(() => goHome(project)));
+    button.addEventListener('click', guard(() => (readOnly ? goHome(project) : openProjectCoordinator(project))));
     return element('li', {}, button, iconButton('pencil', 'Edit project', `Edit “${project.name}”`, () => editProject(project)),
       ...(project.id === open && mine.length ? [element('ul', {}, ...mine.map(chatNode))] : []));
   })));
@@ -326,6 +335,39 @@ function answerNodes(run, events, messages) {
     })));
   }
   nodes.push(...fileNodes(run, events));
+  const proposals = (current.proposals ?? []).filter((p) => p.runId === run.id && p.status !== 'dismissed');
+  if (proposals.length) {
+    nodes.push(element('div', { className: 'proposals' }, ...proposals.map((proposal) => {
+      const titleInput = element('input', { type: 'text', value: proposal.title, maxLength: 200, disabled: readOnly || proposal.status !== 'pending', ariaLabel: 'Task title' });
+      const promptInput = element('textarea', { value: proposal.prompt, rows: 3, maxLength: 200_000, disabled: readOnly || proposal.status !== 'pending', ariaLabel: 'Task instructions' });
+      const agentSelect = element('select', { disabled: readOnly || proposal.status !== 'pending', ariaLabel: 'Agent' },
+        ...['claude', 'codex', 'gemini'].map((name) => new Option(names[name], name, false, proposal.agent === name)));
+      const controls = element('div', { className: 'proposal-actions' }, agentSelect);
+      if (proposal.status === 'pending') {
+        const startBtn = element('button', { type: 'button', className: 'primary', textContent: 'Start task', disabled: readOnly });
+        const dismissBtn = element('button', { type: 'button', className: 'quiet', textContent: 'Dismiss', disabled: readOnly });
+        startBtn.addEventListener('click', guard(async () => {
+          startBtn.disabled = true;
+          try {
+            await api('POST', `proposals/${proposal.id}/start`, { title: titleInput.value, prompt: promptInput.value, agent: agentSelect.value });
+            await openChat(current.chat.id);
+          } finally {
+            startBtn.disabled = readOnly;
+          }
+        }));
+        dismissBtn.addEventListener('click', guard(async () => {
+          await api('PATCH', `proposals/${proposal.id}`, { status: 'dismissed' });
+          await openChat(current.chat.id);
+        }));
+        controls.append(dismissBtn, startBtn);
+      } else if (proposal.taskChatId) {
+        const openBtn = element('button', { type: 'button', textContent: 'Open task' });
+        openBtn.addEventListener('click', guard(() => openChat(proposal.taskChatId)));
+        controls.append(openBtn);
+      }
+      return element('div', { className: 'proposal-card' }, titleInput, promptInput, controls);
+    })));
+  }
   const answer = messages.findLast((message) => message.author !== 'user');
   if (answer && !active(run)) {
     if (isSide(run)) nodes.push(element('p', { className: 'notice', textContent: 'The main task has not seen this. Files may have been changing while it was read.' }));

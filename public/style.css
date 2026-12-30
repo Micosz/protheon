@@ -388,6 +388,14 @@ article > .retry { margin-bottom: 14px; }
 .card:active:not(:disabled) { transform: translateY(-1px) scale(.992); background: color-mix(in srgb, var(--soft) 92%, transparent); }
 .card strong { font: 500 1.15rem/1.3 var(--serif); }
 .card span { color: var(--faint); font-size: .8rem; }
+.proposals { display: grid; gap: 10px; margin: 14px 0; }
+.proposal-card { display: grid; gap: 8px; padding: 14px 16px; border: 1px solid var(--rule); border-radius: 14px; background: color-mix(in srgb, var(--ground) 92%, transparent); }
+.proposal-card input { width: 100%; font-weight: 600; }
+.proposal-card textarea { width: 100%; padding: 8px 12px; border: 1px solid var(--edge); border-radius: 8px; background: var(--ground); resize: vertical; }
+.proposal-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.proposal-actions select { min-height: 32px; }
+.proposal-actions .primary { margin-left: auto; background: var(--pill); border-color: var(--pill); color: var(--on-pill); }
+.proposal-actions .primary:hover:not(:disabled) { background: var(--water); border-color: var(--water); color: var(--ground); }
 article > footer { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin-left: -8px; }
 article > footer small { margin-left: auto; color: var(--faint); font-size: .8rem; font-variant-numeric: tabular-nums; }
 
