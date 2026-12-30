@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import { startServer } from '../src/server.ts';
-import { createSnapshots } from '../src/snapshot.ts';
+import { createSnapshots, parseUnifiedDiff } from '../src/snapshot.ts';
 import { client, start, tempFolder, testOptions } from './helper.ts';
 
 test('a run lists its changes, and restoring them can be undone', async (t) => {
@@ -280,4 +280,171 @@ test('changes returns 404 when snapshots and run_files are gone for a non-empty 
     status: 200,
     body: { added: [], changed: [], deleted: [], skipped: [], restorable: false },
   });
+});
+
+test('parseUnifiedDiff keeps content lines starting with ---, +++ or @@ as data', () => {
+  const sample = [
+    'diff --git a/doc.txt b/doc.txt',
+    'index 1111111..2222222 100644',
+    '--- a/doc.txt',
+    '+++ b/doc.txt',
+    '@@ -1,4 +1,4 @@',
+    ' keep',
+    '--- old header-like',
+    '-@@ -9,9 +9,9 @@',
+    '+++ new header-like',
+    '+@@ -1,1 +1,1 @@',
+    ' tail',
+    '\\ No newline at end of file',
+  ].join('\n');
+  assert.deepEqual(parseUnifiedDiff(sample, 4), {
+    lines: [
+      { type: 'same', old: 1, new: 1, text: 'keep' },
+      { type: 'delete', old: 2, new: null, text: '-- old header-like' },
+      { type: 'delete', old: 3, new: null, text: '@@ -9,9 +9,9 @@' },
+      { type: 'add', old: null, new: 2, text: '++ new header-like' },
+      { type: 'add', old: null, new: 3, text: '@@ -1,1 +1,1 @@' },
+      { type: 'same', old: 4, new: 4, text: 'tail' },
+    ],
+    more: 0,
+  });
+});
+
+test('GET runs/:id/diff returns line diffs, edge cases, and rejects bad paths', async (t) => {
+  const app = await start(t);
+  const folder = join(app.root, 'work');
+  const outside = join(app.root, 'outside');
+  mkdirSync(folder, { recursive: true });
+  mkdirSync(outside, { recursive: true });
+  writeFileSync(join(outside, 'secret.txt'), 'TOP_SECRET_OUTSIDE');
+
+  // Plant hostile Git config and attributes in the workspace to prove they have no effect.
+  execFileSync('git', ['init', '-q'], { cwd: folder });
+  writeFileSync(join(folder, '.git/config'), `${readFileSync(join(folder, '.git/config'), 'utf8')}\n[diff "evil"]\n\ttextconv = touch pwned && cat\n`);
+  writeFileSync(join(folder, '.gitattributes'), '* binary diff=evil text eol=crlf\n');
+
+  const lines60 = Array.from({ length: 60 }, (_, i) => `line ${i + 1}`);
+  writeFileSync(join(folder, 'multi.txt'), `${lines60.join('\n')}\n`);
+  writeFileSync(join(folder, 'unchanged.txt'), 'stay\n');
+  writeFileSync(join(folder, 'gone.txt'), 'old one\nold two\n');
+  writeFileSync(join(folder, 'crlf.txt'), 'alpha\r\nbeta\r\ngamma');
+  writeFileSync(join(folder, 'script.sh'), '#!/bin/sh\necho ok\n');
+  writeFileSync(join(folder, 'odd "name"\\\n.txt'), 'before');
+  writeFileSync(join(folder, 'ชีต เรียน.txt'), 'บรรทัดหนึ่ง\n');
+  symlinkSync(join(outside, 'secret.txt'), join(folder, 'link'));
+  writeFileSync(join(folder, 'bin.dat'), Buffer.from([0x61, 0x00, 0x62]));
+  writeFileSync(join(folder, 'big.txt'), 'a'.repeat(1024 * 1024 + 10));
+  writeFileSync(join(folder, 'html.txt'), '<p>before</p>\n');
+
+  const chat = await app.createChat({ workspace: folder });
+  const mutate = [
+    "const fs = require('fs');",
+    "const m = fs.readFileSync('multi.txt', 'utf8').split('\\n'); m[0] = 'LINE 1'; m[49] = 'LINE 50'; fs.writeFileSync('multi.txt', m.join('\\n'));",
+    "fs.writeFileSync('added.txt', 'first\\nsecond\\n');",
+    "fs.unlinkSync('gone.txt');",
+    "fs.writeFileSync('crlf.txt', 'alpha\\r\\nBETA\\r\\ngamma');",
+    "fs.chmodSync('script.sh', 0o755);",
+    `fs.writeFileSync(${JSON.stringify('odd "name"\\\n.txt')}, 'after');`,
+    "fs.writeFileSync('ชีต เรียน.txt', 'บรรทัดหนึ่ง\\nบรรทัดสอง\\n');",
+    "fs.unlinkSync('link'); fs.symlinkSync('sub/target.txt', 'link');",
+    "fs.writeFileSync('bin.dat', Buffer.from([0x61, 0x00, 0x63]));",
+    "fs.writeFileSync('big.txt', 'small\\n');",
+    "fs.writeFileSync('html.txt', '<script>alert(1)</script>\\n');",
+    "fs.writeFileSync('long.txt', Array.from({length: 5200}, (_, i) => 'row ' + (i + 1)).join('\\n') + '\\n');",
+  ].join('\n');
+  const script64 = Buffer.from(mutate, 'utf8').toString('base64');
+  const { body: { runId: run1 } } = await app.send(chat.id, `[run] node -e "eval(Buffer.from('${script64}','base64').toString())"`);
+  await app.finished(chat.id);
+
+  // A second run modifies multi.txt again and adds another.txt; run1 must still show its original diff.
+  const { body: { runId: run2 } } = await app.send(chat.id, '[run] echo second-run > multi.txt; echo extra > another.txt');
+  await app.finished(chat.id);
+
+  const diffOf = (runId: string, path: string) => app.request('GET', `runs/${runId}/diff?path=${encodeURIComponent(path)}`);
+
+  // 1. Multi-hunk diff with 3 context lines and exact gap count (42 lines not shown between line 4 and line 47).
+  const multi = await diffOf(run1, 'multi.txt');
+  assert.equal(multi.status, 200);
+  assert.equal(multi.body.kind, 'text');
+  assert.equal(multi.body.more, 0);
+  assert.ok(!existsSync(join(folder, 'pwned')));
+  const gaps = multi.body.lines.filter((l: any) => l.type === 'gap').map((l: any) => l.text);
+  assert.deepEqual(gaps, ['42 lines not shown', '7 lines not shown']);
+  assert.deepEqual(multi.body.lines.slice(0, 5), [
+    { type: 'delete', old: 1, new: null, text: 'line 1' },
+    { type: 'add', old: null, new: 1, text: 'LINE 1' },
+    { type: 'same', old: 2, new: 2, text: 'line 2' },
+    { type: 'same', old: 3, new: 3, text: 'line 3' },
+    { type: 'same', old: 4, new: 4, text: 'line 4' },
+  ]);
+
+  // 2. Added and deleted files show all lines as + or -.
+  assert.deepEqual((await diffOf(run1, 'added.txt')).body, {
+    kind: 'text',
+    lines: [
+      { type: 'add', old: null, new: 1, text: 'first' },
+      { type: 'add', old: null, new: 2, text: 'second' },
+    ],
+    more: 0,
+  });
+  assert.deepEqual((await diffOf(run1, 'gone.txt')).body, {
+    kind: 'text',
+    lines: [
+      { type: 'delete', old: 1, new: null, text: 'old one' },
+      { type: 'delete', old: 2, new: null, text: 'old two' },
+    ],
+    more: 0,
+  });
+
+  // 3. CRLF and no trailing newline, Thai name, odd name with quotes/backslash/newline, and literal HTML.
+  assert.deepEqual((await diffOf(run1, 'crlf.txt')).body, {
+    kind: 'text',
+    lines: [
+      { type: 'same', old: 1, new: 1, text: 'alpha' },
+      { type: 'delete', old: 2, new: null, text: 'beta' },
+      { type: 'add', old: null, new: 2, text: 'BETA' },
+      { type: 'same', old: 3, new: 3, text: 'gamma' },
+    ],
+    more: 0,
+  });
+  assert.deepEqual((await diffOf(run1, 'odd "name"\\\n.txt')).body.lines, [
+    { type: 'delete', old: 1, new: null, text: 'before' },
+    { type: 'add', old: null, new: 1, text: 'after' },
+  ]);
+  assert.deepEqual((await diffOf(run1, 'ชีต เรียน.txt')).body.lines, [
+    { type: 'same', old: 1, new: 1, text: 'บรรทัดหนึ่ง' },
+    { type: 'add', old: null, new: 2, text: 'บรรทัดสอง' },
+  ]);
+  assert.deepEqual((await diffOf(run1, 'html.txt')).body.lines, [
+    { type: 'delete', old: 1, new: null, text: '<p>before</p>' },
+    { type: 'add', old: null, new: 1, text: '<script>alert(1)</script>' },
+  ]);
+
+  // 4. Permissions-only, symlink target (never following outside target), binary, >1 MB, and >5,000 lines.
+  assert.deepEqual((await diffOf(run1, 'script.sh')).body, { kind: 'mode', lines: [], more: 0 });
+  const linkDiff = await diffOf(run1, 'link');
+  assert.equal(linkDiff.status, 200);
+  assert.deepEqual(linkDiff.body.lines, [
+    { type: 'delete', old: 1, new: null, text: join(outside, 'secret.txt') },
+    { type: 'add', old: null, new: 1, text: 'sub/target.txt' },
+  ]);
+  assert.ok(!JSON.stringify(linkDiff.body).includes('TOP_SECRET_OUTSIDE'));
+  assert.deepEqual((await diffOf(run1, 'bin.dat')).body, { kind: 'binary', lines: [], more: 0 });
+  assert.deepEqual((await diffOf(run1, 'big.txt')).body, { kind: 'large', lines: [], more: 0 });
+  const longDiff = await diffOf(run1, 'long.txt');
+  assert.equal(longDiff.body.kind, 'text');
+  assert.equal(longDiff.body.lines.length, 5000);
+  assert.equal(longDiff.body.more, 200);
+
+  // 5. Path validation: traversal, unchanged file, missing query, and another run's file all return 404.
+  for (const badPath of ['../outside/secret.txt', 'unchanged.txt', 'another.txt', '']) {
+    assert.equal((await diffOf(run1, badPath)).status, 404);
+  }
+  assert.equal((await diffOf(run2, 'another.txt')).status, 200);
+
+  // 6. Expired snapshots return 404 with the standard message.
+  rmSync(join(app.options.dataDir, 'snapshots'), { recursive: true, force: true });
+  const expired = await diffOf(run1, 'multi.txt');
+  assert.equal(expired.status, 404);
+  assert.equal(expired.body.error.message, 'The file list of this task is gone');
 });
