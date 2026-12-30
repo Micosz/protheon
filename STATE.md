@@ -36,7 +36,7 @@ Protheon.app มีหน้าต่างของตัวเอง เลื
 
 ## เรื่องที่เปลี่ยนทีหลังยาก
 
-- ฐานข้อมูลเป็นรุ่น 12 แล้ว (รุ่น 6 เพิ่ม `runs.replaced_at` รุ่น 7 เพิ่ม `agent` และ `links` ของโปรเจ็ค รุ่น 8 เพิ่มคำถามแทรก รุ่น 9 เพิ่มตัวประสานงานโปรเจกต์และ `task_proposals` รุ่น 10 เพิ่ม `queued_messages` และ `attachments.queued_id` รุ่น 11 เพิ่ม `chats.closed_at`, `runs.origin`, `queued_messages.origin` รุ่น 12 เพิ่ม `projects.auto_start`, `task_proposals.reason`, `runs.unattended`) Protheon รุ่นก่อนหน้านี้เปิดข้อมูลชุดเดียวกันไม่ได้
+- ฐานข้อมูลเป็นรุ่น 13 แล้ว (รุ่น 6 เพิ่ม `runs.replaced_at` รุ่น 7 เพิ่ม `agent` และ `links` ของโปรเจ็ค รุ่น 8 เพิ่มคำถามแทรก รุ่น 9 เพิ่มตัวประสานงานโปรเจกต์และ `task_proposals` รุ่น 10 เพิ่ม `queued_messages` และ `attachments.queued_id` รุ่น 11 เพิ่ม `chats.closed_at`, `runs.origin`, `queued_messages.origin` รุ่น 12 เพิ่ม `projects.auto_start`, `task_proposals.reason`, `runs.unattended` รุ่น 13 เพิ่มตาราง `memory`) Protheon รุ่นก่อนหน้านี้เปิดข้อมูลชุดเดียวกันไม่ได้
 - Codex เปิด `/tmp` และ `/var/tmp` ไว้แม้อยู่ใน sandbox จึงปิดเองใน `permissionArgs` ห้ามเอาออก
 - โฟลเดอร์ที่มี `"` ในชื่อถูกปฏิเสธ เพราะ Codex ไม่ escape ตัวนี้ในกฎ sandbox ของ macOS
 - โฟลเดอร์สำรองห้ามซ้อนกับโฟลเดอร์งาน เพราะ AI จะอ่านแชตอื่นได้

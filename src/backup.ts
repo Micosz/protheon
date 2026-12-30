@@ -26,6 +26,7 @@ const tables = {
   messages: 'chat_id, seq, run_id, author, kind, text, partial, created_at',
   attachments: 'id, chat_id, run_id, name, size, created_at',
   task_proposals: 'id, chat_id, run_id, title, prompt, agent, status, reason, task_chat_id, created_at',
+  memory: 'id, text, updated_at',
 };
 
 export type Backups = ReturnType<typeof createBackups>;
@@ -200,7 +201,12 @@ export function createBackups(options: { db: Db; dataDir: string; deviceName?: s
         db.transaction(() => {
           db.run('DELETE FROM chats');
           db.run('DELETE FROM projects');
-          for (const [table, columns] of Object.entries(tables)) db.run(`INSERT INTO main.${table} (${columns}) SELECT ${columns} FROM backup.${table} ORDER BY rowid`);
+          const hasBackupMemory = Boolean(db.get('SELECT 1 FROM backup.memory'));
+          if (hasBackupMemory) db.run('DELETE FROM memory');
+          for (const [table, columns] of Object.entries(tables)) {
+            if (table === 'memory' && !hasBackupMemory) continue;
+            db.run(`INSERT INTO main.${table} (${columns}) SELECT ${columns} FROM backup.${table} ORDER BY rowid`);
+          }
         });
       } finally {
         db.run('DETACH backup');
@@ -212,7 +218,7 @@ export function createBackups(options: { db: Db; dataDir: string; deviceName?: s
     if ((await list())[0]?.id !== id) await backUp(); // The user went back in time, so this is the newest state now.
   }
 
-  const hasChanged = () => (setting('lastBackup') ? setting('lastBackupDigest') !== digest() : Boolean(db.get('SELECT 1 FROM chats UNION SELECT 1 FROM projects')));
+  const hasChanged = () => (setting('lastBackup') ? setting('lastBackupDigest') !== digest() : Boolean(db.get("SELECT 1 FROM chats UNION SELECT 1 FROM projects UNION SELECT 1 FROM memory WHERE text != ''")));
 
   /** Is there newer work from another device in the folder, and did this device change anything since? */
   async function compare(): Promise<{ choice: Choice | null; changed: boolean }> {

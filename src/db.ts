@@ -222,6 +222,12 @@ ALTER TABLE queued_messages ADD COLUMN origin TEXT NOT NULL DEFAULT 'user' CHECK
 ALTER TABLE projects ADD COLUMN auto_start INTEGER NOT NULL DEFAULT 1 CHECK (auto_start IN (0, 1));
 ALTER TABLE task_proposals ADD COLUMN reason TEXT;
 ALTER TABLE runs ADD COLUMN unattended INTEGER NOT NULL DEFAULT 0 CHECK (unattended IN (0, 1));
+`, `
+CREATE TABLE memory (
+  id INTEGER PRIMARY KEY CHECK (id = 1),
+  text TEXT NOT NULL,
+  updated_at INTEGER NOT NULL
+) STRICT;
 `];
 
 function inTransaction<T>(sql: DatabaseSync, work: () => T): T {

@@ -318,6 +318,17 @@ export async function startServer(options: ServerOptions) {
         }))));
       case 'GET skills':
         return reply(200, { skills: listSkills(options.home).map(({ name, description }) => ({ name, description })) });
+      case 'GET memory':
+        return reply(200, { text: db.get<{ text: string }>('SELECT text FROM memory WHERE id = 1')?.text ?? '' });
+      case 'PUT memory': {
+        const body = await readJson(req);
+        if (typeof body.text !== 'string') throw bad('Memory must be text');
+        if (body.text.length > 8000) throw bad('Memory can be up to 8,000 characters');
+        db.run(
+          'INSERT INTO memory (id, text, updated_at) VALUES (1, ?, ?) ON CONFLICT DO UPDATE SET text = excluded.text, updated_at = excluded.updated_at',
+          body.text, Date.now());
+        return reply(200, { text: body.text });
+      }
       case 'GET library': {
         const rawType = url.searchParams.get('type') ?? 'all';
         const type = rawType === '' ? 'all' : rawType;
