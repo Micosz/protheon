@@ -15,6 +15,9 @@ test('parseCoordinatorTasks validates proposals and falls back to plain text whe
     { title: 'B', prompt: 'Do B', agent: 'codex' },
   ]);
 
+  const fenced = parseCoordinatorTasks('Plan:\n```protheon-tasks\n[{"title":"A","prompt":"Add ```js\\nx\\n``` to it"}]\n```\nDone.', 'claude');
+  assert.deepEqual(fenced, { text: 'Plan:\nDone.', tasks: [{ title: 'A', prompt: 'Add ```js\nx\n``` to it', agent: 'claude' }] });
+
   const badJson = 'Answer:\n```protheon-tasks\n{broken\n```';
   assert.deepEqual(parseCoordinatorTasks(badJson, 'claude'), { text: badJson, tasks: [] });
 
@@ -52,6 +55,10 @@ test('project coordinator chat proposes editable sub-tasks, stays read-only, and
   const coordId = first.body.chat.id as string;
   const allChats = (await app.request('GET', 'chats')).body.chats;
   assert.ok(allChats.some((c: any) => c.id === existing.id));
+
+  const elsewhere = (await app.request('POST', 'projects', { name: 'Other' })).body.project;
+  assert.equal((await app.request('PATCH', `chats/${coordId}`, { projectId: elsewhere.id })).status, 400);
+  assert.equal((await app.request('PATCH', `chats/${coordId}`, { projectId: null })).status, 400);
 
   // Short question answers directly without creating proposals, and runs read-only.
   await app.send(coordId, '[inspect]', { agent: 'claude' });
@@ -119,7 +126,7 @@ test('sub-tasks report back to coordinator, batch close completions, group by st
   assert.equal(classifyTask({ closedAt: null, lastRunStatus: 'queued', lastAnswer: null, queuedCount: 0 }), 'queued');
 
   const root = tempFolder(t);
-  const options = { ...testOptions(root), reportBatchMs: 300 };
+  const options = { ...testOptions(root), reportBatchMs: 1500 };
   const folder = join(root, 'work');
   mkdirSync(folder);
   const server = await startServer(options);
@@ -165,14 +172,13 @@ test('sub-tasks report back to coordinator, batch close completions, group by st
   assert.equal(whileWorking.tasks.find((task: any) => task.id === t2.id).group, 'working');
 
   // Follow-up from coordinator forwards to busy sub-task t2 and queues via #63.
-  await app.send(coord.id, `[forward:${t2.id}]`, { agent: 'codex' });
-  await app.finished(coord.id);
+  await app.send(coord.id, `[forward:${t2.id}]`, { queue: true, agent: 'codex' }); // A report can be running at any moment.
   const t2Queued = await app.until(t2.id, (d) => d.queued.length === 1 || d.runs.length >= 3);
   assert.ok(t2Queued.queued.length === 1 || t2Queued.runs.length >= 3);
 
   // Also add a failed sub-task and a pending proposal before restart.
-  await app.send(coord.id, '[propose]', { agent: 'codex' });
-  const moreProposals = await app.finished(coord.id);
+  await app.send(coord.id, '[propose]', { queue: true, agent: 'codex' });
+  const moreProposals = await app.until(coord.id, (d) => d.proposals.filter((p: any) => p.status === 'pending').length >= 2);
   const pendingBefore = moreProposals.proposals.filter((p: any) => p.status === 'pending').length;
   assert.ok(pendingBefore >= 2);
   const t3 = (await app.request('POST', `proposals/${moreProposals.proposals.find((p: any) => p.status === 'pending').id}/start`, { prompt: '[fail]' })).body.chat;
@@ -213,7 +219,7 @@ test('coordinator auto-starts up to 3 tasks by default, blocks on >=80% quota, h
   const { body: { chat: coord } } = await app.request('POST', `projects/${project.id}/coordinator`);
 
   // 1. Proposing 4 tasks auto-starts 3 and leaves the 4th pending with a reason.
-  await app.send(coord.id, '[propose-4]', { agent: 'codex' });
+  await app.send(coord.id, '[propose-4]', { queue: true, agent: 'codex' });
   const afterFour = await app.until(coord.id, (d) =>
     d.proposals.filter((p: any) => p.status === 'started').length === 3
     && d.tasks.length === 3
@@ -233,7 +239,7 @@ test('coordinator auto-starts up to 3 tasks by default, blocks on >=80% quota, h
   // 3. Quota >= 80% blocks auto-start and records the reason.
   claudeQuota = { exhausted: false, windows: [{ minutes: 300, usedPercent: 85, resetsAt: Date.now() + 60_000 }] };
   await app.request('PATCH', `projects/${project.id}`, { agent: 'claude' });
-  await app.send(coord.id, '[propose]', { agent: 'claude' });
+  await app.send(coord.id, '[propose]', { queue: true, agent: 'claude' });
   const afterQuota = await app.until(coord.id, (d) =>
     d.proposals.some((p: any) => p.title === 'Fix export button' && p.reason?.includes('85%')));
   const blocked = afterQuota.proposals.find((p: any) => p.title === 'Fix export button');
@@ -243,7 +249,7 @@ test('coordinator auto-starts up to 3 tasks by default, blocks on >=80% quota, h
   // 4. Extra usage notice stops unattended auto-started sub-task immediately and halts remaining auto-starts;
   //    normal interactive user chat is NOT stopped on extra_usage.
   claudeQuota = { exhausted: false, windows: [{ minutes: 300, usedPercent: 20, resetsAt: Date.now() + 60_000 }] };
-  await app.send(coord.id, '[propose-extra]', { agent: 'claude' });
+  await app.send(coord.id, '[propose-extra]', { queue: true, agent: 'claude' });
   const afterExtra = await app.until(coord.id, (d) => {
     const p1 = d.proposals.find((p: any) => p.title === 'Paid task 1');
     const t1 = p1?.taskChatId && d.tasks.find((task: any) => task.id === p1.taskChatId);
@@ -269,10 +275,52 @@ test('coordinator auto-starts up to 3 tasks by default, blocks on >=80% quota, h
 
   // 5. Stop all tasks in project stops active & queued runs.
   await app.request('PATCH', `projects/${project.id}`, { agent: 'codex' });
-  await app.send(coord.id, '[propose-slow]', { agent: 'codex' });
+  await app.send(coord.id, '[propose-slow]', { queue: true, agent: 'codex' });
   await app.until(coord.id, (d) => d.tasks.some((task: any) => task.title === 'Slow task 1' && ['working', 'queued'].includes(task.group)));
   const stoppedRes = await app.request('POST', `projects/${project.id}/stop`);
   assert.equal(stoppedRes.status, 202);
   assert.ok(stoppedRes.body.stopped >= 1);
   await app.until(coord.id, (d) => d.tasks.every((task: any) => !['working', 'queued'].includes(task.group)));
+});
+
+test('an answer to a report only proposes a follow-up, and a stopped task is not reported', async (t) => {
+  const app = await start(t, { reportBatchMs: 20 });
+  const folder = join(app.root, 'work');
+  mkdirSync(folder);
+  const { body: { project } } = await app.request('POST', 'projects', { name: 'Loop', workspace: folder, agent: 'codex', autoStart: false });
+  const { body: { chat: coord } } = await app.request('POST', `projects/${project.id}/coordinator`);
+  await app.send(coord.id, '[propose]');
+  const proposed = await app.finished(coord.id);
+  const { body: { chat: task, runId } } = await app.request('POST', `proposals/${proposed.proposals[0].id}/start`, { prompt: '[stubborn]' });
+  await app.request('PATCH', `chats/${task.id}`, { title: `[forward:${task.id}]` }); // The fake coordinator reads this in the report.
+  await app.request('POST', `runs/${runId}/stop`);
+  await app.finished(task.id);
+  await new Promise((resolve) => setTimeout(resolve, 200));
+  assert.equal((await app.request('GET', `chats/${coord.id}`)).body.runs.length, 1);
+
+  await app.send(task.id, 'hello');
+  const answered = await app.until(coord.id, (d) => d.runs.at(-1).origin === 'report' && d.runs.at(-1).status === 'succeeded');
+  const card = answered.proposals.at(-1);
+  assert.deepEqual([card.runId, card.status, card.taskChatId], [answered.runs.at(-1).id, 'pending', task.id]);
+  await new Promise((resolve) => setTimeout(resolve, 200));
+  assert.equal((await app.request('GET', `chats/${task.id}`)).body.runs.length, 2);
+  assert.equal((await app.request('GET', `chats/${coord.id}`)).body.runs.length, 2);
+  assert.equal((await app.request('POST', `proposals/${card.id}/start`, {})).status, 202); // The user can still send it.
+});
+
+test('a task that waited for the folder does not start by itself once the quota is nearly used up', async (t) => {
+  let usedPercent = 20;
+  const agent = { ...fakeCodex, quota: async () => ({ exhausted: false, windows: [{ minutes: 300, usedPercent, resetsAt: Date.now() + 60_000 }] }) };
+  const app = await start(t, { agents: { claude: agent, codex: agent }, reportBatchMs: 5000 });
+  const folder = join(app.root, 'work');
+  mkdirSync(folder);
+  const { body: { project } } = await app.request('POST', 'projects', { name: 'Quota', workspace: folder, agent: 'codex' });
+  const { body: { chat: coord } } = await app.request('POST', `projects/${project.id}/coordinator`);
+  await app.send(coord.id, '[propose-slow]');
+  await app.until(coord.id, (d) => d.tasks.length === 2 && d.tasks.some((task: any) => task.group === 'working'));
+  usedPercent = 90;
+  const done = await app.until(coord.id, (d) => d.tasks.every((task: any) => !['working', 'queued'].includes(task.group)));
+  const second = done.tasks.find((task: any) => task.title === 'Slow task 2');
+  const { runs } = (await app.request('GET', `chats/${second.id}`)).body;
+  assert.deepEqual([runs[0].status, runs[0].errorCode], ['failed', 'quota_limit']);
 });

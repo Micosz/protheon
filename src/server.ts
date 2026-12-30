@@ -506,6 +506,7 @@ export async function startServer(options: ServerOptions) {
         if (body.closed !== undefined && typeof body.closed !== 'boolean') throw bad('The closed setting is not valid');
         const closedAt = body.closed === undefined ? chat.closedAt : body.closed ? Date.now() : null;
         const projectId = body.projectId === undefined ? chat.projectId : body.projectId === null ? null : findProject(body.projectId).id;
+        if (chat.role !== 'chat' && projectId !== chat.projectId) throw bad("This chat belongs to its project and can't be moved");
         let { workspace } = chat;
         if (body.workspace !== undefined) {
           const used = db.get('SELECT 1 FROM runs WHERE chat_id = ?', chat.id);
@@ -658,7 +659,7 @@ export async function startServer(options: ServerOptions) {
         const agent = body.agent === undefined ? proposal.agent : readAgent(body.agent);
         const parent = findChat(proposal.chatId);
         if (proposal.taskChatId && db.get('SELECT 1 FROM chats WHERE id = ? AND parent_chat_id = ?', proposal.taskChatId, parent.id)) {
-          const result = await runner.enqueueOrSend(proposal.taskChatId, agent, { model: null, effort: null }, { text: prompt, attachmentIds: [] });
+          const result = await runner.enqueueOrSend(proposal.taskChatId, agent, { model: null, effort: null }, { text: prompt, attachmentIds: [], queue: true });
           db.run("UPDATE task_proposals SET title = ?, prompt = ?, agent = ?, status = 'started' WHERE id = ?", title, prompt, agent, proposal.id);
           return reply(202, {
             chat: findChat(proposal.taskChatId),

@@ -121,6 +121,9 @@ input:not([type=radio], [type=checkbox]), select { min-height: 36px; padding: 4p
 @media (hover: none) { #chats .icon:enabled { opacity: 1; translate: 0 0; } #chats li button:not(.icon) { padding-right: 40px; } }
 #chats .projects h2 { display: flex; align-items: center; justify-content: space-between; padding: 6px 3px 2px 12px; }
 #chats .projects .add { position: static; opacity: 1; translate: 0 0; font-size: 1.2rem; }
+#chats .projects .start { right: 38px; font-size: 1.2rem; }
+#chats .projects li:has(> .start):is(:hover, :focus-within) > button:not(.icon) { padding-right: 76px; }
+@media (hover: none) { #chats .projects li:has(> .start) > button:not(.icon) { padding-right: 76px; } }
 #chats .projects svg { width: 18px; height: 18px; }
 #chats .projects li ul { margin-left: 17px; padding-left: 6px; border-left: 1px solid var(--rule); }
 #chats .notice { padding: 14px 12px; }
@@ -308,6 +311,7 @@ body.entering #nav { translate: -100% 0; }
 .user:lang(th), .user.medium { font-size: 1.6rem; line-height: 1.3; letter-spacing: -.01em; }
 .user.long { font-size: 1.15rem; line-height: 1.55; letter-spacing: 0; }
 .user p:not(.notice) { white-space: pre-wrap; }
+.user .report { font: .95rem/1.55 var(--body); letter-spacing: 0; }
 .user .notice { margin-top: 10px; font-family: var(--body); letter-spacing: 0; line-height: 1.5; }
 .user > footer { margin-top: 6px; font-family: var(--body); letter-spacing: 0; }
 .editor { display: grid; gap: 10px; }
@@ -443,6 +447,7 @@ article > footer small { margin-left: auto; color: var(--faint); font-size: .8re
 #limit-switch { margin-left: 8px; }
 #limit-close { position: absolute; top: 0; right: 0; }
 #attached { display: flex; flex-wrap: wrap; gap: 6px; }
+#left-out { padding: 0 12px; }
 #queue { margin-bottom: 6px; padding: 6px 10px; border-radius: 12px; background: var(--soft); font-size: .85rem; }
 .queue-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 4px; color: var(--faint); font-weight: 600; }
 .queue-list { display: grid; gap: 4px; }
@@ -601,6 +606,8 @@ input[type=radio], input[type=checkbox] { accent-color: var(--water); }
   .space { flex-basis: 100%; height: 0; }
   .tools { padding-right: 46px; }
   .tools .round { position: absolute; right: 10px; bottom: 10px; }
+  .tools:has(#stop:not([hidden]) + #send:not([hidden])) { padding-right: 92px; }
+  #stop:has(+ #send:not([hidden])) { right: 56px; }
 }
 @container (max-width: 1000px) {
   #find { position: relative; inset: auto; flex: none; align-self: flex-end; margin: 0 16px 8px; max-width: calc(100% - 32px); } /* In its own row, where it would lie on the text. */
@@ -646,6 +653,8 @@ input[type=radio], input[type=checkbox] { accent-color: var(--water); }
 .task-open { flex: 1; text-align: left; background: none; border: 0; padding: 0; color: inherit; cursor: pointer; display: grid; gap: 2px; min-width: 0; }
 .task-open span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; }
 .task-open small { color: var(--faint); font-size: 12px; }
+#schedules-list li { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
+#schedules-list small { flex: 1 1 100%; color: var(--faint); }
 
 @media print {
   :root, :root[data-theme=dark] {
