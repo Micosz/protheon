@@ -1745,7 +1745,6 @@ $('desk').addEventListener('pointerdown', () => {
   if (document.body.classList.contains('nav-peek') && !$('search').hidden) closeSearch();
 });
 $('toggle-nav').addEventListener('click', toggleNav);
-$('show-nav').addEventListener('click', toggleNav);
 /** Protheon.app has these in its menu. */
 document.addEventListener('keydown', (event) => {
   if (native || !event.metaKey || event.ctrlKey || event.shiftKey || document.querySelector('dialog[open]')) return;
