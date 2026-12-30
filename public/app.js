@@ -471,7 +471,7 @@ function speaker(run, label) {
   return element('h2', {}, ...(figure ? [figure] : []), element('span', { className: figure ? 'unseen' : '', textContent: names[run.agent] }), ...(label ? [' ', element('small', { textContent: label })] : []));
 }
 
-const canEdit = () => current && !readOnly && !current.chat.workspaceMissing && !current.runs.some(active);
+const canEdit = () => current && !readOnly && !current.chat.workspaceMissing && !current.runs.some(active) && !(current.queued?.length);
 const editors = new Map(); // Messages that are being edited, by run ID. The page is drawn often, and must not lose what was typed.
 function editButton(run, text) {
   const button = element('button', { type: 'button', className: 'quiet edit', textContent: 'Edit' });
@@ -818,8 +818,76 @@ document.addEventListener('keydown', (event) => {
   if (event.target !== $('search') && !document.querySelector('dialog[open], :popover-open')) leaveFind();
 });
 
+const queueEditors = new Map();
+function drawQueue() {
+  const items = current?.queued ?? [];
+  $('queue').hidden = !items.length;
+  if (!items.length) {
+    queueEditors.clear();
+    $('queue').replaceChildren();
+    return;
+  }
+  const paused = !mainWork() && items.some((item) => item.paused);
+  const head = element('div', { className: 'queue-head' },
+    element('span', { textContent: paused ? `Paused (${items.length})` : `Queued (${items.length})` }));
+  if (paused) {
+    const resume = element('button', { type: 'button', className: 'quiet', textContent: 'Send next', disabled: readOnly });
+    resume.addEventListener('click', guard(async () => {
+      const { id } = current.chat;
+      resume.disabled = true;
+      await api('POST', `chats/${id}/continue`);
+      if (current?.chat.id === id) await openChat(id);
+    }));
+    head.append(resume);
+  }
+  const list = element('ul', { className: 'queue-list' }, ...items.map((item) => {
+    const files = (current.attachments ?? []).filter((f) => f.queuedId === item.id);
+    const editingText = queueEditors.get(item.id);
+    const row = element('li', {});
+    row.append(element('span', { className: 'queue-agent', textContent: names[item.agent] ?? item.agent }));
+    if (editingText !== undefined) {
+      const area = element('textarea', { rows: 2, value: editingText, ariaLabel: 'Edit queued message' });
+      area.dataset.queued = item.id;
+      area.addEventListener('input', () => queueEditors.set(item.id, area.value));
+      const save = element('button', { type: 'button', className: 'quiet', textContent: 'Save', disabled: readOnly });
+      save.addEventListener('click', guard(async () => {
+        const text = area.value.trim();
+        if (!text) return;
+        const { id } = current.chat;
+        await api('PATCH', `queued/${item.id}`, { text });
+        queueEditors.delete(item.id);
+        if (current?.chat.id === id) await openChat(id);
+      }));
+      const cancel = element('button', { type: 'button', className: 'quiet', textContent: 'Cancel' });
+      cancel.addEventListener('click', () => { queueEditors.delete(item.id); drawQueue(); });
+      row.append(area, save, cancel);
+    } else {
+      const label = files.length ? `${item.text} (${files.map((f) => f.name).join(', ')})` : item.text;
+      row.append(element('span', { className: 'queue-text', textContent: label, title: label }));
+      const edit = element('button', { type: 'button', className: 'quiet', textContent: 'Edit', disabled: readOnly });
+      edit.addEventListener('click', () => { queueEditors.set(item.id, item.text); drawQueue(); });
+      const remove = element('button', { type: 'button', className: 'quiet', textContent: 'Remove', disabled: readOnly });
+      remove.addEventListener('click', guard(async () => {
+        const { id } = current.chat;
+        await api('DELETE', `queued/${item.id}`);
+        queueEditors.delete(item.id);
+        if (current?.chat.id === id) await openChat(id);
+      }));
+      row.append(edit, remove);
+    }
+    if (item.problem) row.append(element('p', { className: 'queue-problem', textContent: item.problem }));
+    return row;
+  }));
+  const writing = $('queue').contains(document.activeElement) && document.activeElement.dataset.queued;
+  const caret = writing && document.activeElement.selectionStart;
+  $('queue').replaceChildren(head, list);
+  const area = writing && [...list.querySelectorAll('textarea')].find((node) => node.dataset.queued === writing);
+  if (area) { area.focus({ preventScroll: true }); area.setSelectionRange(caret, caret); }
+}
+
 function drawComposer() {
-  const files = current ? current.attachments.filter((file) => !file.runId) : draft.files;
+  drawQueue();
+  const files = current ? current.attachments.filter((file) => !file.runId && !file.queuedId) : draft.files;
   $('attached').replaceChildren(...files.map((file) => {
     const remove = element('button', { type: 'button', textContent: '×', ariaLabel: `Remove ${file.name}` });
     remove.addEventListener('click', guard(async () => {
@@ -841,9 +909,13 @@ function drawComposer() {
   const working = Boolean(mainWork());
   $('stop').hidden = !working;
   $('stop').disabled = false;
-  $('aside').hidden = !working;
+  const typed = Boolean($('text').value.trim());
+  $('aside').hidden = !working || !typed;
   $('aside').disabled = sending || readOnly || current?.runs.some((run) => active(run) && isSide(run)) || !$('text').value.trim();
-  $('send').hidden = working;
+  $('send').hidden = working && !typed;
+  if (working && typed) $('folder').hidden = true; // It can't change now, and the row has no room for it.
+  $('send').title = working ? 'Queue' : 'Send';
+  $('send').setAttribute('aria-label', working ? 'Queue' : 'Send');
   $('send').disabled = sending || readOnly || Boolean(current?.chat.workspaceMissing) || !$('text').value.trim();
   drawLimit();
 }
@@ -1889,7 +1961,7 @@ function checkFiles(files, already) {
   const from = id ?? null;
   try {
     let attachmentIds;
-    if (id) attachmentIds = current.attachments.filter((file) => !file.runId).map((file) => file.id);
+    if (id) attachmentIds = current.attachments.filter((file) => !file.runId && !file.queuedId).map((file) => file.id);
     else {
       const { chat } = await api('POST', 'chats', { title: titleFrom(text), workspace: draft.folder, projectId: draft.project });
       id = chat.id;
@@ -1899,7 +1971,7 @@ function checkFiles(files, already) {
       attachmentIds = [];
       for (const file of files) attachmentIds.push((await upload(id, file)).attachment.id);
     }
-    await api('POST', `chats/${id}/messages`, { ...choice, text, attachmentIds });
+    await api('POST', `chats/${id}/messages`, { ...choice, text, attachmentIds, queue: true });
     if ($('text').value === text) $('text').value = '';
     fit();
   } finally {
@@ -1934,7 +2006,7 @@ async function attach(files) {
     return drawComposer();
   }
   const { id } = current.chat;
-  checkFiles(files, current.attachments.filter((file) => !file.runId).length);
+  checkFiles(files, current.attachments.filter((file) => !file.runId && !file.queuedId).length);
   $('send').disabled = true;
   try {
     for (const file of files) await upload(id, file);

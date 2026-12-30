@@ -7,7 +7,7 @@ import { pipeline } from 'node:stream/promises';
 import type { Db } from './db.ts';
 import { AppError } from './errors.ts';
 
-export type Attachment = { id: string; name: string; size: number; runId: string | null };
+export type Attachment = { id: string; name: string; size: number; runId: string | null; queuedId: string | null };
 
 const MAX_SIZE = 25 * 1024 * 1024;
 const MAX_PER_MESSAGE = 10;
@@ -54,11 +54,11 @@ export function createAttachments(db: Db, dataDir: string) {
       rmSync(folder, { recursive: true, force: true });
       throw error;
     }
-    return { id, name, size, runId: null };
+    return { id, name, size, runId: null, queuedId: null };
   }
 
   function remove(id: string) {
-    const row = db.get<{ chat_id: string }>('SELECT chat_id FROM attachments WHERE id = ? AND run_id IS NULL', id);
+    const row = db.get<{ chat_id: string }>('SELECT chat_id FROM attachments WHERE id = ? AND run_id IS NULL AND queued_id IS NULL', id);
     if (!row) throw new AppError(404, 'not_found', 'This attachment was not found');
     db.run('DELETE FROM attachments WHERE id = ?', id);
     rmSync(folderOf(row.chat_id, id), { recursive: true, force: true });
@@ -69,10 +69,31 @@ export function createAttachments(db: Db, dataDir: string) {
     const kept = fromRunId === undefined ? 0 : db.get<{ count: number }>('SELECT count(*) AS count FROM attachments WHERE run_id = ?', fromRunId)!.count;
     if (!Array.isArray(ids) || ids.length + kept > MAX_PER_MESSAGE) throw new AppError(400, 'invalid_input', `A message can have up to ${MAX_PER_MESSAGE} files`);
     for (const id of ids) {
-      const { changes } = db.run('UPDATE attachments SET run_id = ? WHERE id = ? AND chat_id = ? AND run_id IS NULL', runId, String(id), chatId);
+      const { changes } = db.run('UPDATE attachments SET run_id = ? WHERE id = ? AND chat_id = ? AND run_id IS NULL AND queued_id IS NULL', runId, String(id), chatId);
       if (changes !== 1) throw new AppError(400, 'invalid_input', 'An attachment is missing. Attach it again');
     }
     if (fromRunId !== undefined) copy(fromRunId, chatId, runId); // Last, because it can't be rolled back.
+  }
+
+  /** Ties draft attachments to a queued message inside the transaction that queues it. */
+  function claimForQueue(chatId: string, ids: unknown, queuedId: string) {
+    if (!Array.isArray(ids) || ids.length > MAX_PER_MESSAGE) throw new AppError(400, 'invalid_input', `A message can have up to ${MAX_PER_MESSAGE} files`);
+    for (const id of ids) {
+      const { changes } = db.run('UPDATE attachments SET queued_id = ? WHERE id = ? AND chat_id = ? AND run_id IS NULL AND queued_id IS NULL', queuedId, String(id), chatId);
+      if (changes !== 1) throw new AppError(400, 'invalid_input', 'An attachment is missing. Attach it again');
+    }
+  }
+
+  /** Moves attachments from a queued message to its run inside the dequeue transaction. */
+  function claimFromQueue(chatId: string, queuedId: string, runId: string) {
+    db.run('UPDATE attachments SET run_id = ?, queued_id = NULL WHERE chat_id = ? AND queued_id = ?', runId, chatId, queuedId);
+  }
+
+  /** Removes files on disk for a queued message before its row is deleted. */
+  function removeForQueue(chatId: string, queuedId: string) {
+    for (const { id } of db.all<{ id: string }>('SELECT id FROM attachments WHERE chat_id = ? AND queued_id = ?', chatId, queuedId)) {
+      rmSync(folderOf(chatId, id), { recursive: true, force: true });
+    }
   }
 
   /** Gives another run its own copies of the files sent with a run. Call inside the transaction that saves that run. */
@@ -98,9 +119,9 @@ export function createAttachments(db: Db, dataDir: string) {
   }
 
   return {
-    add, remove, claim, copy,
+    add, remove, claim, claimForQueue, claimFromQueue, removeForQueue, copy,
     list: (chatId: string) => db.all<Attachment>(
-      'SELECT id, name, size, run_id AS runId FROM attachments WHERE chat_id = ? ORDER BY created_at, rowid', chatId),
+      'SELECT id, name, size, run_id AS runId, queued_id AS queuedId FROM attachments WHERE chat_id = ? ORDER BY created_at, rowid', chatId),
     /** Real paths of the files sent with a message. */
     paths: (chatId: string, promptSeq: number) => db.all<{ id: string; name: string }>(
       `SELECT id, name FROM attachments
@@ -110,7 +131,7 @@ export function createAttachments(db: Db, dataDir: string) {
       .map((path) => realpathSync.native(path)),
     forgetChat: (chatId: string) => rmSync(folderOf(chatId), { recursive: true, force: true }),
     cleanUp(now = Date.now()) {
-      for (const { id } of db.all<{ id: string }>('SELECT id FROM attachments WHERE run_id IS NULL AND created_at < ?', now - DAY)) remove(id);
+      for (const { id } of db.all<{ id: string }>('SELECT id FROM attachments WHERE run_id IS NULL AND queued_id IS NULL AND created_at < ?', now - DAY)) remove(id);
     },
   };
 }

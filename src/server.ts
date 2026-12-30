@@ -179,6 +179,7 @@ export async function startServer(options: ServerOptions) {
     stopDelayMs: options.stopDelayMs ?? 5000,
     timeoutMs: options.timeoutMs ?? 60 * 60 * 1000,
     now: options.now,
+    canWrite: () => lease.state().state !== 'locked' && lease.state().state !== 'choose',
     onEvent: (event) => streams.forEach((res) => writeEvent(res, event)),
     onEnd: ({ chatId, status }) => options.onRunEnd?.({ chatId, status, title: findChat(chatId).title }),
   });
@@ -270,6 +271,9 @@ export async function startServer(options: ServerOptions) {
         return files ? { ...run, files, restorable: Boolean(before) } : run;
       }),
       attachments: attachments.list(id),
+      queued: db.all<{ id: string; agent: AgentName; model: string | null; effort: string | null; text: string; problem: string | null; paused: number; createdAt: number }>(
+        'SELECT id, agent, model, effort, text, problem, paused, created_at AS createdAt FROM queued_messages WHERE chat_id = ? ORDER BY rowid', id)
+        .map((row) => ({ ...row, paused: Boolean(row.paused) })),
       proposals: db.all<{
         id: string; runId: string; title: string; prompt: string; agent: AgentName;
         status: 'pending' | 'started' | 'dismissed'; taskChatId: string | null; createdAt: number;
@@ -550,11 +554,33 @@ export async function startServer(options: ServerOptions) {
         const body = await readJson(req);
         const chat = findChat(id!);
         const text = readMessage(body.text);
-        const { replaces } = body;
+        const { replaces, queue } = body;
         if (replaces !== undefined && typeof replaces !== 'string') throw bad('That message is not valid');
-        const task = { type: 'message' as const, text, attachmentIds: body.attachmentIds ?? [], replaces };
         const agent = readAgent(body.agent);
-        return reply(202, { runId: await runner.send(chat.id, agent, readOptions(body), task) });
+        const result = await runner.enqueueOrSend(chat.id, agent, readOptions(body), { text, attachmentIds: body.attachmentIds ?? [], replaces, queue: Boolean(queue) });
+        return reply(202, result);
+      }
+      case 'POST chats/:id/continue': {
+        const chat = findChat(id!);
+        const runId = await runner.continueQueue(chat.id);
+        return reply(202, { runId });
+      }
+      case 'PATCH queued/:id': {
+        const body = await readJson(req);
+        const text = readMessage(body.text);
+        const row = db.get<{ id: string }>('SELECT id FROM queued_messages WHERE id = ?', id!);
+        if (!row) throw new AppError(404, 'not_found', 'This queued message was not found');
+        db.run('UPDATE queued_messages SET text = ?, problem = NULL WHERE id = ?', text, id!);
+        const updated = db.get<{ id: string; agent: AgentName; model: string | null; effort: string | null; text: string; problem: string | null; paused: number; createdAt: number }>(
+          'SELECT id, agent, model, effort, text, problem, paused, created_at AS createdAt FROM queued_messages WHERE id = ?', id!)!;
+        return reply(200, { queued: { ...updated, paused: Boolean(updated.paused) } });
+      }
+      case 'DELETE queued/:id': {
+        const row = db.get<{ id: string; chatId: string }>('SELECT id, chat_id AS chatId FROM queued_messages WHERE id = ?', id!);
+        if (!row) throw new AppError(404, 'not_found', 'This queued message was not found');
+        attachments.removeForQueue(row.chatId, row.id);
+        db.run('DELETE FROM queued_messages WHERE id = ?', row.id);
+        return reply(200, {});
       }
       case 'POST chats/:id/review': {
         const body = await readJson(req);

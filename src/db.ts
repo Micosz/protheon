@@ -200,6 +200,20 @@ CREATE TABLE task_proposals (
   task_chat_id TEXT REFERENCES chats(id) ON DELETE SET NULL,
   created_at INTEGER NOT NULL
 ) STRICT;
+`, `
+CREATE TABLE queued_messages (
+  id TEXT PRIMARY KEY,
+  chat_id TEXT NOT NULL REFERENCES chats(id) ON DELETE CASCADE,
+  agent TEXT NOT NULL CHECK (agent IN ('claude', 'codex', 'gemini')),
+  model TEXT,
+  effort TEXT,
+  text TEXT NOT NULL,
+  problem TEXT,
+  paused INTEGER NOT NULL DEFAULT 0 CHECK (paused IN (0, 1)),
+  created_at INTEGER NOT NULL
+) STRICT;
+CREATE INDEX queued_messages_by_chat ON queued_messages(chat_id, created_at);
+ALTER TABLE attachments ADD COLUMN queued_id TEXT REFERENCES queued_messages(id) ON DELETE CASCADE;
 `];
 
 function inTransaction<T>(sql: DatabaseSync, work: () => T): T {

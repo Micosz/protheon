@@ -53,6 +53,7 @@ const REVIEW = 'Review the latest assistant answer and the files it changed. Lis
 const SIDE = '\n\nThis is a side question. Another task may be changing the files in this folder now. Only answer the question. Do not change files.';
 const DAY = 24 * 60 * 60 * 1000;
 const MAX_RUN_FILES = 2000;
+const MAX_QUEUED = 10;
 
 const pathDepth = (path: string) => path.split('/').length - 1;
 /** Keeps the shallowest paths first when a run touches more than MAX_RUN_FILES files. */
@@ -79,6 +80,7 @@ export function createRunner(options: {
   stopDelayMs: number;
   timeoutMs: number;
   now?: () => number;
+  canWrite?: () => boolean;
   onEvent(event: RunEvent): void;
   onEnd?(run: { chatId: string; status: string }): void;
 }) {
@@ -295,10 +297,112 @@ export function createRunner(options: {
   }
 
   function settle(job: Job, result: Result) {
+    // Before the page hears that the run ended, because it reads the queue then.
+    if (job.kind !== 'side' && result.status !== 'succeeded') db.run('UPDATE queued_messages SET paused = 1 WHERE chat_id = ?', job.chatId);
     finish(job.chatId, job.runId, job.agentName, result, job.launched);
     jobs.delete(job.runId);
     job.done.resolve();
     schedule();
+    if (job.kind !== 'side' && result.status === 'succeeded' && !closing) {
+      db.run('UPDATE queued_messages SET paused = 0 WHERE chat_id = ?', job.chatId);
+      void popAndSend(job.chatId, false);
+    }
+  }
+
+  async function enqueueOrSend(
+    chatId: string,
+    agentName: AgentName,
+    opts: { model: string | null; effort: string | null },
+    task: { text: string; attachmentIds: unknown; replaces?: string; queue?: boolean },
+  ): Promise<{ runId?: string; queued?: { id: string; agent: AgentName; model: string | null; effort: string | null; text: string; problem: string | null; paused: boolean; createdAt: number } }> {
+    if (task.replaces !== undefined || !task.queue) {
+      return { runId: await send(chatId, agentName, opts, { type: 'message', text: task.text, attachmentIds: task.attachmentIds, replaces: task.replaces }) };
+    }
+    const row = readChat(chatId);
+    if (!row) throw new AppError(404, 'not_found', 'This chat was not found');
+    const busy = () => Boolean(db.get("SELECT 1 FROM runs WHERE chat_id = ? AND status IN ('queued', 'running') AND kind != 'side'", chatId));
+    if (!busy()) {
+      return { runId: await send(chatId, agentName, opts, { type: 'message', text: task.text, attachmentIds: task.attachmentIds }) };
+    }
+    const queuedId = randomUUID();
+    const now = Date.now();
+    let becameIdle = false;
+    db.transaction(() => {
+      if (!busy()) { becameIdle = true; return; }
+      const { count } = db.get<{ count: number }>('SELECT count(*) AS count FROM queued_messages WHERE chat_id = ?', chatId)!;
+      if (count >= MAX_QUEUED) throw new AppError(400, 'invalid_input', `You can queue up to ${MAX_QUEUED} messages per chat`);
+      db.run(
+        'INSERT INTO queued_messages (id, chat_id, agent, model, effort, text, problem, paused, created_at) VALUES (?, ?, ?, ?, ?, ?, NULL, 0, ?)',
+        queuedId, chatId, agentName, opts.model, opts.effort, task.text, now);
+      options.attachments.claimForQueue(chatId, task.attachmentIds, queuedId);
+    });
+    if (becameIdle) {
+      return { runId: await send(chatId, agentName, opts, { type: 'message', text: task.text, attachmentIds: task.attachmentIds }) };
+    }
+    return { queued: { id: queuedId, agent: agentName, model: opts.model, effort: opts.effort, text: task.text, problem: null, paused: false, createdAt: now } };
+  }
+
+  async function popAndSend(chatId: string, manual: boolean): Promise<string | null> {
+    const item = db.get<{ id: string; agent: AgentName; model: string | null; effort: string | null; text: string }>(
+      'SELECT id, agent, model, effort, text FROM queued_messages WHERE chat_id = ? ORDER BY rowid LIMIT 1', chatId);
+    if (!item) {
+      if (manual) throw new AppError(400, 'invalid_input', 'There is no queued message to send');
+      return null;
+    }
+    if (closing) return null;
+    if (options.canWrite && !options.canWrite()) {
+      db.run('UPDATE queued_messages SET paused = 1 WHERE chat_id = ?', chatId);
+      return null;
+    }
+    const agent = agents[item.agent];
+    const failQueue = (error: AppError) => {
+      db.run('UPDATE queued_messages SET paused = 1, problem = ? WHERE id = ?', error.message, item.id);
+      if (manual) throw error;
+      return null;
+    };
+    if (!agent) return failQueue(new AppError(503, 'agent_missing', 'This agent is not ready yet'));
+    const { problem } = await agent.check();
+    if (problem) return failQueue(new AppError(503, problem.code, problem.message));
+    if (closing) return null;
+    if (options.canWrite && !options.canWrite()) {
+      db.run('UPDATE queued_messages SET paused = 1 WHERE chat_id = ?', chatId);
+      return null;
+    }
+    const row = readChat(chatId);
+    if (!row) return null;
+    try {
+      recheckWorkspace(row.workspace, rules);
+    } catch (error) {
+      return failQueue(error instanceof AppError ? error : new AppError(409, 'workspace_missing', 'The folder is no longer available'));
+    }
+
+    const runId = randomUUID();
+    let created = false;
+    db.transaction(() => {
+      if (!db.get('SELECT 1 FROM queued_messages WHERE id = ?', item.id)) return;
+      if (db.get("SELECT 1 FROM runs WHERE chat_id = ? AND status IN ('queued', 'running') AND kind != 'side'", chatId)) {
+        if (manual) throw new AppError(409, 'run_active', 'This chat is already working');
+        return;
+      }
+      const now = Date.now();
+      db.run(
+        "INSERT INTO runs (id, chat_id, agent, model, effort, kind, status, prompt_seq, created_at) VALUES (?, ?, ?, ?, ?, 'chat', 'queued', NULL, ?)",
+        runId, chatId, item.agent, item.model, item.effort, now);
+      db.run('UPDATE runs SET prompt_seq = ? WHERE id = ?', addMessage(chatId, runId, 'user', item.text, false, 'chat'), runId);
+      options.attachments.claimFromQueue(chatId, item.id, runId);
+      db.run('DELETE FROM queued_messages WHERE id = ?', item.id);
+      db.run('UPDATE queued_messages SET paused = 0, problem = NULL WHERE chat_id = ?', chatId);
+      db.run('UPDATE chats SET updated_at = ? WHERE id = ?', now, chatId);
+      created = true;
+    });
+    if (!created) return null;
+    const readOnly = row.role === 'coordinator';
+    jobs.set(runId, {
+      runId, chatId, agentName: item.agent, agent, kind: 'chat', readOnly, role: row.role, model: item.model, effort: item.effort,
+      live: '', links: '', workspace: row.workspace, rebuilt: false, started: false, launched: false, done: Promise.withResolvers(),
+    });
+    schedule();
+    return runId;
   }
 
   async function saveBefore(job: Job) {
@@ -501,6 +605,7 @@ export function createRunner(options: {
     }
     rmSync(runsDir, { recursive: true, force: true });
     const now = (options.now ?? Date.now)();
+    db.run('UPDATE queued_messages SET paused = 1');
     db.run("DELETE FROM run_events WHERE type IN ('command', 'tool') AND created_at < ?", now - 30 * DAY);
     await backfillRunFiles();
     await snapshots.cleanUp(now);
@@ -556,6 +661,8 @@ export function createRunner(options: {
 
   return {
     send,
+    enqueueOrSend,
+    continueQueue: (chatId: string) => popAndSend(chatId, true),
     recover,
     restore,
     restorePoint,
