@@ -121,6 +121,9 @@ input:not([type=radio], [type=checkbox]), select { min-height: 36px; padding: 4p
 @media (hover: none) { #chats .icon:enabled { opacity: 1; translate: 0 0; } #chats li button:not(.icon) { padding-right: 40px; } }
 #chats .projects h2 { display: flex; align-items: center; justify-content: space-between; padding: 6px 3px 2px 12px; }
 #chats .projects .add { position: static; opacity: 1; translate: 0 0; font-size: 1.2rem; }
+#chats .projects .start { right: 38px; font-size: 1.2rem; }
+#chats .projects li:has(> .start):is(:hover, :focus-within) > button:not(.icon) { padding-right: 76px; }
+@media (hover: none) { #chats .projects li:has(> .start) > button:not(.icon) { padding-right: 76px; } }
 #chats .projects svg { width: 18px; height: 18px; }
 #chats .projects li ul { margin-left: 17px; padding-left: 6px; border-left: 1px solid var(--rule); }
 #chats .notice { padding: 14px 12px; }
@@ -388,6 +391,14 @@ article > .retry { margin-bottom: 14px; }
 .card:active:not(:disabled) { transform: translateY(-1px) scale(.992); background: color-mix(in srgb, var(--soft) 92%, transparent); }
 .card strong { font: 500 1.15rem/1.3 var(--serif); }
 .card span { color: var(--faint); font-size: .8rem; }
+.proposals { display: grid; gap: 10px; margin: 14px 0; }
+.proposal-card { display: grid; gap: 8px; padding: 14px 16px; border: 1px solid var(--rule); border-radius: 14px; background: color-mix(in srgb, var(--ground) 92%, transparent); }
+.proposal-card input { width: 100%; font-weight: 600; }
+.proposal-card textarea { width: 100%; padding: 8px 12px; border: 1px solid var(--edge); border-radius: 8px; background: var(--ground); resize: vertical; }
+.proposal-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.proposal-actions select { min-height: 32px; }
+.proposal-actions .primary { margin-left: auto; background: var(--pill); border-color: var(--pill); color: var(--on-pill); }
+.proposal-actions .primary:hover:not(:disabled) { background: var(--water); border-color: var(--water); color: var(--ground); }
 article > footer { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin-left: -8px; }
 article > footer small { margin-left: auto; color: var(--faint); font-size: .8rem; font-variant-numeric: tabular-nums; }
 

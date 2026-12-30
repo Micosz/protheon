@@ -4,6 +4,7 @@ import { mkdirSync, realpathSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Agent, AgentName, Agents } from './agent.ts';
 import type { Attachments } from './attachments.ts';
+import { coordinatorPrompt, parseCoordinatorTasks } from './coordinator.ts';
 import type { Db } from './db.ts';
 import { AppError } from './errors.ts';
 import { buildPrompt } from './history.ts';
@@ -30,6 +31,8 @@ type Job = {
   agent: Agent;
   workspace: string;
   kind: 'chat' | 'review' | 'side';
+  readOnly: boolean;
+  role: 'chat' | 'coordinator' | 'task';
   model: string | null;
   effort: string | null;
   /** Text that is being written now. It is not saved until its part is whole. */
@@ -86,7 +89,10 @@ export function createRunner(options: {
   let closing = false;
 
   const readChat = (id: string) =>
-    db.get<{ workspace: string; network: number }>('SELECT workspace, network FROM chats WHERE id = ?', id);
+    db.get<{ workspace: string; network: number; role: 'chat' | 'coordinator' | 'task'; projectId: string | null }>(
+      'SELECT workspace, network, role, project_id AS projectId FROM chats WHERE id = ?', id);
+  const defaultProjectAgent = (chatId: string, fallback: AgentName): AgentName =>
+    db.get<{ agent: AgentName | null }>('SELECT p.agent FROM projects p JOIN chats c ON c.project_id = p.id WHERE c.id = ?', chatId)?.agent ?? fallback;
 
   const saveEvent = (chatId: string, runId: string, type: string, payload: unknown): RunEvent => {
     const createdAt = Date.now();
@@ -107,19 +113,31 @@ export function createRunner(options: {
 
   function finish(chatId: string, runId: string, agent: string, result: Result, launched = true) {
     const { prompt_seq, kind } = db.get<{ prompt_seq: number; kind: string }>('SELECT prompt_seq, kind FROM runs WHERE id = ?', runId)!;
+    const chat = readChat(chatId);
     const events = db.transaction(() => {
       const ok = result.status === 'succeeded';
-      const text = db.all<{ payload: string }>("SELECT payload FROM run_events WHERE run_id = ? AND type = 'text' ORDER BY id", runId)
+      const rawText = db.all<{ payload: string }>("SELECT payload FROM run_events WHERE run_id = ? AND type = 'text' ORDER BY id", runId)
         .map((row) => JSON.parse(row.payload).text).join('\n\n');
+      const parsed = ok && chat?.role === 'coordinator' && kind === 'chat' && rawText
+        ? parseCoordinatorTasks(rawText, defaultProjectAgent(chatId, agent as AgentName))
+        : { text: rawText, tasks: [] };
+      const text = parsed.text;
       const seen = text ? addMessage(chatId, runId, agent, text, !ok, kind) : prompt_seq;
+      const now = Date.now();
+      for (const task of parsed.tasks) {
+        db.run(
+          `INSERT INTO task_proposals (id, chat_id, run_id, title, prompt, agent, status, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, 'pending', ?)`,
+          randomUUID(), chatId, runId, task.title, task.prompt, task.agent, now);
+      }
       if (launched && kind === 'chat') db.run(
         `INSERT INTO agent_state (chat_id, agent, session_id, seen_seq) VALUES (?, ?, ?, ?)
          ON CONFLICT DO UPDATE SET session_id = excluded.session_id, seen_seq = excluded.seen_seq`,
         chatId, agent, ok ? result.sessionId ?? null : null, ok ? seen : 0);
       db.run(
         `UPDATE runs SET status = ?, error_code = ?, error_message = ?, pid = NULL, pid_started = NULL, ended_at = ? WHERE id = ?`,
-        result.status, result.code ?? null, result.message ?? null, Date.now(), runId);
-      db.run('UPDATE chats SET updated_at = ? WHERE id = ?', Date.now(), chatId);
+        result.status, result.code ?? null, result.message ?? null, now, runId);
+      db.run('UPDATE chats SET updated_at = ? WHERE id = ?', now, chatId);
       const saved = [];
       if (result.code) saved.push(saveEvent(chatId, runId, 'error', { code: result.code, message: result.message }));
       saved.push(saveEvent(chatId, runId, 'status', { status: result.status }));
@@ -181,19 +199,20 @@ export function createRunner(options: {
       if (task.type === 'message') options.attachments.claim(chatId, task.attachmentIds, runId, replaced?.id);
       db.run('UPDATE chats SET updated_at = ? WHERE id = ?', now, chatId);
     });
+    const readOnly = kind !== 'chat' || row.role === 'coordinator';
     jobs.set(runId, {
-      runId, chatId, agentName, agent, kind, model, effort, live: '', links: '', workspace: row.workspace, rebuilt: false, started: false, launched: false, done: Promise.withResolvers(),
+      runId, chatId, agentName, agent, kind, readOnly, role: row.role, model, effort, live: '', links: '', workspace: row.workspace, rebuilt: false, started: false, launched: false, done: Promise.withResolvers(),
     });
     schedule();
     return runId;
   }
 
-  /** Starts every run whose folder is free. Runs that share a folder go in the order they were asked for. A side question can't write, so it neither waits nor holds others up. */
+  /** Starts every run whose folder is free. Runs that share a folder go in the order they were asked for. Side questions and coordinator chats are read-only, so they neither wait nor hold others up. */
   function schedule() {
     if (closing) return;
     const ahead: { workspace: string }[] = [...restores];
     for (const job of [...jobs.values()]) {
-      if (job.kind === 'side') {
+      if (job.kind === 'side' || job.role === 'coordinator') {
         if (!job.started) void begin(job);
         continue;
       }
@@ -257,7 +276,7 @@ export function createRunner(options: {
         result = { status: 'quota_exhausted', message: `This agent has reached its limit${when}` };
       }
     }
-    if (job.kind === 'chat') await saveChanges(job);
+    if (job.kind === 'chat' && !job.readOnly) await saveChanges(job);
     settle(job, result);
   }
 
@@ -311,7 +330,7 @@ export function createRunner(options: {
         if (problem) throw new AppError(503, problem.code, problem.message);
       }
       recheckWorkspace(job.workspace, rules);
-      if (job.kind === 'chat') await saveBefore(job);
+      if (job.kind === 'chat' && !job.readOnly) await saveBefore(job);
       await saveLinks(job);
       recheckWorkspace(job.workspace, rules);
       if (job.stopReason) return settle(job, { status: 'stopped' });
@@ -338,15 +357,16 @@ export function createRunner(options: {
       'SELECT session_id FROM agent_state WHERE chat_id = ? AND agent = ?', chatId, agentName)?.session_id ?? null;
     const { prompt_seq } = db.get<{ prompt_seq: number | null }>('SELECT prompt_seq FROM runs WHERE id = ?', runId)!;
     const attachments = prompt_seq === null ? [] : options.attachments.paths(chatId, prompt_seq);
-    const { file, args, env, cleanUp, input } = agent.command({ sessionId: resumed, workspace: job.workspace, runDir, network: Boolean(readChat(chatId)!.network), attachments, model: job.model, effort: job.effort, readOnly: job.kind !== 'chat' });
+    const { file, args, env, cleanUp, input } = agent.command({ sessionId: resumed, workspace: job.workspace, runDir, network: Boolean(readChat(chatId)!.network), attachments, model: job.model, effort: job.effort, readOnly: job.readOnly });
     const text = db.get<{ text: string }>('SELECT text FROM messages WHERE chat_id = ? AND seq = ?', chatId, prompt_seq)?.text ?? REVIEW;
     const asked = prompt_seq === null ? [] : db.all<{ text: string }>("SELECT text FROM messages m JOIN runs r ON r.id = m.run_id WHERE m.chat_id = ? AND author = 'user' AND seq <= ? AND replaced_at IS NULL AND (r.kind != 'side' OR r.id = ?) ORDER BY seq", chatId, prompt_seq, runId);
     const skills = useSkills(rules.home, asked.map((message) => message.text), runDir);
+    const coord = job.role === 'coordinator' && job.kind === 'chat' ? coordinatorPrompt(defaultProjectAgent(chatId, agentName)) : '';
     const { prompt, omitted } = buildPrompt(db, {
       chatId, agentName, runDir, promptSeq: prompt_seq, whole: job.kind !== 'chat',
       request: (attachments.length
         ? `${text}\n\nFiles attached to this message (read-only):\n${attachments.map((path) => `- ${path}`).join('\n')}`
-        : text) + (job.kind === 'side' ? SIDE : '') + job.links + skills,
+        : text) + (job.kind === 'side' ? SIDE : '') + coord + job.links + skills,
     });
 
     if (!job.launched) {

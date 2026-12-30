@@ -20,7 +20,14 @@ if (process.argv[2] === 'heartbeat') {
   say({ type: 'turn.started' });
 
   if (request.includes('[inspect]')) text(JSON.stringify({ args: process.argv.slice(2), env: process.env, cwd: process.cwd(), prompt }));
-  else if (request.includes('[edit]')) {
+  else if (request.includes('[propose-bad]')) {
+    text('Here are the tasks:\n\n```protheon-tasks\n{not valid json\n```');
+  } else if (request.includes('[propose]')) {
+    text('I broke this into two tasks.\n\n```protheon-tasks\n' + JSON.stringify([
+      { title: 'Fix export button', prompt: 'Update the export button in app.js' },
+      { title: 'Rewrite README', prompt: 'Write a clearer README.md', agent: 'codex' },
+    ]) + '\n```');
+  } else if (request.includes('[edit]')) {
     appendFileSync('notes.txt', 'แก้โดย AI จำลอง\n');
     text('แก้ notes.txt แล้ว');
   } else if (request.includes('[run]')) {

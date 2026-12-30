@@ -183,8 +183,8 @@ export async function startServer(options: ServerOptions) {
     onEnd: ({ chatId, status }) => options.onRunEnd?.({ chatId, status, title: findChat(chatId).title }),
   });
 
-  type ChatRow = { id: string; title: string; workspace: string; network: number; starred: number; projectId: string | null; createdAt: number; updatedAt: number };
-  const chatColumns = 'id, title, workspace, network, starred, project_id AS projectId, created_at AS createdAt, updated_at AS updatedAt';
+  type ChatRow = { id: string; title: string; workspace: string; network: number; starred: number; projectId: string | null; role: 'chat' | 'coordinator' | 'task'; parentChatId: string | null; createdAt: number; updatedAt: number };
+  const chatColumns = 'id, title, workspace, network, starred, project_id AS projectId, role, parent_chat_id AS parentChatId, created_at AS createdAt, updated_at AS updatedAt';
   const findChat = (id: string) => {
     const chat = db.get<ChatRow>(`SELECT ${chatColumns} FROM chats WHERE id = ?`, id);
     if (!chat) throw new AppError(404, 'not_found', 'This chat was not found');
@@ -270,6 +270,11 @@ export async function startServer(options: ServerOptions) {
         return files ? { ...run, files, restorable: Boolean(before) } : run;
       }),
       attachments: attachments.list(id),
+      proposals: db.all<{
+        id: string; runId: string; title: string; prompt: string; agent: AgentName;
+        status: 'pending' | 'started' | 'dismissed'; taskChatId: string | null; createdAt: number;
+      }>(`SELECT id, run_id AS runId, title, prompt, agent, status, task_chat_id AS taskChatId, created_at AS createdAt
+          FROM task_proposals WHERE chat_id = ? ORDER BY rowid`, id),
       events,
       live: runner.live(id),
       latestEventId: db.get<{ seq: number }>("SELECT seq FROM sqlite_sequence WHERE name = 'run_events'")?.seq ?? 0,
@@ -400,6 +405,7 @@ export async function startServer(options: ServerOptions) {
         const starred = body.starred ?? chat.starred;
         if (typeof starred !== 'boolean') throw bad('The star setting is not valid');
         const projectId = body.projectId === undefined ? chat.projectId : body.projectId === null ? null : findProject(body.projectId).id;
+        if (chat.role !== 'chat' && projectId !== chat.projectId) throw bad("This chat belongs to its project and can't be moved");
         let { workspace } = chat;
         if (body.workspace !== undefined) {
           const used = db.get('SELECT 1 FROM runs WHERE chat_id = ?', chat.id);
@@ -467,6 +473,75 @@ export async function startServer(options: ServerOptions) {
       case 'DELETE projects/:id': // Its chats stay, outside any project.
         db.run('DELETE FROM projects WHERE id = ?', findProject(id).id);
         return reply(200, {});
+      case 'POST projects/:id/coordinator': {
+        const project = findProject(id);
+        const existing = db.get<{ id: string }>("SELECT id FROM chats WHERE project_id = ? AND role = 'coordinator'", project.id);
+        if (existing) return reply(200, { chat: findChat(existing.id) });
+        if (!existsSync(project.workspace)) {
+          throw new AppError(409, 'workspace_missing', "The project's folder was not found. Edit the project to choose another");
+        }
+        const chatId = randomUUID();
+        const now = Date.now();
+        db.run(
+          "INSERT INTO chats (id, title, workspace, project_id, role, created_at, updated_at) VALUES (?, ?, ?, ?, 'coordinator', ?, ?)",
+          chatId, project.name, project.workspace, project.id, now, now);
+        return reply(201, { chat: findChat(chatId) });
+      }
+      case 'PATCH proposals/:id': {
+        const proposal = db.get<{ id: string; chatId: string; title: string; prompt: string; agent: AgentName; status: string }>(
+          'SELECT id, chat_id AS chatId, title, prompt, agent, status FROM task_proposals WHERE id = ?', id!);
+        if (!proposal) throw new AppError(404, 'not_found', 'This task proposal was not found');
+        if (proposal.status !== 'pending') throw new AppError(409, 'invalid_state', 'This task has already been started or dismissed');
+        const body = await readJson(req);
+        const title = body.title === undefined ? proposal.title : readTitle(body.title);
+        const prompt = body.prompt === undefined ? proposal.prompt : (typeof body.prompt === 'string' && body.prompt.trim() && body.prompt.length <= 200_000 ? body.prompt.trim() : (() => { throw bad('Type instructions for the task'); })());
+        const agent = body.agent === undefined ? proposal.agent : readAgent(body.agent);
+        const status = body.status === undefined ? proposal.status : body.status === 'dismissed' ? 'dismissed' : (() => { throw bad('That status is not valid'); })();
+        db.run('UPDATE task_proposals SET title = ?, prompt = ?, agent = ?, status = ? WHERE id = ?', title, prompt, agent, status, proposal.id);
+        return reply(200, {
+          proposal: db.get('SELECT id, run_id AS runId, title, prompt, agent, status, task_chat_id AS taskChatId, created_at AS createdAt FROM task_proposals WHERE id = ?', proposal.id),
+        });
+      }
+      case 'POST proposals/:id/start': {
+        const proposal = db.get<{ id: string; chatId: string; title: string; prompt: string; agent: AgentName; status: string }>(
+          'SELECT id, chat_id AS chatId, title, prompt, agent, status FROM task_proposals WHERE id = ?', id!);
+        if (!proposal) throw new AppError(404, 'not_found', 'This task proposal was not found');
+        if (proposal.status !== 'pending') throw new AppError(409, 'invalid_state', 'This task has already been started or dismissed');
+        const body = await readJson(req);
+        const title = body.title === undefined ? proposal.title : readTitle(body.title);
+        const prompt = body.prompt === undefined ? proposal.prompt : (typeof body.prompt === 'string' && body.prompt.trim() && body.prompt.length <= 200_000 ? body.prompt.trim() : (() => { throw bad('Type instructions for the task'); })());
+        const agent = body.agent === undefined ? proposal.agent : readAgent(body.agent);
+        const parent = findChat(proposal.chatId);
+        const project = parent.projectId ? findProject(parent.projectId) : null;
+        const workspace = project?.workspace ?? parent.workspace;
+        if (!existsSync(workspace)) {
+          throw new AppError(409, 'workspace_missing', "The project's folder was not found. Edit the project to choose another");
+        }
+        const taskChatId = randomUUID();
+        const now = Date.now();
+        // Sub-task chats start with network off (0) unless the user turns it on manually.
+        db.transaction(() => {
+          db.run(
+            "INSERT INTO chats (id, title, workspace, network, project_id, role, parent_chat_id, created_at, updated_at) VALUES (?, ?, ?, 0, ?, 'task', ?, ?, ?)",
+            taskChatId, title, workspace, parent.projectId, parent.id, now, now);
+          db.run("UPDATE task_proposals SET title = ?, prompt = ?, agent = ?, status = 'started', task_chat_id = ? WHERE id = ?",
+            title, prompt, agent, taskChatId, proposal.id);
+        });
+        try {
+          const runId = await runner.send(taskChatId, agent, { model: null, effort: null }, { type: 'message', text: prompt, attachmentIds: [] });
+          return reply(201, {
+            chat: findChat(taskChatId),
+            runId,
+            proposal: db.get('SELECT id, run_id AS runId, title, prompt, agent, status, task_chat_id AS taskChatId, created_at AS createdAt FROM task_proposals WHERE id = ?', proposal.id),
+          });
+        } catch (error) {
+          db.transaction(() => {
+            db.run("UPDATE task_proposals SET status = 'pending', task_chat_id = NULL WHERE id = ?", proposal.id);
+            db.run('DELETE FROM chats WHERE id = ?', taskChatId);
+          });
+          throw error;
+        }
+      }
       case 'POST chats/:id/side': {
         const body = await readJson(req);
         return reply(202, { runId: await runner.send(findChat(id!).id, readAgent(body.agent), readOptions(body), { type: 'side', text: readMessage(body.text) }) });

@@ -16,7 +16,11 @@ test('an older database keeps every row through every upgrade', () => {
   const read = () => ['chats', 'runs', 'messages', 'agent_state', 'run_events', 'attachments'].map((table) => sql.prepare(`SELECT * FROM ${table} ORDER BY rowid`).all());
   const before = read();
   migrate(sql);
-  const withoutNew = (rows: Record<string, unknown>[]) => rows.map(({ project_id: project, replaced_at: replaced, ...rest }) => { assert.equal(project ?? replaced ?? null, null); return rest; });
+  const withoutNew = (rows: Record<string, unknown>[]) => rows.map(({ project_id: project, replaced_at: replaced, parent_chat_id: parent, role, ...rest }) => {
+    assert.equal(project ?? replaced ?? parent ?? null, null);
+    if (role !== undefined) assert.equal(role, 'chat');
+    return rest;
+  });
   assert.deepEqual(read().map(withoutNew), before.map(withoutNew));
   assert.equal(sql.prepare('SELECT count(*) AS count FROM runs WHERE replaced_at IS NULL').get()!.count, 2);
   assert.equal(sql.prepare('PRAGMA foreign_key_check').get(), undefined);
