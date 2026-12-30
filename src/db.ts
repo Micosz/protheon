@@ -238,6 +238,25 @@ CREATE TABLE memory_proposals (
   status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'saved', 'dismissed')),
   created_at INTEGER NOT NULL
 ) STRICT;
+`, `
+CREATE TABLE schedules (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  text TEXT NOT NULL,
+  agent TEXT NOT NULL CHECK (agent IN ('claude', 'codex', 'gemini')),
+  model TEXT,
+  effort TEXT,
+  workspace TEXT NOT NULL,
+  project_id TEXT REFERENCES projects(id) ON DELETE SET NULL,
+  network INTEGER NOT NULL DEFAULT 0 CHECK (network IN (0, 1)),
+  days INTEGER NOT NULL CHECK (days BETWEEN 1 AND 127),
+  minute_of_day INTEGER NOT NULL CHECK (minute_of_day BETWEEN 0 AND 1439),
+  enabled INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)),
+  next_at INTEGER,
+  last_chat_id TEXT REFERENCES chats(id) ON DELETE SET NULL,
+  last_problem TEXT,
+  created_at INTEGER NOT NULL
+) STRICT;
 `];
 
 function inTransaction<T>(sql: DatabaseSync, work: () => T): T {

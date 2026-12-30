@@ -652,6 +652,8 @@ input[type=radio], input[type=checkbox] { accent-color: var(--water); }
 .task-open { flex: 1; text-align: left; background: none; border: 0; padding: 0; color: inherit; cursor: pointer; display: grid; gap: 2px; min-width: 0; }
 .task-open span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; }
 .task-open small { color: var(--faint); font-size: 12px; }
+#schedules-list li { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
+#schedules-list small { flex: 1 1 100%; color: var(--faint); }
 
 @media print {
   :root, :root[data-theme=dark] {

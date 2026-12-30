@@ -7,6 +7,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { migrate, type Db } from './db.ts';
 import { AppError } from './errors.ts';
 import type { Choice } from './lease.ts';
+import { nextScheduleAt } from './schedules.ts';
 import { overlaps } from './workspace.ts';
 
 export type BackupInfo = { id: string; parentId: string | null; deviceId: string; deviceName: string; createdAt: number };
@@ -28,11 +29,12 @@ const tables = {
   task_proposals: 'id, chat_id, run_id, title, prompt, agent, status, reason, task_chat_id, created_at',
   memory_proposals: 'id, chat_id, run_id, text, status, created_at',
   memory: 'id, text, updated_at',
+  schedules: 'id, name, text, agent, model, effort, workspace, project_id, network, days, minute_of_day, enabled, created_at',
 };
 
 export type Backups = ReturnType<typeof createBackups>;
 
-export function createBackups(options: { db: Db; dataDir: string; deviceName?: string }) {
+export function createBackups(options: { db: Db; dataDir: string; deviceName?: string; now?: () => number }) {
   const { db, dataDir } = options;
   const setting = (key: string) => db.get<{ value: string }>('SELECT value FROM settings WHERE key = ?', key)?.value ?? null;
   const save = (key: string, value: string | null) => (value === null
@@ -202,11 +204,17 @@ export function createBackups(options: { db: Db; dataDir: string; deviceName?: s
         db.transaction(() => {
           db.run('DELETE FROM chats');
           db.run('DELETE FROM projects');
+          db.run('DELETE FROM schedules');
           const hasBackupMemory = Boolean(db.get('SELECT 1 FROM backup.memory'));
           if (hasBackupMemory) db.run('DELETE FROM memory');
           for (const [table, columns] of Object.entries(tables)) {
             if (table === 'memory' && !hasBackupMemory) continue;
             db.run(`INSERT INTO main.${table} (${columns}) SELECT ${columns} FROM backup.${table} ORDER BY rowid`);
+          }
+          const restoredAt = (options.now ?? Date.now)();
+          for (const row of db.all<{ id: string; days: number; minute_of_day: number; enabled: number }>('SELECT id, days, minute_of_day, enabled FROM schedules')) {
+            const nextAt = row.enabled ? nextScheduleAt(row.days, row.minute_of_day, restoredAt) : null;
+            db.run('UPDATE schedules SET next_at = ?, last_chat_id = NULL, last_problem = NULL WHERE id = ?', nextAt, row.id);
           }
         });
       } finally {
@@ -219,7 +227,7 @@ export function createBackups(options: { db: Db; dataDir: string; deviceName?: s
     if ((await list())[0]?.id !== id) await backUp(); // The user went back in time, so this is the newest state now.
   }
 
-  const hasChanged = () => (setting('lastBackup') ? setting('lastBackupDigest') !== digest() : Boolean(db.get("SELECT 1 FROM chats UNION SELECT 1 FROM projects UNION SELECT 1 FROM memory WHERE text != ''")));
+  const hasChanged = () => (setting('lastBackup') ? setting('lastBackupDigest') !== digest() : Boolean(db.get("SELECT 1 FROM chats UNION SELECT 1 FROM projects UNION SELECT 1 FROM schedules UNION SELECT 1 FROM memory WHERE text != ''")));
 
   /** Is there newer work from another device in the folder, and did this device change anything since? */
   async function compare(): Promise<{ choice: Choice | null; changed: boolean }> {
