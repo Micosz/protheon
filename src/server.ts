@@ -300,7 +300,7 @@ export async function startServer(options: ServerOptions) {
       case 'GET library': {
         const rawType = url.searchParams.get('type') ?? 'all';
         const type = rawType === '' ? 'all' : rawType;
-        if (type !== 'all' && type !== 'other' && !LIBRARY_EXTENSIONS[type]) throw bad('That file type is not valid');
+        if (type !== 'all' && type !== 'other' && !Object.hasOwn(LIBRARY_EXTENSIONS, type)) throw bad('That file type is not valid');
         const rawPage = url.searchParams.get('page');
         let page = 1;
         if (rawPage !== null && rawPage !== '') {

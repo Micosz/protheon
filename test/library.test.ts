@@ -131,7 +131,7 @@ test('GET /api/library groups by workspace and path, filters, detects missing/sy
   assert.deepEqual(svgFile.body, { text: '<svg></svg>' });
 
   // Invalid type or page returns 400 invalid_input; overly long q is capped cleanly.
-  for (const badQuery of ['type=video', 'page=0', 'page=-1', 'page=1.5', 'page=abc', 'page=01']) {
+  for (const badQuery of ['type=video', 'type=constructor', 'type=__proto__', 'page=0', 'page=-1', 'page=1.5', 'page=abc', 'page=01']) {
     const res = await app.request('GET', `library?${badQuery}`);
     assert.equal(res.status, 400, badQuery);
     assert.equal(res.body.error.code, 'invalid_input', badQuery);
