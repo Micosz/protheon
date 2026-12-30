@@ -21,7 +21,7 @@ type Result = {
   message?: string;
   sessionId?: string | null;
 };
-type Task = { type: 'message'; text: string; attachmentIds: unknown; replaces?: string } | { type: 'retry'; runId: string } | { type: 'review' };
+type Task = { type: 'message'; text: string; attachmentIds: unknown; replaces?: string } | { type: 'retry'; runId: string } | { type: 'review' } | { type: 'side'; text: string };
 /** One run that is waiting or working. */
 type Job = {
   runId: string;
@@ -29,7 +29,7 @@ type Job = {
   agentName: AgentName;
   agent: Agent;
   workspace: string;
-  kind: 'chat' | 'review';
+  kind: 'chat' | 'review' | 'side';
   model: string | null;
   effort: string | null;
   /** Text that is being written now. It is not saved until its part is whole. */
@@ -47,6 +47,7 @@ type Job = {
 };
 
 const REVIEW = 'Review the latest assistant answer and the files it changed. List concrete problems, most serious first. Do not change files.';
+const SIDE = '\n\nThis is a side question. Another task may be changing the files in this folder now. Only answer the question. Do not change files.';
 const DAY = 24 * 60 * 60 * 1000;
 const MAX_RUN_FILES = 2000;
 
@@ -105,11 +106,11 @@ export function createRunner(options: {
   };
 
   function finish(chatId: string, runId: string, agent: string, result: Result, launched = true) {
+    const { prompt_seq, kind } = db.get<{ prompt_seq: number; kind: string }>('SELECT prompt_seq, kind FROM runs WHERE id = ?', runId)!;
     const events = db.transaction(() => {
       const ok = result.status === 'succeeded';
       const text = db.all<{ payload: string }>("SELECT payload FROM run_events WHERE run_id = ? AND type = 'text' ORDER BY id", runId)
         .map((row) => JSON.parse(row.payload).text).join('\n\n');
-      const { prompt_seq, kind } = db.get<{ prompt_seq: number; kind: string }>('SELECT prompt_seq, kind FROM runs WHERE id = ?', runId)!;
       const seen = text ? addMessage(chatId, runId, agent, text, !ok, kind) : prompt_seq;
       if (launched && kind === 'chat') db.run(
         `INSERT INTO agent_state (chat_id, agent, session_id, seen_seq) VALUES (?, ?, ?, ?)
@@ -126,7 +127,7 @@ export function createRunner(options: {
     });
     rmSync(join(runsDir, runId), { recursive: true, force: true });
     events.forEach(options.onEvent);
-    options.onEnd?.({ chatId, status: result.status });
+    if (kind !== 'side') options.onEnd?.({ chatId, status: result.status }); // The main task may still be working.
   }
 
   async function send(chatId: string, agentName: AgentName, { model, effort }: { model: string | null; effort: string | null }, task: Task): Promise<string> {
@@ -139,8 +140,8 @@ export function createRunner(options: {
     const row = readChat(chatId);
     if (!row) throw new AppError(404, 'not_found', 'This chat was not found');
     recheckWorkspace(row.workspace, rules);
-    if (db.get("SELECT 1 FROM runs WHERE chat_id = ? AND status IN ('queued', 'running')", chatId)) {
-      throw new AppError(409, 'run_active', 'This chat is already working');
+    if (db.get(`SELECT 1 FROM runs WHERE chat_id = ? AND status IN ('queued', 'running') AND kind ${task.type === 'side' ? '=' : '!='} 'side'`, chatId)) {
+      throw new AppError(409, 'run_active', task.type === 'side' ? 'Wait for the answer to the first side question' : 'This chat is already working');
     }
 
     if (task.type === 'review' && !db.get("SELECT 1 FROM messages m JOIN runs r ON r.id = m.run_id WHERE m.chat_id = ? AND author != 'user' AND m.kind = 'chat' AND replaced_at IS NULL", chatId)) {
@@ -150,7 +151,7 @@ export function createRunner(options: {
     let promptSeq: number | null = null;
     if (task.type === 'retry') {
       const last = db.get<{ id: string; kind: string; status: string; prompt_seq: number }>(
-        'SELECT id, kind, status, prompt_seq FROM runs WHERE chat_id = ? ORDER BY rowid DESC', chatId);
+        "SELECT id, kind, status, prompt_seq FROM runs WHERE chat_id = ? AND kind != 'side' ORDER BY rowid DESC", chatId);
       if (last?.id !== task.runId || last.kind !== 'chat' || last.status === 'succeeded') {
         throw new AppError(400, 'invalid_input', 'Only the latest unfinished task can be tried again');
       }
@@ -167,7 +168,7 @@ export function createRunner(options: {
     }
 
     const runId = randomUUID();
-    const kind = task.type === 'review' ? 'review' : 'chat';
+    const kind = task.type === 'review' || task.type === 'side' ? task.type : 'chat';
     db.transaction(() => {
       const now = Date.now();
       if (replaced) {
@@ -176,10 +177,8 @@ export function createRunner(options: {
       }
       db.run(`INSERT INTO runs (id, chat_id, agent, model, effort, kind, status, prompt_seq, created_at) VALUES (?, ?, ?, ?, ?, ?, 'queued', ?, ?)`,
         runId, chatId, agentName, model, effort, kind, promptSeq, now);
-      if (task.type === 'message') {
-        db.run('UPDATE runs SET prompt_seq = ? WHERE id = ?', addMessage(chatId, runId, 'user', task.text, false), runId);
-        options.attachments.claim(chatId, task.attachmentIds, runId, replaced?.id);
-      }
+      if (task.type === 'message' || task.type === 'side') db.run('UPDATE runs SET prompt_seq = ? WHERE id = ?', addMessage(chatId, runId, 'user', task.text, false, kind), runId);
+      if (task.type === 'message') options.attachments.claim(chatId, task.attachmentIds, runId, replaced?.id);
       db.run('UPDATE chats SET updated_at = ? WHERE id = ?', now, chatId);
     });
     jobs.set(runId, {
@@ -189,11 +188,15 @@ export function createRunner(options: {
     return runId;
   }
 
-  /** Starts every run whose folder is free. Runs that share a folder go in the order they were asked for. */
+  /** Starts every run whose folder is free. Runs that share a folder go in the order they were asked for. A side question can't write, so it neither waits nor holds others up. */
   function schedule() {
     if (closing) return;
     const ahead: { workspace: string }[] = [...restores];
     for (const job of [...jobs.values()]) {
+      if (job.kind === 'side') {
+        if (!job.started) void begin(job);
+        continue;
+      }
       if (!job.started) {
         const position = ahead.filter((other) => overlaps(other.workspace, job.workspace)).length;
         if (!position) void begin(job);
@@ -331,19 +334,19 @@ export function createRunner(options: {
     const { runId, chatId, agentName, agent } = job;
     mkdirSync(join(runsDir, runId), { recursive: true, mode: 0o700 });
     const runDir = realpathSync.native(join(runsDir, runId));
-    const resumed = job.kind === 'review' ? null : db.get<{ session_id: string | null }>(
+    const resumed = job.kind !== 'chat' ? null : db.get<{ session_id: string | null }>(
       'SELECT session_id FROM agent_state WHERE chat_id = ? AND agent = ?', chatId, agentName)?.session_id ?? null;
     const { prompt_seq } = db.get<{ prompt_seq: number | null }>('SELECT prompt_seq FROM runs WHERE id = ?', runId)!;
     const attachments = prompt_seq === null ? [] : options.attachments.paths(chatId, prompt_seq);
-    const { file, args, env, cleanUp, input } = agent.command({ sessionId: resumed, workspace: job.workspace, runDir, network: Boolean(readChat(chatId)!.network), attachments, model: job.model, effort: job.effort, readOnly: job.kind === 'review' });
+    const { file, args, env, cleanUp, input } = agent.command({ sessionId: resumed, workspace: job.workspace, runDir, network: Boolean(readChat(chatId)!.network), attachments, model: job.model, effort: job.effort, readOnly: job.kind !== 'chat' });
     const text = db.get<{ text: string }>('SELECT text FROM messages WHERE chat_id = ? AND seq = ?', chatId, prompt_seq)?.text ?? REVIEW;
-    const asked = prompt_seq === null ? [] : db.all<{ text: string }>("SELECT text FROM messages m JOIN runs r ON r.id = m.run_id WHERE m.chat_id = ? AND author = 'user' AND seq <= ? AND replaced_at IS NULL ORDER BY seq", chatId, prompt_seq);
+    const asked = prompt_seq === null ? [] : db.all<{ text: string }>("SELECT text FROM messages m JOIN runs r ON r.id = m.run_id WHERE m.chat_id = ? AND author = 'user' AND seq <= ? AND replaced_at IS NULL AND (r.kind != 'side' OR r.id = ?) ORDER BY seq", chatId, prompt_seq, runId);
     const skills = useSkills(rules.home, asked.map((message) => message.text), runDir);
     const { prompt, omitted } = buildPrompt(db, {
-      chatId, agentName, runDir, promptSeq: prompt_seq,
+      chatId, agentName, runDir, promptSeq: prompt_seq, whole: job.kind !== 'chat',
       request: (attachments.length
         ? `${text}\n\nFiles attached to this message (read-only):\n${attachments.map((path) => `- ${path}`).join('\n')}`
-        : text) + job.links + skills,
+        : text) + (job.kind === 'side' ? SIDE : '') + job.links + skills,
     });
 
     if (!job.launched) {
@@ -392,7 +395,8 @@ export function createRunner(options: {
         else if (output.type === 'completed') completed = true;
         else if (output.type === 'failed') failure = output.message;
         else if (output.type === 'delta') {
-          options.onEvent({ id: 0, chatId, runId, type: 'delta', payload: { at: job.live.length, text: output.text }, createdAt: Date.now() });
+          // The page has one live text for each chat, and it belongs to the main task.
+          if (job.kind !== 'side') options.onEvent({ id: 0, chatId, runId, type: 'delta', payload: { at: job.live.length, text: output.text }, createdAt: Date.now() });
           job.live += output.text;
         } else {
           if (output.type === 'text') job.live = '';
@@ -536,7 +540,7 @@ export function createRunner(options: {
     restore,
     restorePoint,
     isBusy,
-    live: (chatId: string) => [...jobs.values()].find((job) => job.chatId === chatId)?.live ?? '',
+    live: (chatId: string) => [...jobs.values()].find((job) => job.chatId === chatId && job.kind !== 'side')?.live ?? '',
     isIdle: () => !jobs.size && !restores.size,
     stop(runId: string) {
       const job = jobs.get(runId);

@@ -16,6 +16,7 @@ const tools = {
 };
 const native = window.webkit?.messageHandlers?.samut; // Only inside Protheon.app.
 const active = (run) => run?.status === 'running' || run?.status === 'queued';
+const isSide = (run) => run?.kind === 'side'; // A question asked while the main task works. The main task never sees it.
 let current = null; // The open chat, as sent by GET /api/chats/:id. Null on the first page.
 let draft = { project: null, folder: '', network: false, files: [] }; // For the chat that the first message will create.
 let chats = [];
@@ -251,19 +252,22 @@ function fileNodes(run, events) {
     if (follow) $('log').scrollTop = $('log').scrollHeight;
   };
   if (changes.has(run.id)) fill(changes.get(run.id));
-  else if (run === current.runs.at(-1) && !active(run)) loadChanges(run).then(fill, () => {});
+  else if (run === latestRun() && !active(run)) loadChanges(run).then(fill, () => {});
   const details = element('details', {},
     element('summary', { textContent: `Files: ${counts.added} added, ${counts.changed} changed, ${counts.deleted} deleted` }), list);
   details.addEventListener('toggle', guard(async () => { if (details.open && !changes.has(run.id)) fill(await loadChanges(run)); }));
   return [cards, element('div', { className: 'files' }, details, restore, note)];
 }
 
+const latestRun = () => current.runs.findLast((run) => !isSide(run));
+const mainWork = () => current?.runs.find((run) => active(run) && !isSide(run));
+
 function workingLabel(run, events) {
   if (run.status === 'queued') {
     const { queuePosition } = events.findLast((event) => event.type === 'status')?.payload ?? {};
     return queuePosition ? `In line: ${queuePosition} more ${queuePosition === 1 ? 'task uses' : 'tasks use'} this folder first` : 'Saving a restore point';
   }
-  if (current.live) return 'Writing';
+  if (current.live && !isSide(run)) return 'Writing';
   const last = events.at(-1);
   if (last?.type === 'command' && last.payload.exitCode === undefined) return 'Running a command';
   if (last?.type === 'tool') return tools[last.payload.name]?.[0] ?? 'Working';
@@ -272,8 +276,7 @@ function workingLabel(run, events) {
 
 const secondsOf = (run) => (run.startedAt ? String(Math.max(0, Math.floor((Date.now() - run.startedAt) / 1000))).padStart(2, '0') : '');
 setInterval(() => {
-  const count = $('log').querySelector('.working b');
-  if (count && current) count.textContent = secondsOf(current.runs.findLast(active) ?? {});
+  for (const count of $('log').querySelectorAll('.working b')) count.textContent = secondsOf(current?.runs.find(({ id }) => id === count.closest('[data-run]').dataset.run) ?? {});
   for (const time of $('work').querySelectorAll('[data-since]')) time.textContent = workedFor(time.dataset.since);
 }, 1000);
 
@@ -300,12 +303,12 @@ function answerNodes(run, events, messages) {
     for (const message of messages) if (message.author !== 'user') nodes.push(...textNodes(message.text));
   }
   if (active(run)) {
-    nodes.push(element('div', { className: 'live' }, ...textNodes(current.live)));
-    nodes.push(element('p', { className: 'working' }, element('i', { className: 'zero' }), element('b', { textContent: secondsOf(run) }), element('span', { textContent: workingLabel(run, events) })));
+    if (!isSide(run)) nodes.push(element('div', { className: 'live' }, ...textNodes(current.live)));
+    nodes.push(element('p', { className: 'working' }, element('i', { className: 'zero' }), element('b', { textContent: secondsOf(run) }), element('span', { textContent: workingLabel(run, events) }), ...(isSide(run) ? [stopButton(run)] : [])));
   }
   if (run.status === 'stopped') nodes.push(element('p', { className: 'notice', textContent: 'You stopped this' }));
   if (run.errorMessage) nodes.push(element('p', { className: 'notice', textContent: run.errorMessage }));
-  const latest = run === current.runs.at(-1);
+  const latest = run === latestRun();
   if (latest && run.kind === 'chat' && ['failed', 'stopped', 'quota_exhausted'].includes(run.status)) {
     nodes.push(element('div', { className: 'retry' }, ...agents.filter(({ available }) => available).map(({ name }) => {
       const again = name === run.agent;
@@ -325,14 +328,25 @@ function answerNodes(run, events, messages) {
   nodes.push(...fileNodes(run, events));
   const answer = messages.findLast((message) => message.author !== 'user');
   if (answer && !active(run)) {
+    if (isSide(run)) nodes.push(element('p', { className: 'notice', textContent: 'The main task has not seen this. Files may have been changing while it was read.' }));
     const foot = element('footer', {}, copyButton(() => answer.text, 'Copy answer'));
     if (latest && run.kind === 'chat') foot.append(reviewButton(run));
-    if (!run.replacedAt) foot.append(branchButton(run));
+    if (!run.replacedAt && !isSide(run)) foot.append(branchButton(run));
     const used = current.used.get(run.id);
     if (used) foot.append(element('small', { textContent: tokens(used), title: tokens(used, whole) }));
     nodes.push(foot);
   }
   return nodes;
+}
+
+/** A side question has its own, because the one in the message box stops the main task. */
+function stopButton(run) {
+  const button = element('button', { type: 'button', className: 'quiet', textContent: 'Stop' });
+  button.addEventListener('click', guard(async () => {
+    button.disabled = true;
+    await api('POST', `runs/${run.id}/stop`);
+  }));
+  return button;
 }
 
 /** Copies the open chat, up to a run if there is one, and opens the copy. */
@@ -534,7 +548,7 @@ function runNodes(runs, inside) {
 function runNode(run) {
   const { messages, events, attachments } = current;
   const mine = messages.filter((message) => message.runId === run.id);
-  const label = [run.kind === 'review' && 'Review', run.model && modelName(run.model), run.effort && `${efforts[run.effort]} effort`].filter(Boolean).join(' · ');
+  const label = [run.kind === 'review' && 'Review', isSide(run) && 'Aside', run.model && modelName(run.model), run.effort && `${efforts[run.effort]} effort`].filter(Boolean).join(' · ');
   const asked = mine.find((message) => message.author === 'user');
   const editor = asked && !run.replacedAt ? editors.get(run.id) : undefined;
   // The answer below has an undo of its own.
@@ -545,7 +559,7 @@ function runNode(run) {
       element('h2', { className: 'unseen', textContent: names.user }),
       element('p', { textContent: asked.text, hidden: Boolean(editor) }),
       ...attachments.filter((file) => file.runId === run.id).map((file) => element('p', { className: 'notice', textContent: `Attached: ${file.name}` })),
-      ...(editor ? [editor.node] : !run.replacedAt && canEdit() ? [editButton(run, asked.text)] : []))] : []),
+      ...(editor ? [editor.node] : !run.replacedAt && !isSide(run) && canEdit() ? [editButton(run, asked.text)] : []))] : []),
     element('article', { className: run.agent },
       speaker(run, label),
       ...answerNodes(run, events.filter((event) => event.runId === run.id), mine)));
@@ -623,11 +637,11 @@ function drawLive() {
   livePaint ||= requestAnimationFrame(() => {
     livePaint = 0;
     const node = $('log').querySelector('.live');
-    if (!node || !current) return;
+    const run = mainWork();
+    if (!node || !run) return;
     const follow = follows();
     node.replaceChildren(...textNodes(current.live));
-    const run = current.runs.at(-1);
-    $('log').querySelector('.working span').textContent = workingLabel(run, current.events.filter((event) => event.runId === run.id));
+    node.closest('[data-run]').querySelector('.working span').textContent = workingLabel(run, current.events.filter((event) => event.runId === run.id));
     if (follow) $('log').scrollTop = $('log').scrollHeight;
     findAgain();
   });
@@ -764,9 +778,11 @@ function drawComposer() {
   $('folder').title = folder || 'Protheon will make a new folder in ~/Samut. Click to choose one of yours.';
   $('network').checked = current ? current.chat.network : draft.network;
   for (const id of ['network', 'attach', 'folder']) $(id).disabled = readOnly;
-  const working = Boolean(current?.runs.some(active));
+  const working = Boolean(mainWork());
   $('stop').hidden = !working;
   $('stop').disabled = false;
+  $('aside').hidden = !working;
+  $('aside').disabled = sending || readOnly || current?.runs.some((run) => active(run) && isSide(run)) || !$('text').value.trim();
   $('send').hidden = working;
   $('send').disabled = sending || readOnly || Boolean(current?.chat.workspaceMissing) || !$('text').value.trim();
   drawLimit();
@@ -1128,7 +1144,7 @@ function listen(after) {
       return openChat(event.chatId);
     }
     if (current.events.some((known) => known.id === event.id)) return;
-    if (event.type === 'text') current.live = '';
+    if (event.type === 'text' && !isSide(current.runs.find(({ id }) => id === event.runId))) current.live = '';
     current.events.push(event);
     draw();
   });
@@ -1648,6 +1664,23 @@ function checkFiles(files, already) {
   }
 }));
 
+$('aside').addEventListener('click', guard(async () => {
+  const text = $('text').value;
+  const { id } = current.chat;
+  closeList();
+  sending = true;
+  drawComposer();
+  try {
+    await api('POST', `chats/${id}/side`, { agent, ...chosen[agent], text });
+    if ($('text').value === text) $('text').value = '';
+    fit();
+  } finally {
+    sending = false;
+    if (current?.chat.id === id) await openChat(id);
+    else drawComposer();
+  }
+}));
+
 async function attach(files) {
   if (readOnly || $('composer').hidden) return;
   if (!current) {
@@ -1708,7 +1741,7 @@ $('text').addEventListener('keydown', (event) => {
   if (!$('send').hidden) $('composer').requestSubmit();
 });
 $('stop').addEventListener('click', guard(async () => {
-  const run = current.runs.findLast(active);
+  const run = mainWork();
   if (!run) return;
   $('stop').disabled = true;
   await api('POST', `runs/${run.id}/stop`);
