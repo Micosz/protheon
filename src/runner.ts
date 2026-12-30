@@ -118,7 +118,7 @@ export function createRunner(options: {
   };
 
   function finish(chatId: string, runId: string, agent: string, result: Result, launched = true) {
-    const { prompt_seq, kind } = db.get<{ prompt_seq: number; kind: string }>('SELECT prompt_seq, kind FROM runs WHERE id = ?', runId)!;
+    const { prompt_seq, kind, origin } = db.get<{ prompt_seq: number; kind: string; origin: RunOrigin }>('SELECT prompt_seq, kind, origin FROM runs WHERE id = ?', runId)!;
     const chat = readChat(chatId);
     const forwards: { proposalId: string; taskChatId: string; agent: AgentName; prompt: string }[] = [];
     const events = db.transaction(() => {
@@ -139,9 +139,10 @@ export function createRunner(options: {
         if (existing) {
           db.run(
             `INSERT INTO task_proposals (id, chat_id, run_id, title, prompt, agent, status, task_chat_id, created_at)
-             VALUES (?, ?, ?, ?, ?, ?, 'started', ?, ?)`,
-            proposalId, chatId, runId, existing.title, task.prompt, task.agent, existing.id, now);
-          forwards.push({ proposalId, taskChatId: existing.id, agent: task.agent, prompt: task.prompt });
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            proposalId, chatId, runId, existing.title, task.prompt, task.agent, origin === 'user' ? 'started' : 'pending', existing.id, now);
+          // The answer to a report waits for the user. Its follow-up would end in a new report, and so on without end.
+          if (origin === 'user') forwards.push({ proposalId, taskChatId: existing.id, agent: task.agent, prompt: task.prompt });
         } else {
           db.run(
             `INSERT INTO task_proposals (id, chat_id, run_id, title, prompt, agent, status, created_at)
@@ -166,7 +167,7 @@ export function createRunner(options: {
     events.forEach(options.onEvent);
     if (!closing && forwards.length && (!options.canWrite || options.canWrite())) {
       for (const item of forwards) {
-        void enqueueOrSend(item.taskChatId, item.agent, { model: null, effort: null }, { text: item.prompt, attachmentIds: [] })
+        void enqueueOrSend(item.taskChatId, item.agent, { model: null, effort: null }, { text: item.prompt, attachmentIds: [], queue: true })
           .catch(() => db.run("UPDATE task_proposals SET status = 'pending' WHERE id = ?", item.proposalId));
       }
     }
@@ -326,7 +327,7 @@ export function createRunner(options: {
     pendingReports.set(parentChatId, batch);
     const existing = reportTimers.get(parentChatId);
     if (existing) clearTimeout(existing);
-    const delay = options.reportBatchMs ?? 150;
+    const delay = options.reportBatchMs ?? 3000;
     reportTimers.set(parentChatId, setTimeout(() => {
       reportTimers.delete(parentChatId);
       const drained = pendingReports.get(parentChatId) ?? [];
@@ -337,38 +338,28 @@ export function createRunner(options: {
       const fallback = (Object.keys(agents)[0] ?? 'codex') as AgentName;
       const coordAgent = lastAgent ?? defaultProjectAgent(parentChatId, fallback);
       void enqueueOrSend(parentChatId, coordAgent, { model: null, effort: null }, {
-        text: formatTaskReports(drained), attachmentIds: [], origin: 'report',
+        text: formatTaskReports(drained), attachmentIds: [], queue: true, origin: 'report',
       }).catch((error) => console.error('Could not report sub-task completion', error));
     }, delay));
   }
 
   function settle(job: Job, result: Result) {
+    // Before the page hears that the run ended, because it reads the queue then.
+    if (job.kind !== 'side' && result.status !== 'succeeded') db.run('UPDATE queued_messages SET paused = 1 WHERE chat_id = ?', job.chatId);
     finish(job.chatId, job.runId, job.agentName, result, job.launched);
     jobs.delete(job.runId);
     job.done.resolve();
     schedule();
-    if (job.kind !== 'side') {
-      if (result.status === 'succeeded' && !closing) {
-        db.run('UPDATE queued_messages SET paused = 0 WHERE chat_id = ?', job.chatId);
-        void popAndSend(job.chatId, false);
-      } else if (result.status !== 'succeeded') {
-        db.run('UPDATE queued_messages SET paused = 1 WHERE chat_id = ?', job.chatId);
-      }
-      if (job.kind === 'chat' && !closing && (!options.canWrite || options.canWrite())) {
-        const chat = readChat(job.chatId);
-        if (chat?.parentChatId) {
-          const answer = db.get<{ text: string }>("SELECT text FROM messages WHERE run_id = ? AND author != 'user' ORDER BY seq DESC LIMIT 1", job.runId)?.text ?? '';
-          const files = db.all<{ path: string; change: string }>('SELECT path, change FROM run_files WHERE run_id = ? ORDER BY rowid', job.runId);
-          queueReport(chat.parentChatId, {
-            taskChatId: job.chatId,
-            title: chat.title,
-            status: result.status,
-            error: result.message ?? null,
-            answer,
-            files,
-          });
-        }
-      }
+    if (job.kind !== 'side' && result.status === 'succeeded' && !closing) {
+      db.run('UPDATE queued_messages SET paused = 0 WHERE chat_id = ?', job.chatId);
+      void popAndSend(job.chatId, false);
+    }
+    // A task that the user stopped is not reported, because the answer to a report is a new run.
+    const chat = job.kind === 'chat' && result.status !== 'stopped' && !closing && (!options.canWrite || options.canWrite()) ? readChat(job.chatId) : undefined;
+    if (chat?.parentChatId) {
+      const answer = db.get<{ text: string }>("SELECT text FROM messages WHERE run_id = ? AND author != 'user' ORDER BY seq DESC LIMIT 1", job.runId)?.text ?? '';
+      const files = db.all<{ path: string; change: string }>('SELECT path, change FROM run_files WHERE run_id = ? ORDER BY rowid', job.runId);
+      queueReport(chat.parentChatId, { taskChatId: job.chatId, title: chat.title, status: result.status, error: result.message ?? null, answer, files });
     }
   }
 
@@ -379,7 +370,7 @@ export function createRunner(options: {
     task: { text: string; attachmentIds: unknown; replaces?: string; queue?: boolean; origin?: 'user' | 'report' },
   ): Promise<{ runId?: string; queued?: { id: string; agent: AgentName; model: string | null; effort: string | null; text: string; problem: string | null; paused: boolean; createdAt: number } }> {
     const origin = task.origin ?? 'user';
-    if (task.replaces !== undefined) {
+    if (task.replaces !== undefined || !task.queue) {
       return { runId: await send(chatId, agentName, opts, { type: 'message', text: task.text, attachmentIds: task.attachmentIds, replaces: task.replaces, origin }) };
     }
     const row = readChat(chatId);

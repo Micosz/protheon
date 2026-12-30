@@ -15,6 +15,9 @@ test('parseCoordinatorTasks validates proposals and falls back to plain text whe
     { title: 'B', prompt: 'Do B', agent: 'codex' },
   ]);
 
+  const fenced = parseCoordinatorTasks('Plan:\n```protheon-tasks\n[{"title":"A","prompt":"Add ```js\\nx\\n``` to it"}]\n```\nDone.', 'claude');
+  assert.deepEqual(fenced, { text: 'Plan:\nDone.', tasks: [{ title: 'A', prompt: 'Add ```js\nx\n``` to it', agent: 'claude' }] });
+
   const badJson = 'Answer:\n```protheon-tasks\n{broken\n```';
   assert.deepEqual(parseCoordinatorTasks(badJson, 'claude'), { text: badJson, tasks: [] });
 
@@ -52,6 +55,10 @@ test('project coordinator chat proposes editable sub-tasks, stays read-only, and
   const coordId = first.body.chat.id as string;
   const allChats = (await app.request('GET', 'chats')).body.chats;
   assert.ok(allChats.some((c: any) => c.id === existing.id));
+
+  const elsewhere = (await app.request('POST', 'projects', { name: 'Other' })).body.project;
+  assert.equal((await app.request('PATCH', `chats/${coordId}`, { projectId: elsewhere.id })).status, 400);
+  assert.equal((await app.request('PATCH', `chats/${coordId}`, { projectId: null })).status, 400);
 
   // Short question answers directly without creating proposals, and runs read-only.
   await app.send(coordId, '[inspect]', { agent: 'claude' });
@@ -119,7 +126,7 @@ test('sub-tasks report back to coordinator, batch close completions, group by st
   assert.equal(classifyTask({ closedAt: null, lastRunStatus: 'queued', lastAnswer: null, queuedCount: 0 }), 'queued');
 
   const root = tempFolder(t);
-  const options = { ...testOptions(root), reportBatchMs: 300 };
+  const options = { ...testOptions(root), reportBatchMs: 1500 };
   const folder = join(root, 'work');
   mkdirSync(folder);
   const server = await startServer(options);
@@ -189,4 +196,29 @@ test('sub-tasks report back to coordinator, batch close completions, group by st
   assert.equal(map2[t1.id].group, 'closed');
   assert.equal(map2[t3.id].group, 'waiting');
   assert.ok(afterRestart.proposals.some((p: any) => p.status === 'pending'));
+});
+
+test('an answer to a report only proposes a follow-up, and a stopped task is not reported', async (t) => {
+  const app = await start(t, { reportBatchMs: 20 });
+  const folder = join(app.root, 'work');
+  mkdirSync(folder);
+  const { body: { project } } = await app.request('POST', 'projects', { name: 'Loop', workspace: folder, agent: 'codex' });
+  const { body: { chat: coord } } = await app.request('POST', `projects/${project.id}/coordinator`);
+  await app.send(coord.id, '[propose]');
+  const proposed = await app.finished(coord.id);
+  const { body: { chat: task, runId } } = await app.request('POST', `proposals/${proposed.proposals[0].id}/start`, { prompt: '[stubborn]' });
+  await app.request('PATCH', `chats/${task.id}`, { title: `[forward:${task.id}]` }); // The fake coordinator reads this in the report.
+  await app.request('POST', `runs/${runId}/stop`);
+  await app.finished(task.id);
+  await new Promise((resolve) => setTimeout(resolve, 200));
+  assert.equal((await app.request('GET', `chats/${coord.id}`)).body.runs.length, 1);
+
+  await app.send(task.id, 'hello');
+  const answered = await app.until(coord.id, (d) => d.runs.at(-1).origin === 'report' && d.runs.at(-1).status === 'succeeded');
+  const card = answered.proposals.at(-1);
+  assert.deepEqual([card.runId, card.status, card.taskChatId], [answered.runs.at(-1).id, 'pending', task.id]);
+  await new Promise((resolve) => setTimeout(resolve, 200));
+  assert.equal((await app.request('GET', `chats/${task.id}`)).body.runs.length, 2);
+  assert.equal((await app.request('GET', `chats/${coord.id}`)).body.runs.length, 2);
+  assert.equal((await app.request('POST', `proposals/${card.id}/start`, {})).status, 202); // The user can still send it.
 });

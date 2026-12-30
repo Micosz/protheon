@@ -148,7 +148,9 @@ function projectsNode() {
     if ((!current && project.id === open) || isCoord) button.setAttribute('aria-current', 'true');
     if (project.id !== open && mine.some((chat) => chat.active)) button.append(workingMark());
     button.addEventListener('click', guard(() => (readOnly ? goHome(project) : openProjectCoordinator(project))));
-    return element('li', {}, button, iconButton('pencil', 'Edit project', `Edit “${project.name}”`, () => editProject(project)),
+    const start = element('button', { type: 'button', className: 'icon start', title: 'New chat in this project', ariaLabel: `New chat in “${project.name}”`, textContent: '+', disabled: readOnly });
+    start.addEventListener('click', guard(() => goHome(project)));
+    return element('li', {}, button, start, iconButton('pencil', 'Edit project', `Edit “${project.name}”`, () => editProject(project)),
       ...(project.id === open && mine.length ? [element('ul', {}, ...mine.map(chatNode))] : []));
   })));
 }
@@ -289,6 +291,46 @@ setInterval(() => {
   for (const time of $('work').querySelectorAll('[data-since]')) time.textContent = workedFor(time.dataset.since);
 }, 1000);
 
+/** The blocks that the cards below the answer were made from. One that made no card stays, so nothing is lost. */
+const withoutBlocks = (run, text) => (current.chat.role === 'coordinator' && (active(run) || (current.proposals ?? []).some((proposal) => proposal.runId === run.id))
+  ? text.replace(/```protheon-tasks[^\n]*(?:\n[\s\S]*?(?:\n```|$)|$)/g, '').trimEnd() : text);
+
+const cards = new Map(); // Task cards by proposal ID. The page is drawn often, and must not lose what was typed.
+function proposalCard(proposal) {
+  const key = JSON.stringify([proposal, readOnly]);
+  if (cards.get(proposal.id)?.key === key) return cards.get(proposal.id).node;
+  const titleInput = element('input', { type: 'text', value: proposal.title, maxLength: 200, disabled: readOnly || proposal.status !== 'pending', ariaLabel: 'Task title' });
+  const promptInput = element('textarea', { value: proposal.prompt, rows: 3, maxLength: 200_000, disabled: readOnly || proposal.status !== 'pending', ariaLabel: 'Task instructions' });
+  const agentSelect = element('select', { disabled: readOnly || proposal.status !== 'pending', ariaLabel: 'Agent' },
+    ...['claude', 'codex', 'gemini'].map((name) => new Option(names[name], name, false, proposal.agent === name)));
+  const controls = element('div', { className: 'proposal-actions' }, agentSelect);
+  if (proposal.status === 'pending') {
+    const startBtn = element('button', { type: 'button', className: 'primary', textContent: proposal.taskChatId ? 'Send to task' : 'Start task', disabled: readOnly });
+    const dismissBtn = element('button', { type: 'button', className: 'quiet', textContent: 'Dismiss', disabled: readOnly });
+    startBtn.addEventListener('click', guard(async () => {
+      startBtn.disabled = true;
+      try {
+        await api('POST', `proposals/${proposal.id}/start`, { title: titleInput.value, prompt: promptInput.value, agent: agentSelect.value });
+        await openChat(current.chat.id);
+      } finally {
+        startBtn.disabled = readOnly;
+      }
+    }));
+    dismissBtn.addEventListener('click', guard(async () => {
+      await api('PATCH', `proposals/${proposal.id}`, { status: 'dismissed' });
+      await openChat(current.chat.id);
+    }));
+    controls.append(dismissBtn, startBtn);
+  } else if (proposal.taskChatId) {
+    const openBtn = element('button', { type: 'button', textContent: 'Open task' });
+    openBtn.addEventListener('click', guard(() => openChat(proposal.taskChatId)));
+    controls.append(openBtn);
+  }
+  const node = element('div', { className: 'proposal-card' }, titleInput, promptInput, controls);
+  cards.set(proposal.id, { key, node });
+  return node;
+}
+
 function answerNodes(run, events, messages) {
   const nodes = [];
   const commands = new Map();
@@ -297,7 +339,7 @@ function answerNodes(run, events, messages) {
     nodes.at(-1).append(node);
   };
   for (const { type, payload } of events) {
-    if (type === 'text') nodes.push(...textNodes(payload.text));
+    if (type === 'text') nodes.push(...textNodes(withoutBlocks(run, payload.text)));
     if (type === 'notice') nodes.push(element('p', { className: 'notice', textContent: payload.message }));
     if (type === 'tool') step(element('p', {}, `${tools[payload.name]?.[1] ?? payload.name} `, element('code', { textContent: shorten(payload.target) })));
     if (type === 'command') {
@@ -312,7 +354,7 @@ function answerNodes(run, events, messages) {
     for (const message of messages) if (message.author !== 'user') nodes.push(...textNodes(message.text));
   }
   if (active(run)) {
-    if (!isSide(run)) nodes.push(element('div', { className: 'live' }, ...textNodes(current.live)));
+    if (!isSide(run)) nodes.push(element('div', { className: 'live' }, ...textNodes(withoutBlocks(run, current.live))));
     nodes.push(element('p', { className: 'working' }, element('i', { className: 'zero' }), element('b', { textContent: secondsOf(run) }), element('span', { textContent: workingLabel(run, events) }), ...(isSide(run) ? [stopButton(run)] : [])));
   }
   if (run.status === 'stopped') nodes.push(element('p', { className: 'notice', textContent: 'You stopped this' }));
@@ -337,36 +379,7 @@ function answerNodes(run, events, messages) {
   nodes.push(...fileNodes(run, events));
   const proposals = (current.proposals ?? []).filter((p) => p.runId === run.id && p.status !== 'dismissed');
   if (proposals.length) {
-    nodes.push(element('div', { className: 'proposals' }, ...proposals.map((proposal) => {
-      const titleInput = element('input', { type: 'text', value: proposal.title, maxLength: 200, disabled: readOnly || proposal.status !== 'pending', ariaLabel: 'Task title' });
-      const promptInput = element('textarea', { value: proposal.prompt, rows: 3, maxLength: 200_000, disabled: readOnly || proposal.status !== 'pending', ariaLabel: 'Task instructions' });
-      const agentSelect = element('select', { disabled: readOnly || proposal.status !== 'pending', ariaLabel: 'Agent' },
-        ...['claude', 'codex', 'gemini'].map((name) => new Option(names[name], name, false, proposal.agent === name)));
-      const controls = element('div', { className: 'proposal-actions' }, agentSelect);
-      if (proposal.status === 'pending') {
-        const startBtn = element('button', { type: 'button', className: 'primary', textContent: 'Start task', disabled: readOnly });
-        const dismissBtn = element('button', { type: 'button', className: 'quiet', textContent: 'Dismiss', disabled: readOnly });
-        startBtn.addEventListener('click', guard(async () => {
-          startBtn.disabled = true;
-          try {
-            await api('POST', `proposals/${proposal.id}/start`, { title: titleInput.value, prompt: promptInput.value, agent: agentSelect.value });
-            await openChat(current.chat.id);
-          } finally {
-            startBtn.disabled = readOnly;
-          }
-        }));
-        dismissBtn.addEventListener('click', guard(async () => {
-          await api('PATCH', `proposals/${proposal.id}`, { status: 'dismissed' });
-          await openChat(current.chat.id);
-        }));
-        controls.append(dismissBtn, startBtn);
-      } else if (proposal.taskChatId) {
-        const openBtn = element('button', { type: 'button', textContent: 'Open task' });
-        openBtn.addEventListener('click', guard(() => openChat(proposal.taskChatId)));
-        controls.append(openBtn);
-      }
-      return element('div', { className: 'proposal-card' }, titleInput, promptInput, controls);
-    })));
+    nodes.push(element('div', { className: 'proposals' }, ...proposals.map(proposalCard)));
   }
   const answer = messages.findLast((message) => message.author !== 'user');
   if (answer && !active(run)) {
@@ -599,9 +612,11 @@ function runNode(run) {
     element('p', { className: 'time' }, element('time', { textContent: when(run.createdAt) })),
     ...(asked ? [element('article', { className: `user ${asked.text.length > 280 ? 'long' : asked.text.length > 90 ? 'medium' : ''}` },
       element('h2', { className: 'unseen', textContent: names.user }),
-      element('p', { textContent: asked.text, hidden: Boolean(editor) }),
+      run.origin === 'report'
+        ? element('details', { className: 'report' }, element('summary', { textContent: 'Report from tasks' }), element('p', { textContent: asked.text }))
+        : element('p', { textContent: asked.text, hidden: Boolean(editor) }),
       ...attachments.filter((file) => file.runId === run.id).map((file) => element('p', { className: 'notice', textContent: `Attached: ${file.name}` })),
-      ...(editor ? [editor.node] : !run.replacedAt && !isSide(run) && canEdit() ? [editButton(run, asked.text)] : []))] : []),
+      ...(editor ? [editor.node] : !run.replacedAt && !isSide(run) && run.origin !== 'report' && canEdit() ? [editButton(run, asked.text)] : []))] : []),
     element('article', { className: run.agent },
       speaker(run, label),
       ...answerNodes(run, events.filter((event) => event.runId === run.id), mine)));
@@ -654,7 +669,7 @@ function draw() {
   const log = $('log');
   const follow = follows();
   const opened = new Set([...folds()].flatMap(([key, node]) => (node.open ? [key] : [])));
-  const writing = document.activeElement?.closest('.editor') && document.activeElement;
+  const writing = document.activeElement?.closest('.editor, .proposal-card') && document.activeElement;
   $('title').textContent = chat.title;
   document.title = chat.title || 'Protheon';
   const project = projectOf(chat);
@@ -681,6 +696,7 @@ function draw() {
   $('delete').disabled = readOnly || runs.some(active);
   $('branch').disabled = readOnly || runs.every(active);
   for (const id of ['rename', 'star', 'move', 'choose-folder']) $(id).disabled = readOnly;
+  $('move').hidden = chat.role !== 'chat';
   if (readOnly) log.querySelectorAll('.retry button, .files > button').forEach((button) => { button.disabled = true; });
 }
 
@@ -820,11 +836,11 @@ function drawQueue() {
     $('queue').replaceChildren();
     return;
   }
-  const paused = items.some((item) => item.status === 'paused');
+  const paused = !mainWork() && items.some((item) => item.paused);
   const head = element('div', { className: 'queue-head' },
     element('span', { textContent: paused ? `Paused (${items.length})` : `Queued (${items.length})` }));
   if (paused) {
-    const resume = element('button', { type: 'button', className: 'quiet', textContent: 'Continue', disabled: readOnly || Boolean(mainWork()) });
+    const resume = element('button', { type: 'button', className: 'quiet', textContent: 'Send next', disabled: readOnly });
     resume.addEventListener('click', guard(async () => {
       const { id } = current.chat;
       resume.disabled = true;
@@ -840,6 +856,7 @@ function drawQueue() {
     row.append(element('span', { className: 'queue-agent', textContent: names[item.agent] ?? item.agent }));
     if (editingText !== undefined) {
       const area = element('textarea', { rows: 2, value: editingText, ariaLabel: 'Edit queued message' });
+      area.dataset.queued = item.id;
       area.addEventListener('input', () => queueEditors.set(item.id, area.value));
       const save = element('button', { type: 'button', className: 'quiet', textContent: 'Save', disabled: readOnly });
       save.addEventListener('click', guard(async () => {
@@ -870,7 +887,11 @@ function drawQueue() {
     if (item.problem) row.append(element('p', { className: 'queue-problem', textContent: item.problem }));
     return row;
   }));
+  const writing = $('queue').contains(document.activeElement) && document.activeElement.dataset.queued;
+  const caret = writing && document.activeElement.selectionStart;
   $('queue').replaceChildren(head, list);
+  const area = writing && [...list.querySelectorAll('textarea')].find((node) => node.dataset.queued === writing);
+  if (area) { area.focus({ preventScroll: true }); area.setSelectionRange(caret, caret); }
 }
 
 function drawComposer() {
@@ -897,9 +918,11 @@ function drawComposer() {
   const working = Boolean(mainWork());
   $('stop').hidden = !working;
   $('stop').disabled = false;
-  $('aside').hidden = !working;
+  const typed = Boolean($('text').value.trim());
+  $('aside').hidden = !working || !typed;
   $('aside').disabled = sending || readOnly || current?.runs.some((run) => active(run) && isSide(run)) || !$('text').value.trim();
-  $('send').hidden = false;
+  $('send').hidden = working && !typed;
+  if (working && typed) $('folder').hidden = true; // It can't change now, and the row has no room for it.
   $('send').title = working ? 'Queue' : 'Send';
   $('send').setAttribute('aria-label', working ? 'Queue' : 'Send');
   $('send').disabled = sending || readOnly || Boolean(current?.chat.workspaceMissing) || !$('text').value.trim();
@@ -1225,17 +1248,22 @@ let libraryRequest = 0;
 let librarySearchTimer = 0;
 
 function drawLibraryTypes() {
-  $('library-types').replaceChildren(...libraryTypes.map(([value, label]) => {
-    const button = element('button', { type: 'button', textContent: label });
-    button.setAttribute('aria-pressed', libraryState.type === value);
-    button.addEventListener('click', guard(() => {
-      if (libraryState.type === value) return;
-      libraryState.type = value;
-      drawLibraryTypes();
-      return loadLibrary(true);
+  if (!$('library-types').childElementCount) {
+    $('library-types').replaceChildren(...libraryTypes.map(([value, label]) => {
+      const button = element('button', { type: 'button', textContent: label });
+      button.dataset.type = value;
+      button.addEventListener('click', guard(() => {
+        if (libraryState.type === value) return;
+        libraryState.type = value;
+        drawLibraryTypes();
+        return loadLibrary(true);
+      }));
+      return button;
     }));
-    return button;
-  }));
+  }
+  for (const button of $('library-types').children) {
+    button.setAttribute('aria-pressed', libraryState.type === button.dataset.type);
+  }
 }
 
 function libraryRow(item) {
@@ -1252,6 +1280,7 @@ function libraryRow(item) {
     element('small', { textContent: whenOf(item.at) }),
     ...(item.missing ? [element('small', { className: 'library-missing', textContent: 'Moved or deleted' })] : []));
   const openBtn = element('button', { type: 'button', className: item.missing ? 'library-open missing' : 'library-open' }, info, about);
+  openBtn.dataset.key = `${item.workspace}\0${item.path}`;
   openBtn.addEventListener('click', guard(async () => {
     await openChat(item.chatId);
     if (!item.missing && current?.chat.id === item.chatId) await openFile(item.path);
@@ -1263,6 +1292,46 @@ function libraryRow(item) {
     row.append(finder);
   }
   return row;
+}
+
+async function refreshLibrary() {
+  const request = ++libraryRequest;
+  const pages = Math.max(1, libraryState.page);
+  const seen = new Set();
+  const items = [];
+  let more = false;
+  let loadedPages = pages;
+  try {
+    for (let page = 1; page <= pages; page++) {
+      const data = await api('GET', `library?q=${encode(libraryState.q)}&type=${encode(libraryState.type)}&page=${page}`);
+      if (request !== libraryRequest || $('library').hidden) return;
+      for (const item of data.files) {
+        const key = `${item.workspace}\0${item.path}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        items.push(item);
+      }
+      more = data.more;
+      if (!more) { loadedPages = page; break; }
+    }
+    if (request !== libraryRequest || $('library').hidden) return;
+    const top = $('library').scrollTop;
+    const focused = $('library-list').contains(document.activeElement) && document.activeElement.dataset.key;
+    libraryState.page = loadedPages;
+    libraryState.seen = seen;
+    libraryState.items = items;
+    libraryState.more = more;
+    $('library-list').replaceChildren(...items.map(libraryRow));
+    $('library-more').hidden = !more;
+    $('library-empty').hidden = items.length > 0;
+    $('library-empty').textContent = libraryState.q || libraryState.type !== 'all'
+      ? 'No files match this filter'
+      : 'No files created by agents yet';
+    $('library').scrollTop = top;
+    if (focused) [...$('library-list').querySelectorAll('.library-open')].find((button) => button.dataset.key === focused)?.focus({ preventScroll: true });
+  } finally {
+    if (request === libraryRequest) $('library-more').disabled = false; // A load that this one replaced had turned it off.
+  }
 }
 
 async function loadLibrary(reset = false) {
@@ -1367,6 +1436,7 @@ function listen(after) {
       if (event.type === 'status') {
         await loadChats();
         if (current?.chat.role === 'coordinator') await openChat(current.chat.id);
+        if (!$('library').hidden && !['queued', 'running'].includes(event.payload.status)) guardQuietly(refreshLibrary)();
       }
       return;
     }
@@ -1797,7 +1867,7 @@ async function deleteChat({ id, title, projectId }) {
   if (current?.chat.id === id) await goHome(projectOf({ projectId }));
   else {
     await loadChats();
-    if (!$('library').hidden) await loadLibrary(true);
+    if (!$('library').hidden) await refreshLibrary();
   }
 }
 $('delete').addEventListener('click', guard(() => deleteChat(current.chat)));
@@ -1952,7 +2022,7 @@ function checkFiles(files, already) {
       attachmentIds = [];
       for (const file of files) attachmentIds.push((await upload(id, file)).attachment.id);
     }
-    await api('POST', `chats/${id}/messages`, { ...choice, text, attachmentIds });
+    await api('POST', `chats/${id}/messages`, { ...choice, text, attachmentIds, queue: true });
     if ($('text').value === text) $('text').value = '';
     fit();
   } finally {
@@ -2050,6 +2120,7 @@ document.addEventListener('visibilitychange', guard(async () => {
   else {
     await loadChats();
     await listenFromNow();
+    if (!$('library').hidden) await refreshLibrary();
   }
 }));
 
