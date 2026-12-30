@@ -135,6 +135,7 @@
         <div id="queue" hidden></div>
         <div id="picked" hidden></div>
         <ul id="attached" aria-label="Attached files"></ul>
+        <p id="left-out" class="notice" role="status"></p>
         <label class="unseen" for="text">Message</label>
         <textarea id="text" rows="1" maxlength="200000" placeholder="Ask Claude, Codex or Gemini" aria-describedby="hint" aria-autocomplete="list" aria-controls="skills"></textarea>
         <p id="pdf-hint" class="notice" hidden>The agent may not be able to read a PDF without poppler. Install it with <code>brew install poppler</code>, or attach a DOCX or a picture.</p>
@@ -284,6 +285,12 @@
       <textarea id="sched-text" rows="3" maxlength="200000" required></textarea>
       <label for="sched-agent">Agent</label>
       <select id="sched-agent"><option value="claude">Claude</option><option value="codex">Codex</option><option value="gemini">Gemini</option></select>
+      <label for="sched-model">Model</label>
+      <select id="sched-model"></select>
+      <label for="sched-effort">Effort</label>
+      <select id="sched-effort"></select>
+      <label for="sched-project">Project</label>
+      <select id="sched-project"></select>
       <label for="sched-workspace">Folder (optional)</label>
       <input id="sched-workspace" autocomplete="off" spellcheck="false" placeholder="Leave empty for a new folder">
       <fieldset id="sched-days">
