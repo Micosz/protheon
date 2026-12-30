@@ -1292,18 +1292,25 @@ $('move').addEventListener('click', () => {
 });
 
 let editing = null; // The project in the dialog. Null for a new one.
-let links = []; // Of the project in the dialog: { path, missing }.
+let links = []; // Of the project in the dialog: { path, missing, work }. The one with `work` is its folder, not a link.
 let cloning = null; // The ID of the repository copy that the dialog waits for.
 let wake = () => {}; // Ends the pause between two questions about it.
+const repository = () => $('project-repository').value.trim();
 function drawLinks() {
   $('project-links').replaceChildren(...links.map((link) => {
+    // The agents work in one folder, and the copy of a repository is that folder.
+    const work = element('input', { type: 'checkbox', checked: Boolean(link.work && !repository()), disabled: Boolean(repository()), ariaLabel: `Agents work here: ${link.path}` });
+    work.addEventListener('change', () => {
+      for (const other of links) other.work = other === link && work.checked;
+      for (const box of $('project-links').querySelectorAll('input')) if (box !== work) box.checked = false;
+    });
     const remove = element('button', { type: 'button', textContent: '×', ariaLabel: `Remove ${link.path}` });
     remove.addEventListener('click', () => {
       links = links.filter((other) => other !== link);
       drawLinks();
       $('project-link').focus();
     });
-    return element('li', {}, element('span', {}, link.path, ...(link.missing ? [element('small', { textContent: 'Not found. It may have been moved or renamed' })] : [])), remove);
+    return element('li', {}, element('span', {}, link.path, ...(link.missing ? [element('small', { textContent: 'Not found. It may have been moved or renamed' })] : [])), element('label', { className: 'check' }, work, 'Agents work here'), remove);
   }));
 }
 function addLink(path = readPath('project-link')) {
@@ -1311,6 +1318,7 @@ function addLink(path = readPath('project-link')) {
   $('project-link').value = '';
   drawLinks();
 }
+$('project-repository').addEventListener('input', drawLinks);
 $('add-link').addEventListener('click', () => addLink());
 $('project-link').addEventListener('keydown', (event) => {
   if (event.key !== 'Enter' || event.isComposing || event.keyCode === 229) return;
@@ -1355,11 +1363,11 @@ function editProject(project) {
   $('project-title').textContent = project ? 'Edit project' : 'New project';
   $('project-name').value = project?.name ?? '';
   $('project-instructions').value = project?.instructions ?? '';
-  $('project-workspace').value = project?.workspace ?? '';
   $('repository-field').hidden = Boolean(project);
   $('project-repository').value = '';
   $('project-link').value = '';
-  links = [...project?.links ?? []];
+  links = (project?.links ?? []).filter(({ path }) => path !== project.workspace);
+  if (project && !ownFolder(project.workspace)) links.unshift({ path: project.workspace, work: true });
   drawLinks();
   $('project-agent').value = project?.agent ?? '';
   $('project-delete').hidden = !project;
@@ -1383,9 +1391,12 @@ $('project-dialog').addEventListener('submit', (event) => {
   event.preventDefault();
   void changeProject(async () => {
     addLink(); // One that was typed but not added yet.
+    const folder = repository() ? undefined : links.find(({ work }) => work);
     const saved = await api(editing ? 'PATCH' : 'POST', editing ? `projects/${editing.id}` : 'projects', {
-      name: $('project-name').value, instructions: $('project-instructions').value, workspace: readPath('project-workspace'),
-      repository: editing ? undefined : $('project-repository').value.trim(), links: links.map(({ path }) => path), agent: $('project-agent').value,
+      name: $('project-name').value, instructions: $('project-instructions').value, agent: $('project-agent').value,
+      // A folder that Protheon made stays the project's when no other is chosen.
+      workspace: folder?.path ?? (editing && ownFolder(editing.workspace) ? undefined : ''),
+      repository: editing ? undefined : repository(), links: links.filter((link) => link !== folder).map(({ path }) => path),
     });
     const project = saved.project ?? await cloned(saved.cloneId);
     if (!project) return;

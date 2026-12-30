@@ -496,11 +496,15 @@ dialog input:not([type=radio], [type=checkbox]) { width: 100%; }
 dialog :is(textarea, select) { width: 100%; }
 dialog textarea { padding: 8px 12px; border: 1px solid var(--edge); border-radius: 8px; background: var(--ground); resize: vertical; }
 #project-delete { margin-right: auto; }
-#project-links { display: grid; }
-#project-links:empty, #project-busy:empty { display: none; }
+#project-dialog { width: min(58rem, 100% - 32px); max-height: calc(100vh - 32px); }
+.columns, .columns > div { display: grid; align-content: start; gap: 12px; }
+.columns { grid-template-columns: repeat(auto-fit, minmax(min(20rem, 100%), 1fr)); gap: 12px 32px; }
+#project-links { display: grid; max-height: min(11rem, 20vh); overflow-y: auto; } /* Many links scroll here, so the page needn't. */
+#project-links:empty, #project-busy:empty, #project-problem:empty { display: none; }
 #project-links li { display: flex; align-items: center; justify-content: space-between; gap: 8px; border-bottom: 1px solid var(--rule); font-size: .9rem; overflow-wrap: anywhere; }
 #project-links small { display: block; color: var(--bad); }
-#project-links button { flex: none; }
+#project-links span { flex: 1; min-width: 0; }
+#project-links :is(button, .check) { flex: none; }
 .pick { display: flex; gap: 8px; }
 .pick button { flex: none; }
 #theme { display: flex; flex-wrap: wrap; gap: 4px 20px; margin: 0; padding: 0; border: 0; }
