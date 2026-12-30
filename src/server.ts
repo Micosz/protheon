@@ -464,6 +464,18 @@ export async function startServer(options: ServerOptions) {
         for (const row of rows) (row.change === 'added' ? added : row.change === 'changed' ? changed : deleted).push(row.path);
         return reply(200, { added, changed, deleted, skipped: [], restorable: hasBefore });
       }
+      case 'GET runs/:id/diff': {
+        const path = url.searchParams.get('path');
+        if (!path) throw new AppError(404, 'not_found', 'This file was not changed in this task');
+        const run = db.get<{ workspace: string; before: string | null; after: string | null }>(
+          'SELECT workspace, before_snapshot AS before, after_snapshot AS after FROM runs r JOIN chats c ON c.id = chat_id WHERE r.id = ?', id!);
+        if (!run || !run.before || !run.after || !await snapshots.exists(run.workspace, run.before) || !await snapshots.exists(run.workspace, run.after)) {
+          throw new AppError(404, 'not_found', 'The file list of this task is gone');
+        }
+        const result = await snapshots.diff(run.workspace, run.before, run.after, path);
+        if (!result) throw new AppError(404, 'not_found', 'This file was not changed in this task');
+        return reply(200, result);
+      }
       case 'GET runs/:id/restore':
         return reply(200, await runner.restorePoint(id!));
       case 'POST runs/:id/restore': {

@@ -176,6 +176,7 @@ JSON in and out, with camelCase field names. Errors are `{"error":{"code":"...",
 | `POST /api/runs/:id/retry` | `{agent, model?, effort?}` → 202 `{runId}`. New run for the same user message. Only for the chat's latest run, after `failed`, `stopped` or `quota_exhausted` |
 | `POST /api/runs/:id/stop` | Stops a queued or running run. Repeating it is harmless |
 | `GET /api/runs/:id/changes` | `{added, changed, deleted, skipped, restorable}`. Files added, changed and deleted, plus files the snapshot skipped. Falls back to `run_files` once snapshots expire |
+| `GET /api/runs/:id/diff?path=` | `{kind, lines, more}`. Unified line diff (`text`, `binary`, `large` or `mode`) for one changed file of that run, read only from its snapshots. 404 when expired or not changed in that run |
 | `GET /api/runs/:id/restore` | `{available, otherChats}`: whether the snapshot from before this run still exists, and how many other chats have worked in the same or a nested folder since it started |
 | `POST /api/runs/:id/restore` | `{undo?}`. Restores the files from before this run, or with `undo` from before its last restore |
 | `GET /api/events?after=<id>` | Server-sent events for all chats, from `run_events` |
@@ -457,6 +458,7 @@ Use one bare Git repository per workspace under `snapshots/`. `experiments/snaps
 - Restore removes files created since the snapshot, but never touches skipped paths. If a file cannot be written, stop, report it and keep the pre-restore snapshot.
 - Delete snapshots after 30 days, but always keep the newest one per workspace. Chats that share a workspace share its repository, so never delete it while another chat uses that workspace.
 - Save up to 2,000 changed file names per run in `run_files` (shallowest paths first) in the same transaction as the `files` event, so lists outlive expired snapshots. Backfill older databases once on startup before 30-day cleanup runs.
+- Compare changed lines of a file between a run's `before` and `after` snapshots directly in Protheon's bare repository (`--literal-pathspecs`, `--no-ext-diff`, `--no-textconv`, `--no-color`, `--no-renames`), without reading the workspace. Check object size (1 MB cap) before reading blobs, refuse binary/non-UTF-8 content, compare symlinks by target path only, cap output at 5,000 lines, and ignore workspace Git config or `.gitattributes`.
 
 ## 10. Quota
 

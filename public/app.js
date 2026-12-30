@@ -239,9 +239,8 @@ function fileNodes(run, events) {
     if (restorable === false) disableRestore();
     const follow = cards.isConnected && follows();
     list.replaceChildren(...[['Added', added], ['Changed', changed], ['Deleted', deleted]].flatMap(([label, paths]) => paths.map((path) => {
-      if (paths === deleted) return element('li', { textContent: `${label} ${path}` });
       const button = element('button', { type: 'button', className: 'quiet', textContent: path });
-      button.addEventListener('click', open(path));
+      button.addEventListener('click', guard(() => openDiff(run.id, path)));
       return element('li', {}, `${label} `, button);
     })));
     cards.replaceChildren(...[...added, ...changed].filter(canPreview).slice(0, 4).map((path) => {
@@ -1140,12 +1139,12 @@ function listen(after) {
 /* The files of the chat */
 
 const encode = (path) => encodeURIComponent(path);
-let shown = { folder: '', file: null, code: false };
+let shown = { folder: '', file: null, code: false, runId: null, view: 'file', fileExists: true };
 
 function closePanel() {
   $('panel').hidden = true;
   $('toggle-files').setAttribute('aria-expanded', 'false');
-  shown = { folder: '', file: null, code: false };
+  shown = { folder: '', file: null, code: false, runId: null, view: 'file', fileExists: true };
 }
 function showPanel(title) {
   $('panel').hidden = false;
@@ -1153,8 +1152,12 @@ function showPanel(title) {
   $('panel-title').textContent = title;
   $('panel-title').title = title;
   $('panel-back').hidden = !shown.folder && shown.file === null;
-  $('panel-reveal').hidden = !native;
-  $('panel-code').hidden = shown.file === null || !/\.(md|html?)$/i.test(shown.file) || !canPreview(shown.file);
+  $('panel-view').hidden = !shown.runId;
+  $('panel-changes').setAttribute('aria-pressed', shown.view === 'changes');
+  $('panel-file').setAttribute('aria-pressed', shown.view === 'file');
+  $('panel-file').disabled = !shown.fileExists;
+  $('panel-reveal').hidden = !native || (shown.view === 'changes' && !shown.fileExists);
+  $('panel-code').hidden = shown.view === 'changes' || shown.file === null || !/\.(md|html?)$/i.test(shown.file) || !canPreview(shown.file);
   $('panel-code').setAttribute('aria-pressed', shown.code);
 }
 
@@ -1162,7 +1165,7 @@ async function openFolder(folder) {
   const { id, workspace } = current.chat;
   const { entries, more } = await api('GET', `chats/${id}/files?path=${encode(folder)}`);
   if (current?.chat.id !== id) return;
-  shown = { folder, file: null, code: false };
+  shown = { folder, file: null, code: false, runId: null, view: 'file', fileExists: true };
   showPanel(folder.split('/').at(-1) || (ownFolder(workspace) ? 'Files of this chat' : workspace.split('/').at(-1)));
   $('panel-body').replaceChildren(element('ul', { className: 'entries' }, ...entries.map((entry) => {
     const path = folder ? `${folder}/${entry.name}` : entry.name;
@@ -1175,7 +1178,7 @@ async function openFolder(folder) {
   if (more) $('panel-body').append(element('p', { className: 'notice', textContent: `${more} more. Open the folder in Finder to see them.` }));
 }
 
-async function openFile(path, code = false) {
+async function openFile(path, code = false, runId = null) {
   const { id } = current.chat;
   const url = `chats/${id}/file?path=${encode(path)}`;
   let nodes;
@@ -1192,13 +1195,62 @@ async function openFile(path, code = false) {
     else nodes = [element('div', { className: 'code' }, element('header', {}, element('span', { textContent: `${text.split('\n').length} lines` }), copyButton(() => text)), element('pre', { textContent: text, tabIndex: 0 }))];
   }
   if (current?.chat.id !== id) return;
-  shown = { folder: path.split('/').slice(0, -1).join('/'), file: path, code };
+  shown = { folder: path.split('/').slice(0, -1).join('/'), file: path, code, runId, view: 'file', fileExists: true };
   showPanel(path.split('/').at(-1));
   $('panel-body').replaceChildren(...nodes);
   $('panel-body').scrollTop = 0;
 }
 
-const refreshPanel = async () => (shown.file === null ? openFolder(shown.folder) : openFile(shown.file, shown.code));
+async function fileExistsNow(chatId, path) {
+  const parts = path.split('/');
+  const name = parts.pop();
+  try {
+    const { entries, more } = await api('GET', `chats/${chatId}/files?path=${encode(parts.join('/'))}`);
+    return more > 0 || entries.some((entry) => !entry.folder && entry.name === name);
+  } catch {
+    return false;
+  }
+}
+
+function diffNodes({ kind, lines, more }) {
+  if (kind === 'binary') return [element('p', { className: 'notice', textContent: "This kind of file can't be compared" })];
+  if (kind === 'large') return [element('p', { className: 'notice', textContent: 'This file is too large to compare here' })];
+  if (kind === 'mode') return [element('p', { className: 'notice', textContent: "Only the file's permissions changed" })];
+  if (!lines.length) return [element('p', { className: 'notice', textContent: 'No line changes' })];
+  const block = element('div', { className: 'diff', role: 'region', ariaLabel: 'Changed lines', tabIndex: 0 }, ...lines.map((line) => {
+    if (line.type === 'gap') return element('div', { className: 'diff-gap', textContent: line.text });
+    const mark = line.type === 'add' ? '+' : line.type === 'delete' ? '-' : ' ';
+    return element('div', { className: `diff-line ${line.type}` },
+      element('span', { className: 'diff-num', textContent: line.old === null ? '' : String(line.old) }),
+      element('span', { className: 'diff-num', textContent: line.new === null ? '' : String(line.new) }),
+      element('span', { className: 'diff-mark', textContent: mark }),
+      element('code', { className: 'diff-text', textContent: line.text }));
+  }));
+  return more ? [block, element('p', { className: 'notice diff-more', textContent: `${more.toLocaleString('en')} more ${more === 1 ? 'line' : 'lines'} not shown` })] : [block];
+}
+
+async function openDiff(runId, path) {
+  const { id } = current.chat;
+  const [result, fileExists] = await Promise.all([
+    api('GET', `runs/${runId}/diff?path=${encode(path)}`).catch((error) => {
+      if (error.code === 'not_found') return { missing: error.message };
+      throw error;
+    }),
+    fileExistsNow(id, path),
+  ]);
+  if (current?.chat.id !== id) return;
+  const nodes = result.missing ? [element('p', { className: 'notice', textContent: result.missing })] : diffNodes(result);
+  shown = { folder: path.split('/').slice(0, -1).join('/'), file: path, code: false, runId, view: 'changes', fileExists };
+  showPanel(path.split('/').at(-1));
+  $('panel-body').replaceChildren(...nodes);
+  $('panel-body').scrollTop = 0;
+}
+
+const refreshPanel = async () => (
+  shown.file === null ? openFolder(shown.folder)
+    : shown.view === 'changes' && shown.runId ? openDiff(shown.runId, shown.file)
+    : openFile(shown.file, shown.code, shown.runId)
+);
 $('toggle-files').addEventListener('click', guard(async () => {
   if (!current) return;
   if ($('panel').hidden) await openFolder('');
@@ -1206,7 +1258,9 @@ $('toggle-files').addEventListener('click', guard(async () => {
 }));
 $('panel-close').addEventListener('click', closePanel);
 $('panel-back').addEventListener('click', guard(() => openFolder(shown.file === null ? shown.folder.split('/').slice(0, -1).join('/') : shown.folder)));
-$('panel-code').addEventListener('click', guard(() => openFile(shown.file, !shown.code)));
+$('panel-changes').addEventListener('click', guard(() => shown.runId && shown.file && openDiff(shown.runId, shown.file)));
+$('panel-file').addEventListener('click', guard(() => shown.file && openFile(shown.file, false, shown.runId)));
+$('panel-code').addEventListener('click', guard(() => openFile(shown.file, !shown.code, shown.runId)));
 $('panel-reveal').addEventListener('click', guard(() => native.postMessage({ do: 'reveal', path: [current.chat.workspace, shown.file ?? shown.folder].filter(Boolean).join('/') })));
 
 /* Folders and names */

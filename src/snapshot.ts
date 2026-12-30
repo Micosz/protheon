@@ -1,3 +1,4 @@
+import { isUtf8 } from 'node:buffer';
 import { spawn } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
@@ -8,13 +9,102 @@ import type { Readable } from 'node:stream';
 
 export type Changes = { added: string[]; changed: string[]; deleted: string[]; skipped: string[] };
 export type SnapshotResult = { id: string; skipped: string[] };
+export type DiffLine = { type: 'same' | 'add' | 'delete' | 'gap'; old: number | null; new: number | null; text: string };
+export type DiffResult = { kind: 'text' | 'binary' | 'large' | 'mode'; lines: DiffLine[]; more: number };
 
 export const SKIP = new Set(['.git', 'node_modules', '.venv', '__pycache__']);
 const DAY = 24 * 60 * 60 * 1000;
+const MAX_DIFF_BYTES = 1024 * 1024;
+const MAX_DIFF_LINES = 5000;
+const ZERO_OID = '0'.repeat(40);
 export const NOFOLLOW_ANY = 0x20000000; // macOS: refuse a symlink anywhere in the path, not only at the end.
 const ref = (id: string) => `refs/snapshots/${id}`;
 
 export type Snapshots = ReturnType<typeof createSnapshots>;
+
+const gapText = (count: number) => `${count} ${count === 1 ? 'line' : 'lines'} not shown`;
+
+function linesFromBlob(data: Buffer, type: 'add' | 'delete', maxLines = MAX_DIFF_LINES): { lines: DiffLine[]; more: number } {
+  if (!data.length) return { lines: [], more: 0 };
+  const rows = data.toString('utf8').split('\n');
+  if (rows.at(-1) === '') rows.pop();
+  const lines = rows.slice(0, maxLines).map((raw, index): DiffLine => {
+    const text = raw.endsWith('\r') ? raw.slice(0, -1) : raw;
+    return type === 'add'
+      ? { type, old: null, new: index + 1, text }
+      : { type, old: index + 1, new: null, text };
+  });
+  return { lines, more: Math.max(0, rows.length - maxLines) };
+}
+
+function countLines(data: Buffer): number {
+  if (!data.length) return 0;
+  let count = 1;
+  for (let i = 0; i < data.length - 1; i++) if (data[i] === 10) count++;
+  return count;
+}
+
+/** Parses unified diff text using hunk line counts so content starting with ---, +++ or @@ is never mistaken for headers. */
+export function parseUnifiedDiff(raw: string, oldTotalLines?: number, maxLines = MAX_DIFF_LINES): { lines: DiffLine[]; more: number } {
+  const rows = raw.split('\n');
+  if (rows.at(-1) === '') rows.pop();
+  const lines: DiffLine[] = [];
+  let more = 0;
+  let [oldLine, newLine, oldRemaining, newRemaining] = [0, 0, 0, 0];
+  let prevOldEnd = 1;
+  let sections = 0;
+  let inModify = false;
+
+  const push = (item: DiffLine) => {
+    if (lines.length < maxLines) lines.push(item);
+    else if (item.type !== 'gap') more++;
+  };
+
+  for (const rawRow of rows) {
+    const row = rawRow.endsWith('\r') ? rawRow.slice(0, -1) : rawRow;
+    if (oldRemaining > 0 || newRemaining > 0) {
+      if (row.startsWith('\\')) continue;
+      const prefix = row[0];
+      const text = row.slice(1);
+      if (prefix === ' ') {
+        push({ type: 'same', old: oldLine++, new: newLine++, text });
+        oldRemaining--;
+        newRemaining--;
+      } else if (prefix === '+') {
+        push({ type: 'add', old: null, new: newLine++, text });
+        newRemaining--;
+      } else if (prefix === '-') {
+        push({ type: 'delete', old: oldLine++, new: null, text });
+        oldRemaining--;
+      }
+      continue;
+    }
+    if (row.startsWith('diff --git ')) {
+      sections++;
+      prevOldEnd = 1;
+      continue;
+    }
+    const header = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/.exec(row);
+    if (!header) continue;
+    const oldStart = Number(header[1]);
+    const oldCount = header[2] === undefined ? 1 : Number(header[2]);
+    const newStart = Number(header[3]);
+    const newCount = header[4] === undefined ? 1 : Number(header[4]);
+    if (oldStart > 0 && newStart > 0) {
+      inModify = true;
+      const skipped = oldStart - prevOldEnd;
+      if (skipped > 0) push({ type: 'gap', old: null, new: null, text: gapText(skipped) });
+      prevOldEnd = oldStart + oldCount;
+    }
+    [oldLine, newLine, oldRemaining, newRemaining] = [oldStart, newStart, oldCount, newCount];
+  }
+
+  if (sections <= 1 && inModify && oldTotalLines !== undefined) {
+    const trailing = oldTotalLines - (prevOldEnd - 1);
+    if (trailing > 0 && lines.length < maxLines) push({ type: 'gap', old: null, new: null, text: gapText(trailing) });
+  }
+  return { lines, more };
+}
 
 /** Reads lines and exact byte counts from one stream. */
 function reader(stream: Readable) {
@@ -161,8 +251,8 @@ export function createSnapshots(folder: string, maxFileSize = 50 * 1024 * 1024) 
     const parts = (await git(repoOf(workspace), ['diff-tree', '-r', '-z', '--raw', '--no-abbrev', '--no-renames', ref(from), ref(to)])).split('\0');
     const changes = [];
     for (let i = 0; i + 1 < parts.length; i += 2) {
-      const [, mode, , oid, status] = parts[i]!.split(' ');
-      changes.push({ mode: mode!, oid: oid!, status: status!, path: parts[i + 1]! });
+      const [rawOldMode, mode, oldOid, oid, status] = parts[i]!.split(' ');
+      changes.push({ oldMode: rawOldMode!.slice(1), mode: mode!, oldOid: oldOid!, oid: oid!, status: status!, path: parts[i + 1]! });
     }
     return changes;
   }
@@ -177,6 +267,59 @@ export function createSnapshots(folder: string, maxFileSize = 50 * 1024 * 1024) 
     const skipped = new Set(skips.flat());
     const named = (...status: string[]) => list.filter((c) => status.includes(c.status) && !skipped.has(c.path)).map((c) => c.path);
     return { added: named('A'), changed: named('M', 'T'), deleted: named('D'), skipped: [...skipped].sort() };
+  }
+
+  async function readBlobs(repo: string, oids: string[]): Promise<Buffer[]> {
+    const { child, done } = start(repo, ['cat-file', '--batch']);
+    const output = reader(child.stdout);
+    const buffers: Buffer[] = [];
+    try {
+      for (const oid of oids) {
+        child.stdin.write(`${oid}\n`);
+        const size = Number((await output.line()).split(' ')[2]);
+        buffers.push(await output.bytes(size));
+        await output.bytes(1);
+      }
+      child.stdin.end();
+      await done;
+      return buffers;
+    } catch (error) {
+      child.kill();
+      throw error;
+    }
+  }
+
+  /** Compares one changed file between two snapshots in Samut's bare repo, never reading the workspace. */
+  async function diff(workspace: string, before: string, after: string, path: string): Promise<DiffResult | null> {
+    const [list, ...skips] = await Promise.all([
+      compare(workspace, before, after), skippedIn(workspace, before), skippedIn(workspace, after),
+    ]);
+    const skipped = new Set(skips.flat());
+    const entry = list.find((item) => item.path === path && !skipped.has(item.path));
+    if (!entry) return null;
+    if (entry.status === 'M' && entry.oldOid === entry.oid && entry.oldMode !== entry.mode) return { kind: 'mode', lines: [], more: 0 };
+
+    const repo = repoOf(workspace);
+    const oids = [entry.oldOid, entry.oid].filter((oid) => oid !== ZERO_OID);
+    const sizes = (await git(repo, ['cat-file', '--batch-check=%(objectsize)'], `${oids.join('\n')}\n`))
+      .trim().split('\n').filter(Boolean).map(Number);
+    if (sizes.some((size) => size > MAX_DIFF_BYTES)) return { kind: 'large', lines: [], more: 0 };
+
+    const blobs = await readBlobs(repo, oids);
+    if (blobs.some((data) => !isUtf8(data) || data.includes(0))) return { kind: 'binary', lines: [], more: 0 };
+
+    // A/D paths can share a name with a directory on the other side, so build lines directly from the single blob instead of git diff pathspec.
+    if (entry.status === 'A' || entry.status === 'D') {
+      return { kind: 'text', ...linesFromBlob(blobs[0]!, entry.status === 'A' ? 'add' : 'delete') };
+    }
+
+    const raw = await git(repo, [
+      '-c', 'core.autocrlf=false', '--literal-pathspecs',
+      'diff', '--no-ext-diff', '--no-textconv', '--no-color', '--no-renames', '--text', '-U3',
+      ref(before), ref(after), '--', path,
+    ]);
+    const oldTotalLines = entry.oldOid !== ZERO_OID && entry.oid !== ZERO_OID ? countLines(blobs[0]!) : undefined;
+    return { kind: 'text', ...parseUnifiedDiff(raw, oldTotalLines) };
   }
 
   /** Makes the workspace match `target`. `present` must be a snapshot of how it is right now. */
@@ -257,7 +400,7 @@ export function createSnapshots(folder: string, maxFileSize = 50 * 1024 * 1024) 
   }
 
   return {
-    take, changes, restore, cleanUp, exists,
+    take, changes, diff, restore, cleanUp, exists,
     /** At once, so a new run cannot start using it halfway through. */
     forget: (workspace: string) => rmSync(repoOf(workspace), { recursive: true, force: true }),
   };
