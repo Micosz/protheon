@@ -10,12 +10,13 @@ import { AppError } from './errors.ts';
 import { buildPrompt } from './history.ts';
 import { copyLinks } from './links.ts';
 import { childEnv, killTree, signalGroup, startTime, stopLeftover } from './process-group.ts';
+import { isExtraUsageNotice, quotaLimitReason } from './quota-guard.ts';
 import { useSkills } from './skills.ts';
 import type { Snapshots } from './snapshot.ts';
 import { overlaps, recheckWorkspace, type WorkspaceRules } from './workspace.ts';
 
 export type RunEvent = { id: number; chatId: string; runId: string; type: string; payload: unknown; createdAt: number };
-type StopReason = 'stopped' | 'timeout';
+type StopReason = 'stopped' | 'timeout' | 'extra_usage';
 type Result = {
   status: 'succeeded' | 'failed' | 'stopped' | 'quota_exhausted';
   code?: string;
@@ -23,16 +24,18 @@ type Result = {
   sessionId?: string | null;
 };
 type RunOrigin = 'user' | 'report' | 'schedule';
-type Task = { type: 'message'; text: string; attachmentIds: unknown; replaces?: string; origin?: RunOrigin } | { type: 'retry'; runId: string } | { type: 'review' } | { type: 'side'; text: string };
+type Task = { type: 'message'; text: string; attachmentIds: unknown; replaces?: string; origin?: RunOrigin; unattended?: boolean } | { type: 'retry'; runId: string } | { type: 'review' } | { type: 'side'; text: string };
 /** One run that is waiting or working. */
 type Job = {
   runId: string;
   chatId: string;
+  projectId: string | null;
   agentName: AgentName;
   agent: Agent;
   workspace: string;
   kind: 'chat' | 'review' | 'side';
   readOnly: boolean;
+  unattended: boolean;
   role: 'chat' | 'coordinator' | 'task';
   model: string | null;
   effort: string | null;
@@ -55,6 +58,8 @@ const SIDE = '\n\nThis is a side question. Another task may be changing the file
 const DAY = 24 * 60 * 60 * 1000;
 const MAX_RUN_FILES = 2000;
 const MAX_QUEUED = 10;
+const MAX_AUTO_START = 3;
+const AUTO_START_QUOTA_PERCENT = 80;
 
 const pathDepth = (path: string) => path.split('/').length - 1;
 /** Keeps the shallowest paths first when a run touches more than MAX_RUN_FILES files. */
@@ -92,6 +97,7 @@ export function createRunner(options: {
   const restores = new Set<{ workspace: string; done: Promise<unknown> }>();
   const pendingReports = new Map<string, TaskReport[]>();
   const reportTimers = new Map<string, NodeJS.Timeout>();
+  const haltedProjects = new Set<string>();
   let closing = false;
 
   const readChat = (id: string) =>
@@ -118,9 +124,15 @@ export function createRunner(options: {
   };
 
   function finish(chatId: string, runId: string, agent: string, result: Result, launched = true) {
-    const { prompt_seq, kind } = db.get<{ prompt_seq: number; kind: string }>('SELECT prompt_seq, kind FROM runs WHERE id = ?', runId)!;
+    const { prompt_seq, kind, origin } = db.get<{ prompt_seq: number; kind: string; origin: RunOrigin }>('SELECT prompt_seq, kind, origin FROM runs WHERE id = ?', runId)!;
     const chat = readChat(chatId);
     const forwards: { proposalId: string; taskChatId: string; agent: AgentName; prompt: string }[] = [];
+    const autoCandidates: { proposalId: string; title: string; prompt: string; agent: AgentName }[] = [];
+    const autoStartEnabled = Boolean(
+      chat?.role === 'coordinator' && kind === 'chat' && origin === 'user' && chat.projectId
+      && db.get<{ auto_start: number }>('SELECT auto_start FROM projects WHERE id = ?', chat.projectId)?.auto_start === 1
+      && !haltedProjects.has(chat.projectId),
+    );
     const events = db.transaction(() => {
       const ok = result.status === 'succeeded';
       const rawText = db.all<{ payload: string }>("SELECT payload FROM run_events WHERE run_id = ? AND type = 'text' ORDER BY id", runId)
@@ -131,6 +143,7 @@ export function createRunner(options: {
       const text = parsed.text;
       const seen = text ? addMessage(chatId, runId, agent, text, !ok, kind) : prompt_seq;
       const now = Date.now();
+      let newCount = 0;
       for (const task of parsed.tasks) {
         const proposalId = randomUUID();
         const existing = task.taskChatId
@@ -143,10 +156,17 @@ export function createRunner(options: {
             proposalId, chatId, runId, existing.title, task.prompt, task.agent, existing.id, now);
           forwards.push({ proposalId, taskChatId: existing.id, agent: task.agent, prompt: task.prompt });
         } else {
+          newCount++;
+          const cappedReason = autoStartEnabled && newCount > MAX_AUTO_START
+            ? `Not started automatically (limit is ${MAX_AUTO_START} tasks per message)`
+            : null;
           db.run(
-            `INSERT INTO task_proposals (id, chat_id, run_id, title, prompt, agent, status, created_at)
-             VALUES (?, ?, ?, ?, ?, ?, 'pending', ?)`,
-            proposalId, chatId, runId, task.title, task.prompt, task.agent, now);
+            `INSERT INTO task_proposals (id, chat_id, run_id, title, prompt, agent, status, reason, created_at)
+             VALUES (?, ?, ?, ?, ?, ?, 'pending', ?, ?)`,
+            proposalId, chatId, runId, task.title, task.prompt, task.agent, cappedReason, now);
+          if (autoStartEnabled && newCount <= MAX_AUTO_START) {
+            autoCandidates.push({ proposalId, title: task.title, prompt: task.prompt, agent: task.agent });
+          }
         }
       }
       if (launched && kind === 'chat') db.run(
@@ -170,7 +190,61 @@ export function createRunner(options: {
           .catch(() => db.run("UPDATE task_proposals SET status = 'pending' WHERE id = ?", item.proposalId));
       }
     }
+    if (!closing && autoCandidates.length && chat?.projectId && (!options.canWrite || options.canWrite())) {
+      void autoStartProposals(chatId, runId, chat.projectId, chat.workspace, autoCandidates);
+    }
     if (kind !== 'side') options.onEnd?.({ chatId, status: result.status }); // The main task may still be working.
+  }
+
+  async function autoStartProposals(
+    coordChatId: string,
+    coordRunId: string,
+    projectId: string,
+    workspace: string,
+    items: { proposalId: string; title: string; prompt: string; agent: AgentName }[],
+  ) {
+    for (const item of items) {
+      if (closing || haltedProjects.has(projectId) || (options.canWrite && !options.canWrite())) {
+        const reason = haltedProjects.has(projectId) ? 'Automatic start stopped for this project' : null;
+        if (reason) db.run('UPDATE task_proposals SET reason = ? WHERE id = ?', reason, item.proposalId);
+        continue;
+      }
+      const agent = agents[item.agent];
+      if (!agent) {
+        db.run('UPDATE task_proposals SET reason = ? WHERE id = ?', 'This agent is not ready yet', item.proposalId);
+        continue;
+      }
+      const quota = await agent.quota().catch(() => null);
+      const limitReason = quotaLimitReason(quota, AUTO_START_QUOTA_PERCENT, (options.now ?? Date.now)());
+      if (limitReason) {
+        db.run('UPDATE task_proposals SET reason = ? WHERE id = ?', limitReason, item.proposalId);
+        options.onEvent(saveEvent(coordChatId, coordRunId, 'notice', { code: 'auto_start_quota', message: `${item.title}: ${limitReason}` }));
+        continue;
+      }
+      if (closing || haltedProjects.has(projectId) || (options.canWrite && !options.canWrite())) continue;
+      const taskChatId = randomUUID();
+      const now = Date.now();
+      let claimed = false;
+      db.transaction(() => {
+        const row = db.get<{ status: string }>('SELECT status FROM task_proposals WHERE id = ?', item.proposalId);
+        if (row?.status !== 'pending') return;
+        db.run(
+          "INSERT INTO chats (id, title, workspace, network, project_id, role, parent_chat_id, created_at, updated_at) VALUES (?, ?, ?, 0, ?, 'task', ?, ?, ?)",
+          taskChatId, item.title, workspace, projectId, coordChatId, now, now);
+        db.run("UPDATE task_proposals SET status = 'started', task_chat_id = ?, reason = NULL WHERE id = ?", taskChatId, item.proposalId);
+        claimed = true;
+      });
+      if (!claimed) continue;
+      try {
+        await send(taskChatId, item.agent, { model: null, effort: null }, { type: 'message', text: item.prompt, attachmentIds: [], unattended: true });
+      } catch (error) {
+        const message = error instanceof Error ? error.message : 'Could not start task automatically';
+        db.transaction(() => {
+          db.run("UPDATE task_proposals SET status = 'pending', task_chat_id = NULL, reason = ? WHERE id = ?", message, item.proposalId);
+          db.run('DELETE FROM chats WHERE id = ?', taskChatId);
+        });
+      }
+    }
   }
 
   async function send(chatId: string, agentName: AgentName, { model, effort }: { model: string | null; effort: string | null }, task: Task): Promise<string> {
@@ -219,15 +293,18 @@ export function createRunner(options: {
         db.run('UPDATE agent_state SET session_id = NULL, seen_seq = 0 WHERE chat_id = ?', chatId); // Every session has read the old message.
       }
       const origin: RunOrigin = task.type === 'message' && task.origin ? task.origin : 'user';
-      db.run(`INSERT INTO runs (id, chat_id, agent, model, effort, kind, origin, status, prompt_seq, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?)`,
-        runId, chatId, agentName, model, effort, kind, origin, promptSeq, now);
+      const unattended = task.type === 'message' && task.unattended ? 1 : 0;
+      if (row.role === 'coordinator' && origin === 'user' && row.projectId) haltedProjects.delete(row.projectId);
+      db.run(`INSERT INTO runs (id, chat_id, agent, model, effort, kind, origin, unattended, status, prompt_seq, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?)`,
+        runId, chatId, agentName, model, effort, kind, origin, unattended, promptSeq, now);
       if (task.type === 'message' || task.type === 'side') db.run('UPDATE runs SET prompt_seq = ? WHERE id = ?', addMessage(chatId, runId, 'user', task.text, false, kind), runId);
       if (task.type === 'message') options.attachments.claim(chatId, task.attachmentIds, runId, replaced?.id);
       db.run('UPDATE chats SET updated_at = ? WHERE id = ?', now, chatId);
     });
     const readOnly = kind !== 'chat' || row.role === 'coordinator';
+    const unattended = task.type === 'message' && Boolean(task.unattended);
     jobs.set(runId, {
-      runId, chatId, agentName, agent, kind, readOnly, role: row.role, model, effort, live: '', links: '', workspace: row.workspace, rebuilt: false, started: false, launched: false, done: Promise.withResolvers(),
+      runId, chatId, projectId: row.projectId, agentName, agent, kind, readOnly, unattended, role: row.role, model, effort, live: '', links: '', workspace: row.workspace, rebuilt: false, started: false, launched: false, done: Promise.withResolvers(),
     });
     schedule();
     return runId;
@@ -462,7 +539,7 @@ export function createRunner(options: {
     if (!created) return null;
     const readOnly = row.role === 'coordinator';
     jobs.set(runId, {
-      runId, chatId, agentName: item.agent, agent, kind: 'chat', readOnly, role: row.role, model: item.model, effort: item.effort,
+      runId, chatId, projectId: row.projectId, agentName: item.agent, agent, kind: 'chat', readOnly, unattended: false, role: row.role, model: item.model, effort: item.effort,
       live: '', links: '', workspace: row.workspace, rebuilt: false, started: false, launched: false, done: Promise.withResolvers(),
     });
     schedule();
@@ -514,7 +591,11 @@ export function createRunner(options: {
     if (job.stopReason) return;
     job.stopReason = reason;
     if (job.interrupt) job.interrupt();
-    else if (!job.started) settle(job, { status: 'stopped' });
+    else if (!job.started) {
+      settle(job, reason === 'extra_usage'
+        ? { status: 'quota_exhausted', code: 'extra_usage', message: 'Stopped because Claude started using paid extra usage credits' }
+        : { status: 'stopped' });
+    }
   }
 
   function launch(job: Job) {
@@ -591,6 +672,15 @@ export function createRunner(options: {
         } else {
           if (output.type === 'text') job.live = '';
           options.onEvent(saveEvent(chatId, runId, output.type, output.payload));
+          if (job.unattended && isExtraUsageNotice(output)) {
+            if (job.projectId) {
+              haltedProjects.add(job.projectId);
+              for (const other of [...jobs.values()]) {
+                if (other !== job && other.unattended && other.projectId === job.projectId && !other.started) stop(other, 'extra_usage');
+              }
+            }
+            stop(job, 'extra_usage');
+          }
         }
       }
     };
@@ -617,6 +707,7 @@ export function createRunner(options: {
       if (job.live.trim()) options.onEvent(saveEvent(chatId, runId, 'text', { text: job.live }));
       job.live = '';
       if (job.stopReason === 'stopped') void complete(job, { status: 'stopped' });
+      else if (job.stopReason === 'extra_usage') void complete(job, { status: 'quota_exhausted', code: 'extra_usage', message: 'Stopped because Claude started using paid extra usage credits' });
       else if (job.stopReason === 'timeout') void complete(job, { status: 'failed', code: 'timeout', message: 'The task took too long and was stopped' });
       else if (resumed && !heard && exitCode !== 0) void complete(job, { status: 'failed', code: 'session_missing', message: "The agent couldn't open its earlier session. Send the message again to start a new one" });
       else if (failure !== undefined || exitCode !== 0) void complete(job, { status: 'failed', code: 'agent_failed', message: failure || stderr.trim().split('\n').at(-1) || 'The agent stopped before it finished' });
@@ -738,6 +829,18 @@ export function createRunner(options: {
     stop(runId: string) {
       const job = jobs.get(runId);
       if (job) stop(job, 'stopped');
+    },
+    stopProject(projectId: string) {
+      haltedProjects.add(projectId);
+      db.run('UPDATE queued_messages SET paused = 1 WHERE chat_id IN (SELECT id FROM chats WHERE project_id = ?)', projectId);
+      let count = 0;
+      for (const job of [...jobs.values()]) {
+        if (job.projectId === projectId) {
+          stop(job, 'stopped');
+          count++;
+        }
+      }
+      return count;
     },
     async stopAll() {
       closing = true;

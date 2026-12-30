@@ -365,7 +365,8 @@ function answerNodes(run, events, messages) {
         openBtn.addEventListener('click', guard(() => openChat(proposal.taskChatId)));
         controls.append(openBtn);
       }
-      return element('div', { className: 'proposal-card' }, titleInput, promptInput, controls);
+      return element('div', { className: 'proposal-card' }, titleInput, promptInput,
+        ...(proposal.reason ? [element('p', { className: 'notice', textContent: proposal.reason })] : []), controls);
     })));
   }
   const answer = messages.findLast((message) => message.author !== 'user');
@@ -672,9 +673,12 @@ function draw() {
   $('missing').hidden = !chat.workspaceMissing;
   const isCoord = chat.role === 'coordinator';
   $('toggle-tasks').hidden = !isCoord;
+  $('stop-project').hidden = !isCoord || !chat.projectId;
   if (isCoord) {
     const waitingCount = (current.tasks ?? []).filter((t) => t.group === 'waiting').length;
     $('toggle-tasks').textContent = waitingCount ? `Tasks (${waitingCount})` : 'Tasks';
+    const busyCount = (current.tasks ?? []).filter((t) => t.group === 'working' || t.group === 'queued').length;
+    $('stop-project').disabled = !busyCount && !runs.some(active);
     if (!$('panel').hidden && shown.tasks) drawTasksPanel();
   }
   $('reveal').hidden = !native || chat.workspaceMissing;
@@ -1545,6 +1549,12 @@ const refreshPanel = async () => (
     : shown.view === 'changes' && shown.runId ? openDiff(shown.runId, shown.file)
     : openFile(shown.file, shown.code, shown.runId)
 );
+$('stop-project').addEventListener('click', guard(async () => {
+  if (!current?.chat.projectId) return;
+  $('stop-project').disabled = true;
+  await api('POST', `projects/${current.chat.projectId}/stop`);
+  await openChat(current.chat.id);
+}));
 $('toggle-tasks').addEventListener('click', guard(async () => {
   if (!current || current.chat.role !== 'coordinator') return;
   if ($('panel').hidden || !shown.tasks) drawTasksPanel();
@@ -1723,6 +1733,7 @@ function editProject(project) {
   if (project && !ownFolder(project.workspace)) links.unshift({ path: project.workspace, work: true });
   drawLinks();
   $('project-agent').value = project?.agent ?? '';
+  $('project-autostart').checked = project ? project.autoStart !== false : true;
   $('project-delete').hidden = !project;
   $('project-problem').textContent = '';
   $('project-dialog').showModal();
@@ -1747,6 +1758,7 @@ $('project-dialog').addEventListener('submit', (event) => {
     const folder = repository() ? undefined : links.find(({ work }) => work);
     const saved = await api(editing ? 'PATCH' : 'POST', editing ? `projects/${editing.id}` : 'projects', {
       name: $('project-name').value, instructions: $('project-instructions').value, agent: $('project-agent').value,
+      autoStart: $('project-autostart').checked,
       // A folder that Protheon made stays the project's when no other is chosen.
       workspace: folder?.path ?? (editing && ownFolder(editing.workspace) ? undefined : ''),
       repository: editing ? undefined : repository(), links: links.filter((link) => link !== folder).map(({ path }) => path),

@@ -56,7 +56,8 @@ CREATE TABLE projects (
   instructions TEXT NOT NULL,
   created_at INTEGER NOT NULL,
   agent TEXT CHECK (agent IN ('claude', 'codex', 'gemini')),
-  links TEXT NOT NULL DEFAULT '[]' -- JSON: full paths
+  links TEXT NOT NULL DEFAULT '[]', -- JSON: full paths
+  auto_start INTEGER NOT NULL DEFAULT 1 CHECK (auto_start IN (0, 1))
 ) STRICT;
 
 CREATE TABLE chats (
@@ -82,6 +83,7 @@ CREATE TABLE task_proposals (
   prompt TEXT NOT NULL,
   agent TEXT NOT NULL CHECK (agent IN ('claude', 'codex', 'gemini')),
   status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'started', 'dismissed')),
+  reason TEXT,
   task_chat_id TEXT REFERENCES chats(id) ON DELETE SET NULL,
   created_at INTEGER NOT NULL
 ) STRICT;
@@ -94,6 +96,7 @@ CREATE TABLE runs (
   effort TEXT,
   kind TEXT NOT NULL CHECK (kind IN ('chat', 'review', 'side')),
   origin TEXT NOT NULL DEFAULT 'user' CHECK (origin IN ('user', 'report', 'schedule')),
+  unattended INTEGER NOT NULL DEFAULT 0 CHECK (unattended IN (0, 1)),
   status TEXT NOT NULL CHECK (status IN
     ('queued', 'running', 'succeeded', 'failed', 'stopped', 'quota_exhausted')),
   error_code TEXT,
@@ -205,6 +208,7 @@ JSON in and out, with camelCase field names. Errors are `{"error":{"code":"...",
 | `PATCH /api/projects/:id` | The same fields. A new folder is only for new chats |
 | `DELETE /api/projects/:id` | Deletes the name and the instructions. Its chats and its folder stay |
 | `POST /api/projects/:id/coordinator` | Finds or creates the project's single read-only coordinator chat (`role = 'coordinator'`) |
+| `POST /api/projects/:id/stop` | Stops all active runs in the project, pauses their queues and halts pending automatic starts |
 | `PATCH /api/proposals/:id` | Edits a pending task proposal's `title`, `prompt` or `agent`, or marks it `dismissed` |
 | `POST /api/proposals/:id/start` | Starts a pending task proposal as a new sub-task chat (`role = 'task'`, `network = 0`) in the same project and folder, or forwards/queues to an existing `taskChatId` |
 | `POST /api/chats/:id/messages` | `{agent, model?, effort?, text, attachmentIds?, replaces?, queue?}` → 202 `{runId}` when idle or `{queued}` when the chat is busy (up to 10 queued messages per chat). `replaces` is a run whose message this one replaces, with everything after it. See section 6 |
