@@ -9,7 +9,7 @@ import { createAttachments } from './attachments.ts';
 import { createBackups } from './backup.ts';
 import { openDb } from './db.ts';
 import { AppError } from './errors.ts';
-import { listFiles, readFileInside } from './files.ts';
+import { fileExistsInside, listFiles, readFileInside } from './files.ts';
 import { forkChat } from './fork.ts';
 import { copyRepository, readRepository } from './github.ts';
 import { createLease } from './lease.ts';
@@ -41,6 +41,15 @@ export type ServerOptions = {
 
 const MAX_BODY = 2 * 1024 * 1024;
 const TOKEN_LIFE = 60_000;
+const LIBRARY_PAGE_SIZE = 100;
+const LIBRARY_EXTENSIONS: Record<string, string[]> = {
+  pages: ['.html', '.htm'],
+  documents: ['.md', '.txt', '.pdf', '.docx'],
+  images: ['.png', '.jpg', '.jpeg', '.gif', '.webp', '.svg'],
+  data: ['.csv', '.json', '.xlsx'],
+};
+const ALL_LIBRARY_EXTENSIONS = Object.values(LIBRARY_EXTENSIONS).flat();
+const extMatch = (exts: string[]) => `(${exts.map((ext) => `lower(path) LIKE '%${ext}'`).join(' OR ')})`;
 const headers = {
   'Content-Security-Policy':
     "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; font-src 'self'; frame-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
@@ -288,6 +297,64 @@ export async function startServer(options: ServerOptions) {
         }))));
       case 'GET skills':
         return reply(200, { skills: listSkills(options.home).map(({ name, description }) => ({ name, description })) });
+      case 'GET library': {
+        const rawType = url.searchParams.get('type') ?? 'all';
+        const type = rawType === '' ? 'all' : rawType;
+        if (type !== 'all' && type !== 'other' && !LIBRARY_EXTENSIONS[type]) throw bad('That file type is not valid');
+        const rawPage = url.searchParams.get('page');
+        let page = 1;
+        if (rawPage !== null && rawPage !== '') {
+          if (!/^[1-9]\d*$/.test(rawPage)) throw bad('That page number is not valid');
+          page = Number(rawPage);
+        }
+        const offset = (page - 1) * LIBRARY_PAGE_SIZE;
+        if (!Number.isSafeInteger(offset)) throw bad('That page number is not valid');
+        const q = (url.searchParams.get('q') ?? '').slice(0, 200);
+        const clauses = ["rn = 1", "everAdded = 1", "change != 'deleted'"];
+        const params: (string | number)[] = [];
+        if (type === 'other') clauses.push(`NOT ${extMatch(ALL_LIBRARY_EXTENSIONS)}`);
+        else if (type !== 'all') clauses.push(extMatch(LIBRARY_EXTENSIONS[type]!));
+        if (q) {
+          clauses.push("path LIKE ? ESCAPE '\\'");
+          params.push(`%${q.replace(/[\\%_]/g, '\\$&')}%`);
+        }
+        params.push(LIBRARY_PAGE_SIZE + 1, offset);
+        const rows = db.all<{
+          path: string; workspace: string; chatId: string; chatTitle: string;
+          projectId: string | null; runId: string; agent: AgentName; at: number;
+        }>(`
+          WITH latest AS (
+            SELECT
+              c.workspace,
+              rf.path,
+              rf.change,
+              r.id AS runId,
+              r.rowid AS runRowid,
+              c.id AS chatId,
+              c.title AS chatTitle,
+              c.project_id AS projectId,
+              r.agent,
+              COALESCE(r.ended_at, r.created_at) AS at,
+              MAX(CASE WHEN rf.change = 'added' THEN 1 ELSE 0 END)
+                OVER (PARTITION BY c.workspace, rf.path) AS everAdded,
+              ROW_NUMBER()
+                OVER (PARTITION BY c.workspace, rf.path ORDER BY r.rowid DESC) AS rn
+            FROM run_files rf
+            JOIN runs r ON r.id = rf.run_id
+            JOIN chats c ON c.id = r.chat_id
+          )
+          SELECT path, workspace, chatId, chatTitle, projectId, runId, agent, at
+          FROM latest
+          WHERE ${clauses.join(' AND ')}
+          ORDER BY at DESC, runRowid DESC, path ASC
+          LIMIT ? OFFSET ?`, ...params);
+        const more = rows.length > LIBRARY_PAGE_SIZE;
+        const files = await Promise.all(rows.slice(0, LIBRARY_PAGE_SIZE).map(async (row) => ({
+          ...row,
+          missing: !(await fileExistsInside(row.workspace, row.path)),
+        })));
+        return reply(200, { files, more });
+      }
       case 'GET chats': {
         const query = `%${(url.searchParams.get('q') ?? '').slice(0, 200).replace(/[\\%_]/g, '\\$&')}%`;
         return reply(200, {
