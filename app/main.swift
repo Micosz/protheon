@@ -327,6 +327,24 @@ final class App: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDele
     showWindow()
     if window.attachedSheet == nil { pickFolder { if let folder = $0 { self.open(folder: folder) } } }
   }
+  @objc func printChat() {
+    showWindow()
+    guard ready, window.attachedSheet == nil else { return }
+    web.callAsyncJavaScript(
+      "return document.getElementById('desk')?.dataset.page === 'chat' ? (document.getElementById('title')?.textContent?.trim() || 'Chat') : ''",
+      arguments: [:], in: nil, in: .page
+    ) { result in
+      guard case .success(let value) = result, let title = value as? String, !title.isEmpty else { return }
+      let info = NSPrintInfo.shared.copy() as! NSPrintInfo
+      info.isHorizontallyCentered = false
+      info.isVerticallyCentered = false
+      let op = self.web.printOperation(with: info)
+      op.jobTitle = title
+      op.showsPrintPanel = true
+      op.showsProgressPanel = true
+      op.runModal(for: self.window, delegate: nil, didRun: nil, contextInfo: nil)
+    }
+  }
 
   func makeMenu() -> NSMenu {
     let bar = NSMenu()
@@ -351,6 +369,7 @@ final class App: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDele
     add("File", [
       item("New Chat", #selector(newChat), "n"),
       item("Open Folder…", #selector(openFolder), "o"), .separator(),
+      item("Print…", #selector(printChat), "p"), .separator(),
       item("Close Window", #selector(NSWindow.performClose(_:)), "w"),
     ])
     // Without these items the usual shortcuts do nothing in the page.
