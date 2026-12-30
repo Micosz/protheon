@@ -159,3 +159,17 @@ enabled = false
 - [ ] ส่งอะไรให้ Anthropic ตอนตรวจชื่อเว็บ อ้างจากเอกสารเท่านั้น
 - [ ] เปิดไฟล์ใน Word, Excel, PowerPoint หรือแอปของ Apple
 - [ ] เครื่องมือ Office กับ Codex และ Gemini และ Node.js ที่ลงด้วย nvm
+
+## ตัวดู PDF ใน WebKit (#39 — รอทดลองบน macOS)
+
+รัน `node experiments/pdf-preview.mjs` แล้วเปิด URL ที่พิมพ์ออกมาใน `Protheon.app` (WKWebView) เพื่อหาชุด CSP + `iframe sandbox` ที่เข้มที่สุดที่ยังแสดง PDF ได้ครบทั้ง 2 หน้า เลือกข้อความได้ ไม่มี alert จาก `/JavaScript` และกดลิงก์ไม่ยิง `/canary`:
+
+| ชุดที่ลอง | CSP | `sandbox` | แสดง 2 หน้า + เลือกข้อความได้ | กัน JS และลิงก์ (`/canary` = 0) |
+|---|---|---|---|---|
+| 1 | `default-src 'none'; frame-ancestors 'self'` | `""` | ยังไม่ได้ลอง | ยังไม่ได้ลอง |
+| 2 | `default-src 'none'; object-src 'self'; frame-ancestors 'self'` | `""` | ยังไม่ได้ลอง | ยังไม่ได้ลอง |
+| 3 | `default-src 'none'; frame-ancestors 'self'` | ไม่มี | ยังไม่ได้ลอง | ยังไม่ได้ลอง |
+| 4 | `default-src 'none'; object-src 'self'; style-src 'unsafe-inline'; frame-ancestors 'self'` | ไม่มี | ยังไม่ได้ลอง | ยังไม่ได้ลอง |
+| 5 | `sandbox; default-src 'none'; frame-ancestors 'self'` | `""` | ยังไม่ได้ลอง | ยังไม่ได้ลอง |
+
+หมายเหตุ: `#82` (ดูตัวอย่าง Word/Excel/PowerPoint) รอผลจาก `#39` ก่อนจึงจะเริ่มได้
