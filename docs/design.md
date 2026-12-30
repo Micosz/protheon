@@ -204,7 +204,7 @@ JSON in and out, with camelCase field names. Errors are `{"error":{"code":"...",
 | `POST /api/projects/:id/coordinator` | Finds or creates the project's single read-only coordinator chat (`role = 'coordinator'`) |
 | `PATCH /api/proposals/:id` | Edits a pending task proposal's `title`, `prompt` or `agent`, or marks it `dismissed` |
 | `POST /api/proposals/:id/start` | Starts a pending task proposal as a new sub-task chat (`role = 'task'`, `network = 0`) in the same project and folder |
-| `POST /api/chats/:id/messages` | `{agent, model?, effort?, text, attachmentIds?, replaces?, queue?}` → 202 `{runId}` when idle or `{queued}` when the chat is busy (up to 10 queued messages per chat). `replaces` is a run whose message this one replaces, with everything after it. See section 6 |
+| `POST /api/chats/:id/messages` | `{agent, model?, effort?, text, attachmentIds?, replaces?, queue?}` → 202 `{runId}`. A busy chat answers 409 `run_active`, or with `queue: true` keeps the message and answers 202 `{queued}` (up to 10 queued messages per chat). `replaces` is a run whose message this one replaces, with everything after it. See section 6 |
 | `POST /api/chats/:id/continue` | Sends the first paused queued message of that chat → 202 `{runId}` |
 | `PATCH /api/queued/:id` | `{text}` — edits a queued message |
 | `DELETE /api/queued/:id` | Removes a queued message and its attachments |

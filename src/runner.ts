@@ -297,17 +297,15 @@ export function createRunner(options: {
   }
 
   function settle(job: Job, result: Result) {
+    // Before the page hears that the run ended, because it reads the queue then.
+    if (job.kind !== 'side' && result.status !== 'succeeded') db.run('UPDATE queued_messages SET paused = 1 WHERE chat_id = ?', job.chatId);
     finish(job.chatId, job.runId, job.agentName, result, job.launched);
     jobs.delete(job.runId);
     job.done.resolve();
     schedule();
-    if (job.kind !== 'side') {
-      if (result.status === 'succeeded' && !closing) {
-        db.run('UPDATE queued_messages SET paused = 0 WHERE chat_id = ?', job.chatId);
-        void popAndSend(job.chatId, false);
-      } else if (result.status !== 'succeeded') {
-        db.run('UPDATE queued_messages SET paused = 1 WHERE chat_id = ?', job.chatId);
-      }
+    if (job.kind !== 'side' && result.status === 'succeeded' && !closing) {
+      db.run('UPDATE queued_messages SET paused = 0 WHERE chat_id = ?', job.chatId);
+      void popAndSend(job.chatId, false);
     }
   }
 
@@ -317,7 +315,7 @@ export function createRunner(options: {
     opts: { model: string | null; effort: string | null },
     task: { text: string; attachmentIds: unknown; replaces?: string; queue?: boolean },
   ): Promise<{ runId?: string; queued?: { id: string; agent: AgentName; model: string | null; effort: string | null; text: string; problem: string | null; paused: boolean; createdAt: number } }> {
-    if (task.replaces !== undefined) {
+    if (task.replaces !== undefined || !task.queue) {
       return { runId: await send(chatId, agentName, opts, { type: 'message', text: task.text, attachmentIds: task.attachmentIds, replaces: task.replaces }) };
     }
     const row = readChat(chatId);

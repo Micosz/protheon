@@ -827,11 +827,11 @@ function drawQueue() {
     $('queue').replaceChildren();
     return;
   }
-  const paused = items.some((item) => item.status === 'paused');
+  const paused = !mainWork() && items.some((item) => item.paused);
   const head = element('div', { className: 'queue-head' },
     element('span', { textContent: paused ? `Paused (${items.length})` : `Queued (${items.length})` }));
   if (paused) {
-    const resume = element('button', { type: 'button', className: 'quiet', textContent: 'Continue', disabled: readOnly || Boolean(mainWork()) });
+    const resume = element('button', { type: 'button', className: 'quiet', textContent: 'Send next', disabled: readOnly });
     resume.addEventListener('click', guard(async () => {
       const { id } = current.chat;
       resume.disabled = true;
@@ -847,6 +847,7 @@ function drawQueue() {
     row.append(element('span', { className: 'queue-agent', textContent: names[item.agent] ?? item.agent }));
     if (editingText !== undefined) {
       const area = element('textarea', { rows: 2, value: editingText, ariaLabel: 'Edit queued message' });
+      area.dataset.queued = item.id;
       area.addEventListener('input', () => queueEditors.set(item.id, area.value));
       const save = element('button', { type: 'button', className: 'quiet', textContent: 'Save', disabled: readOnly });
       save.addEventListener('click', guard(async () => {
@@ -877,7 +878,11 @@ function drawQueue() {
     if (item.problem) row.append(element('p', { className: 'queue-problem', textContent: item.problem }));
     return row;
   }));
+  const writing = $('queue').contains(document.activeElement) && document.activeElement.dataset.queued;
+  const caret = writing && document.activeElement.selectionStart;
   $('queue').replaceChildren(head, list);
+  const area = writing && [...list.querySelectorAll('textarea')].find((node) => node.dataset.queued === writing);
+  if (area) { area.focus({ preventScroll: true }); area.setSelectionRange(caret, caret); }
 }
 
 function drawComposer() {
@@ -904,9 +909,11 @@ function drawComposer() {
   const working = Boolean(mainWork());
   $('stop').hidden = !working;
   $('stop').disabled = false;
-  $('aside').hidden = !working;
+  const typed = Boolean($('text').value.trim());
+  $('aside').hidden = !working || !typed;
   $('aside').disabled = sending || readOnly || current?.runs.some((run) => active(run) && isSide(run)) || !$('text').value.trim();
-  $('send').hidden = false;
+  $('send').hidden = working && !typed;
+  if (working && typed) $('folder').hidden = true; // It can't change now, and the row has no room for it.
   $('send').title = working ? 'Queue' : 'Send';
   $('send').setAttribute('aria-label', working ? 'Queue' : 'Send');
   $('send').disabled = sending || readOnly || Boolean(current?.chat.workspaceMissing) || !$('text').value.trim();
@@ -1964,7 +1971,7 @@ function checkFiles(files, already) {
       attachmentIds = [];
       for (const file of files) attachmentIds.push((await upload(id, file)).attachment.id);
     }
-    await api('POST', `chats/${id}/messages`, { ...choice, text, attachmentIds });
+    await api('POST', `chats/${id}/messages`, { ...choice, text, attachmentIds, queue: true });
     if ($('text').value === text) $('text').value = '';
     fit();
   } finally {

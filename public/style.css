@@ -604,6 +604,8 @@ input[type=radio], input[type=checkbox] { accent-color: var(--water); }
   .space { flex-basis: 100%; height: 0; }
   .tools { padding-right: 46px; }
   .tools .round { position: absolute; right: 10px; bottom: 10px; }
+  .tools:has(#stop:not([hidden]) + #send:not([hidden])) { padding-right: 92px; }
+  #stop:has(+ #send:not([hidden])) { right: 56px; }
 }
 @container (max-width: 1000px) {
   #find { position: relative; inset: auto; flex: none; align-self: flex-end; margin: 0 16px 8px; max-width: calc(100% - 32px); } /* In its own row, where it would lie on the text. */
