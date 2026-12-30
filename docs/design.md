@@ -722,10 +722,14 @@ run ends → pending → allowed → new run (queued)
 - **Concurrency limit:** default `2` parallel sub-tasks per project, user-configurable `1` to `3` (`projects.max_parallel INTEGER NOT NULL DEFAULT 2 CHECK (max_parallel BETWEEN 1 AND 3)`).
 - **Copy location & isolation:** `<workspacesDir>/copies/<projectId>/<taskChatId>/` (inside `workspacesDir` with `0700`, never inside the project folder itself, never inside `dataDir` or the backup folder). Each copy passes the exact same `checkWorkspace()` / `recheckWorkspace()` and agent sandbox rules (Claude, Codex, Gemini) as a normal workspace, so an agent in one copy can neither read nor write the real project folder or another sub-task's copy.
 - **How copies are made on macOS:**
-  - Prefer APFS copy-on-write clone (`cp -cR` excluding symlinks outside the workspace? **Open question to measure:** `cp -cR` preserves symlinks as-is, and `recheckWorkspace()` + agent sandboxes already block escaping symlinks, OR we clone only regular files/dirs and skip symlinks — measure with `experiments/copy-bench.mjs` on a real repo with `node_modules`).
+  - Use an APFS clone (`cp -cR`). It keeps symlinks as they are, so `node_modules/.bin` works. A link that leaves the copy stays blocked by the agent's sandbox, and Protheon never follows one.
+  - Copy only while no run and no restore uses the real folder, so a copy never holds half-written files.
   - Before cloning, check free disk space (`statfs`) and verify the real project folder passes `recheckWorkspace()`.
-  - Keep `base_snapshot` (the snapshot of the real folder at copy time) so `#119` can compute exact 3-way diffs and detect conflicts when merging back.
-- **Failure fallback:** if cloning fails (e.g. `ENOSPC`, non-APFS volume exceeding safe copy size, or I/O error), delete the partial copy directory immediately, record the reason on the task, and fall back to serial queueing on the real project folder (or pause with a clear error if the user configured strict copy-only mode).
+  - Keep `base_snapshot`, taken from the new copy before its agent starts, so it is exactly what the agent saw. Never delete it while the copy exists, even after 30 days. With it `#119` can compute exact 3-way diffs and detect conflicts when merging back.
+- **Failure fallback:** if cloning fails (e.g. `ENOSPC`, non-APFS volume exceeding safe copy size, or I/O error), delete the partial copy directory immediately, record the reason on the task, and put the task in the normal queue. It then edits the real folder directly, with the usual restore point, and the task says so before it starts.
+- **Which tasks run in parallel:** a copy holds only accepted work, so a task that builds on another must wait until that one is accepted or discarded. The coordinator marks a task `independent` when it needs no other open task. Any other task waits, and its card says for which task.
+- **What a copy can't bring back:** snapshots skip `.git`, `node_modules`, `.venv`, `__pycache__` and files over 50 MB, so #119 can't accept changes there. It lists skipped large files, and says when packages must be installed again in the real folder.
+- **After accepting:** the copy is deleted. A follow-up to that task gets a new copy of the real folder.
 - **Lifecycle & cleanup:**
   - The real project folder is never modified while sub-tasks run in copies.
   - Copies are deleted once accepted/merged or discarded in `#119`, or when the sub-task chat is deleted (never while a run is active).
@@ -738,7 +742,6 @@ run ends → pending → allowed → new run (queued)
 | Disk fills up on non-APFS drive or huge `node_modules` | Pre-check free space; on `ENOSPC` / copy error, remove partial copy and fall back to queue with a clear reason |
 | Orphaned copies after crash | Startup recovery leaves copies intact for inspection and deletes only `.partial` temp copy folders |
 
-**Measurements required on macOS before coding (`node experiments/copy-bench.mjs`):**
-1. Wall-clock time and real APFS disk delta for a repo with `node_modules` (10,000+ files).
-2. Behavior on non-APFS external/cloud drives (e.g. Google Drive / exFAT) where `cp -cR` is unsupported.
-3. Confirm whether symlinks inside `node_modules/.bin` should be preserved inside the copy (safe when target is relative inside the copy) while blocking any symlink targeting outside the copy.
+**Measured on Mark's Mac (2026-12-30):** `cp -cR` of 10,000 small files (40 MB) took 1.0 second. The free space moved by -15 MB, which is noise from the rest of the Mac, so it proves nothing about the clone. `copy-bench.mjs` now reports `canClone` instead.
+
+**Still to measure, before coding:** a real project with `node_modules`, and one in Google Drive's folder, where files that are only online must be downloaded first.
