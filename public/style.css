@@ -22,6 +22,10 @@
   --codex: #2450a4;
   --gemini: #7a3a9e;
   --bad: #b3261e;
+  --diff-add-bg: #e4f7ea;
+  --diff-add-ink: #0f5c2e;
+  --diff-del-bg: #fdeaea;
+  --diff-del-ink: #9c1c1c;
   --shade: rgb(8 60 48 / .2);
   --body: -apple-system, BlinkMacSystemFont, "Segoe UI", "Sukhumvit Set", Thonburi, system-ui, sans-serif;
   --serif: Newsreader, "Noto Serif Thai", Georgia, serif;
@@ -52,6 +56,10 @@
   --codex: #93b7ff;
   --gemini: #d9a8f5;
   --bad: #ff9d92;
+  --diff-add-bg: rgb(32 130 78 / .24);
+  --diff-add-ink: #88e6ad;
+  --diff-del-bg: rgb(196 58 58 / .24);
+  --diff-del-ink: #ffa39e;
   --shade: rgb(0 0 0 / .5);
 }
 :root.native { --titlebar: 28px; }
@@ -479,6 +487,22 @@ body:has(#tuner:popover-open) #tune { color: var(--ink); background: var(--soft)
 .entries .folder span::after { content: '/'; }
 .entries small { flex: none; color: var(--faint); font-family: var(--code); }
 .paper { max-width: 42rem; margin: 0 auto; line-height: 1.75; }
+.segmented { display: flex; flex: none; padding: 2px; border-radius: 99px; background: var(--rule); }
+.segmented button { min-height: 28px; padding: 0 11px; border: 0; font-size: .82rem; color: var(--ink); }
+.segmented button[aria-pressed=true] { background: var(--pill); color: var(--on-pill); }
+.diff { overflow-x: auto; border: 1px solid var(--rule); border-radius: 10px; background: var(--soft); font: 400 .84rem/1.55 var(--code); tab-size: 2; }
+.diff-line { display: grid; grid-template-columns: 3.6em 3.6em 1.4em minmax(0, 1fr); min-width: max-content; }
+.diff-line.add { background: var(--diff-add-bg); color: var(--diff-add-ink); }
+.diff-line.delete { background: var(--diff-del-bg); color: var(--diff-del-ink); }
+.diff-num { padding: 0 6px; color: var(--faint); text-align: right; user-select: none; font-variant-numeric: tabular-nums; }
+.diff-line.add .diff-num { color: var(--diff-add-ink); opacity: .75; }
+.diff-line.delete .diff-num { color: var(--diff-del-ink); opacity: .75; }
+.diff-mark { text-align: center; font-weight: 600; user-select: none; }
+.diff-text { padding: 0 12px 0 4px; white-space: pre; overflow-wrap: normal; font-size: inherit; }
+.diff-gap { padding: 5px 12px; border-block: 1px solid var(--rule); background: var(--ground); color: var(--faint); font-family: var(--body); font-size: .8rem; text-align: center; }
+.diff-gap:first-child { border-top: 0; }
+.diff-gap:last-child { border-bottom: 0; }
+.diff-more { margin-top: 10px; }
 
 /* Dialogs */
 dialog { width: min(34rem, 100% - 32px); max-height: 86vh; padding: 26px 28px; border: 0; border-radius: 18px; background: var(--ground); color: var(--ink); box-shadow: 0 30px 90px var(--shade); opacity: 0; translate: 0 16px; scale: .96; transition: opacity .28s var(--ease-silk), translate .36s var(--ease-spring), scale .36s var(--ease-spring), overlay .28s allow-discrete, display .28s allow-discrete; }
