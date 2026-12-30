@@ -461,6 +461,11 @@ function speaker(run, label) {
 
 const canEdit = () => current && !readOnly && !current.chat.workspaceMissing && !current.runs.some(active) && !(current.queued?.length);
 const editors = new Map(); // Messages that are being edited, by run ID. The page is drawn often, and must not lose what was typed.
+function rememberButton(text) {
+  const button = element('button', { type: 'button', className: 'quiet', textContent: 'Remember this' });
+  button.addEventListener('click', guard(() => openMemory(text)));
+  return button;
+}
 function editButton(run, text) {
   const button = element('button', { type: 'button', className: 'quiet edit', textContent: 'Edit' });
   button.addEventListener('click', () => {
@@ -602,7 +607,10 @@ function runNode(run) {
       element('h2', { className: 'unseen', textContent: names.user }),
       element('p', { textContent: asked.text, hidden: Boolean(editor) }),
       ...attachments.filter((file) => file.runId === run.id).map((file) => element('p', { className: 'notice', textContent: `Attached: ${file.name}` })),
-      ...(editor ? [editor.node] : !run.replacedAt && !isSide(run) && canEdit() ? [editButton(run, asked.text)] : []))] : []),
+      ...(editor ? [editor.node] : [
+        ...(!run.replacedAt && !isSide(run) && canEdit() ? [editButton(run, asked.text)] : []),
+        ...(!readOnly ? [rememberButton(asked.text)] : []),
+      ]))] : []),
     element('article', { className: run.agent },
       speaker(run, label),
       ...answerNodes(run, events.filter((event) => event.runId === run.id), mine)));
@@ -2228,6 +2236,38 @@ const inSettings = (action) => async (event) => {
     $('settings-problem').textContent = error.message;
   }
 };
+const drawMemoryCount = () => {
+  const len = $('memory-text').value.length;
+  $('memory-count').textContent = `${whole.format(len)} of 8,000`;
+};
+async function openMemory(appendText = '') {
+  const { text } = await api('GET', 'memory');
+  $('memory-text').value = appendText ? (text ? `${text}\n${appendText}` : appendText) : text;
+  $('memory-problem').textContent = '';
+  $('memory-dialog').querySelector('[type=submit]').disabled = readOnly;
+  $('memory-text').readOnly = readOnly;
+  drawMemoryCount();
+  $('memory-dialog').showModal();
+  $('memory-text').focus();
+}
+$('open-memory').addEventListener('click', guard(() => openMemory()));
+$('memory-text').addEventListener('input', drawMemoryCount);
+$('memory-cancel').addEventListener('click', () => $('memory-dialog').close());
+$('memory-dialog').addEventListener('submit', async (event) => {
+  event.preventDefault();
+  const submit = $('memory-dialog').querySelector('[type=submit]');
+  submit.disabled = true;
+  $('memory-problem').textContent = '';
+  try {
+    await api('PUT', 'memory', { text: $('memory-text').value });
+    $('memory-dialog').close();
+  } catch (error) {
+    $('memory-problem').textContent = error.message;
+  } finally {
+    submit.disabled = readOnly;
+  }
+});
+
 $('open-settings').addEventListener('click', () => {
   $('settings').showModal();
   void inSettings(async () => showSettings(await api('GET', 'settings')))();

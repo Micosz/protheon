@@ -16,10 +16,15 @@ export function buildPrompt(db: Db, run: {
   request: string;
   runDir: string;
 }): { prompt: string; omitted: number } {
+  const memory = db.get<{ text: string }>('SELECT text FROM memory WHERE id = 1')?.text.trim() ?? '';
   const instructions = db.get<{ instructions: string }>(
     'SELECT p.instructions FROM projects p JOIN chats c ON c.project_id = p.id WHERE c.id = ?', run.chatId)?.instructions;
   // With every message, because they may have changed since the agent's session began.
-  const intro = instructions ? `Instructions from the user for every chat in this project:\n${instructions}\n\n` : '';
+  const memoryIntro = memory
+    ? `What the user wants every assistant to know, in every chat:\n${memory}\nIf this conflicts with the project instructions or the latest message, follow the project instructions and the latest message.\n\n`
+    : '';
+  const projectIntro = instructions ? `Instructions from the user for every chat in this project:\n${instructions}\n\n` : '';
+  const intro = memoryIntro + projectIntro;
   const seen = run.whole ? 0 : db.get<{ seen_seq: number }>(
     'SELECT seen_seq FROM agent_state WHERE chat_id = ? AND agent = ?', run.chatId, run.agentName)?.seen_seq ?? 0;
   const records = db.all<{ seq: number; author: string; kind: string; partial: number; text: string }>(

@@ -38,6 +38,7 @@
         <button id="check-again" type="button">Check again</button>
       </section>
       <div id="quota" aria-label="Usage"></div>
+      <button id="open-memory" type="button"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M5 4.5h10v11H5zM7.5 8h5M7.5 11.5h3.5"/></svg>Memory</button>
       <button id="open-settings" type="button"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 6h7M14 6h3M3 14h3M10 14h7M12 4v4M8 12v4"/></svg>Settings</button>
     </nav>
 
@@ -241,12 +242,24 @@
       <div class="pick"><input id="backup-folder" autocomplete="off" spellcheck="false" aria-describedby="backup-help"><button type="button" data-pick="backup-folder" hidden>Choose…</button></div>
       <p id="backup-help" class="notice">Backups stay on this computer unless you choose a synced folder, such as one in Google Drive. Leave it empty to make no backups.</p>
       <label class="check"><input id="daily" type="checkbox"> Back up every day when something changed</label>
-      <p class="notice">Backups are not encrypted, so anyone who can open this folder can read every chat. They leave out your files, attachments, restore points and agent sign-ins.</p>
+      <p class="notice">Backups are not encrypted, so anyone who can open this folder can read every chat and your memory. They leave out your files, attachments, restore points and agent sign-ins.</p>
       <p class="notice">Other computers with the same backup folder see that this one is in use. Only one can be used at a time.</p>
       <p id="settings-problem" role="alert"></p>
       <div class="actions"><button id="settings-close" type="button">Close</button><button id="backup-now" type="button">Back up now</button><button type="submit">Save</button></div>
       <h3 id="backups-title">Saved backups</h3>
       <ul id="backups" aria-labelledby="backups-title"></ul>
+    </form>
+  </dialog>
+
+  <dialog id="memory-dialog" aria-labelledby="memory-title">
+    <form>
+      <h2 id="memory-title">Memory</h2>
+      <label class="unseen" for="memory-text">What every assistant should know</label>
+      <textarea id="memory-text" rows="8" aria-describedby="memory-help memory-count"></textarea>
+      <p id="memory-count" class="notice"></p>
+      <p id="memory-help" class="notice">Claude, Codex and Gemini get this with every message in every chat, so it is sent to all three companies. It also uses some of your quota. Don't put passwords here.</p>
+      <p id="memory-problem" role="alert"></p>
+      <div class="actions"><button id="memory-cancel" type="button">Cancel</button><button type="submit">Save</button></div>
     </form>
   </dialog>
 </body>

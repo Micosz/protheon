@@ -175,6 +175,12 @@ CREATE TABLE queued_messages (
   created_at INTEGER NOT NULL
 ) STRICT;
 
+CREATE TABLE memory (
+  id INTEGER PRIMARY KEY CHECK (id = 1),
+  text TEXT NOT NULL,
+  updated_at INTEGER NOT NULL
+) STRICT;
+
 CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL) STRICT;
 ```
 
@@ -191,6 +197,7 @@ JSON in and out, with camelCase field names. Errors are `{"error":{"code":"...",
 | `GET /api/models` | The models each agent offers, each with its family, version, effort levels and whether the plan locks it. Empty when its CLI does not say |
 | `POST /api/status` | Checks the agents again, then returns the same as `GET` |
 | `GET /api/skills` | `{skills: [{name, description}]}`, read from disk each time |
+| `GET`, `PUT /api/memory` | `{text}` — shared memory (up to 8,000 characters) prepended before project instructions on every run of all agents |
 | `GET /api/library?q=&type=&page=` | `{files: [{path, workspace, chatId, chatTitle, projectId, runId, agent, at, missing}], more}`. Files created by agents across all chats (100 per page, newest first), grouped by `(workspace, path)`. `type` is `all`, `pages`, `documents`, `images`, `data` or `other`; `missing` is checked without following symlinks |
 | `GET /api/chats?q=` | List, newest activity first. `q` searches titles and messages. Each chat has `active`, and `lastRun`: `{agent, kind, status, errorMessage, startedAt, endedAt}` of its newest run that is not a side question, or null |
 | `POST /api/chats` | `{title?, workspace?, projectId?}`. Without `workspace` it uses the project's folder |
@@ -518,7 +525,7 @@ The page warns above the message box when the chosen agent has used 80% or more 
 
 The live database never sits in a synced folder. A backup is made with `VACUUM INTO` a local temporary file, checked with `PRAGMA integrity_check`, copied under a temporary name, then renamed to `samut-<time>-<backup-id>.sqlite`. Inside it, record its ID, its parent backup ID and the device name. Keep the newest 14.
 
-Backups hold projects, chats, runs, `run_files` and messages. Remove `run_events` from the copy before saving it. Backups do not hold attachments, workspaces, snapshots or sign-ins. They are not encrypted, and the settings page must say so.
+Backups hold projects, chats, runs, `run_files`, messages, `task_proposals` and `memory` (restoring an older backup without a `memory` row preserves local memory). Remove `run_events` and `queued_messages` from the copy before saving it. Backups do not hold attachments, workspaces, snapshots or sign-ins. They are not encrypted, and the settings page must say so.
 
 **Lease:** `samut-lease.json` in the backup folder holds `{deviceId, deviceName, heartbeatAt, released, term}`. Each takeover raises `term`, so a device ignores a lower one: it is an old heartbeat that arrived late. Refresh it every 60 seconds and release it on a clean exit after a final backup. With no backup folder, there is no lease.
 
