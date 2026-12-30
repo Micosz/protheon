@@ -257,6 +257,8 @@ CREATE TABLE schedules (
   last_problem TEXT,
   created_at INTEGER NOT NULL
 ) STRICT;
+`, `
+ALTER TABLE attachments ADD COLUMN files INTEGER;
 `];
 
 function inTransaction<T>(sql: DatabaseSync, work: () => T): T {

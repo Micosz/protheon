@@ -447,6 +447,7 @@ article > footer small { margin-left: auto; color: var(--faint); font-size: .8re
 #limit-switch { margin-left: 8px; }
 #limit-close { position: absolute; top: 0; right: 0; }
 #attached { display: flex; flex-wrap: wrap; gap: 6px; }
+#left-out { padding: 0 12px; }
 #queue { margin-bottom: 6px; padding: 6px 10px; border-radius: 12px; background: var(--soft); font-size: .85rem; }
 .queue-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 4px; color: var(--faint); font-weight: 600; }
 .queue-list { display: grid; gap: 4px; }

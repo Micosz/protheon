@@ -160,6 +160,7 @@ CREATE TABLE attachments (
   queued_id TEXT REFERENCES queued_messages(id) ON DELETE CASCADE,
   name TEXT NOT NULL,
   size INTEGER NOT NULL,
+  files INTEGER,
   created_at INTEGER NOT NULL
 ) STRICT;
 
@@ -259,6 +260,7 @@ JSON in and out, with camelCase field names. Errors are `{"error":{"code":"...",
 | `POST /api/chats/:id/side` | `{agent, model?, effort?, text}` → 202 `{runId}`. A side question. See section 5 |
 | `POST /api/chats/:id/review` | `{agent, model?, effort?}` → 202 `{runId}` |
 | `POST /api/chats/:id/attachments` | Raw body, with URL-encoded `X-File-Name` → 201 `{attachment}` |
+| `POST /api/chats/:id/folders` | Streaming folder upload (`<JSON metadata line>\n<concatenated file bytes>`) → 201 `{attachment}` (`files` count). Caps: 500 files, 100 MB total, 25 MB/file, depth 20, 1,000-byte path; rejects bad paths, case/Unicode collisions and truncated/extra bytes |
 | `DELETE /api/attachments/:id` | Removes one that was not sent yet |
 | `POST /api/runs/:id/retry` | `{agent, model?, effort?}` → 202 `{runId}`. New run for the same user message. Only for the chat's latest run, after `failed`, `stopped` or `quota_exhausted` |
 | `POST /api/runs/:id/stop` | Stops a queued or running run. Repeating it is harmless |
