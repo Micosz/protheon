@@ -614,6 +614,7 @@ function draw() {
   const opened = new Set([...folds()].flatMap(([key, node]) => (node.open ? [key] : [])));
   const writing = document.activeElement?.closest('.editor') && document.activeElement;
   $('title').textContent = chat.title;
+  document.title = chat.title || 'Protheon';
   const project = projectOf(chat);
   $('workspace').textContent = (project ? `${project.name} · ` : '') + (ownFolder(chat.workspace) ? `${chat.workspace === project?.workspace ? 'The project folder' : 'Its own folder'} in ~/Samut` : chat.workspace);
   $('workspace').title = chat.workspace;
@@ -889,6 +890,7 @@ function showPage(page) {
     else $(id).removeAttribute('aria-current');
   }
   $('desk').dataset.page = page;
+  if (page !== 'chat') document.title = 'Protheon';
   if (page === 'home' || page === 'library') water?.aura(null);
   if (page !== 'chat') water?.scroll(0);
   // During startup openApp() owns the ice-melt animation; switching early would race it.
@@ -1696,6 +1698,11 @@ $('export-md').addEventListener('click', () => {
   document.body.append(link);
   link.click();
   link.remove();
+});
+document.addEventListener('keydown', (event) => {
+  if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'p' && $('desk').dataset.page !== 'chat') {
+    event.preventDefault();
+  }
 });
 $('menu').addEventListener('click', (event) => { if (event.target.closest('button')) $('menu').open = false; });
 document.addEventListener('pointerdown', (event) => { if (!$('menu').contains(event.target)) $('menu').open = false; });

@@ -623,3 +623,36 @@ input[type=radio], input[type=checkbox] { accent-color: var(--water); }
   *, ::before, ::after { animation: none !important; transition: none !important; }
   #work li button:hover, #work li button:active, .library-open:hover, .library-open:active, .card:hover, .card:active, button:active, button.icon:hover, summary.icon:hover, .round:hover, #work-cast .figure:hover, #recent button:hover, #skills li:hover, #efforts label:hover::before { transform: none; translate: none; }
 }
+
+@media print {
+  :root, :root[data-theme=dark] {
+    color-scheme: light;
+    --ground: #fff;
+    --soft: #f5f5f5;
+    --rule: #d5dcd8;
+    --edge: #666;
+    --ink: #111;
+    --faint: #4b5651;
+    --water: #0b6b55;
+    --claude: #9a3412;
+    --codex: #1d4ed8;
+    --gemini: #6b21a8;
+  }
+  *, ::before, ::after { animation: none !important; transition: none !important; box-shadow: none !important; backdrop-filter: none !important; -webkit-backdrop-filter: none !important; }
+  html, body, #app, #desk, #log { height: auto !important; overflow: visible !important; position: static !important; margin: 0 !important; padding: 0 !important; display: block !important; background: #fff !important; color: #111 !important; mask-image: none !important; -webkit-mask-image: none !important; }
+  #desk::before { display: none !important; }
+  #nav, #edge, #home, #water, #work, #library, #panel, #composer, #hint, #rail, #find, #lease, #missing, #chat-actions, #heading p, #loading, #problem, .welcome, .steps, .files, .cards, .figure, .retry, .working, .editor, article > footer, dialog, button { display: none !important; }
+  #bar { display: block !important; position: static !important; min-height: 0; padding: 0 0 14pt !important; margin-bottom: 14pt; border-bottom: 1pt solid #d5dcd8; background: none !important; }
+  #heading { display: block !important; }
+  #heading h1 { font: 400 22pt/1.2 var(--serif); white-space: normal; overflow: visible; }
+  .turn { padding-bottom: 18pt; }
+  article:has(> h2 > .figure.small) { padding-left: 0; }
+  article:not(.user) > h2 .unseen { position: static; width: auto; height: auto; margin: 0; overflow: visible; clip-path: none; white-space: normal; }
+  h1, h2, h3, h4, h5, h6, .time, .user { break-after: avoid; page-break-after: avoid; }
+  .code, blockquote, tr { break-inside: avoid; page-break-inside: avoid; }
+  .code header { display: none !important; }
+  .code pre { white-space: pre-wrap; overflow-wrap: anywhere; overflow: visible; padding: 8pt 10pt; }
+  .table { overflow: visible; }
+  table { width: 100%; table-layout: fixed; }
+  th, td { overflow-wrap: anywhere; word-break: break-word; }
+}
