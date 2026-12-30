@@ -324,3 +324,80 @@ test('a task that waited for the folder does not start by itself once the quota 
   const { runs } = (await app.request('GET', `chats/${second.id}`)).body;
   assert.deepEqual([runs[0].status, runs[0].errorCode], ['failed', 'quota_limit']);
 });
+
+test('coordinator-forwarded follow-ups respect 80% quota and extra_usage both immediately and from the queue, while user messages stay attended', async (t) => {
+  let usedPercent = 20;
+  const makeAgent = () => ({
+    ...fakeCodex,
+    quota: async () => ({ exhausted: false, windows: [{ minutes: 300, usedPercent, resetsAt: Date.now() + 60_000 }] }),
+    parse: (line: any) => {
+      if (line?.item?.type === 'extra_usage') {
+        return [{ type: 'notice' as const, payload: { code: 'extra_usage', message: 'Using paid extra usage credits' } }];
+      }
+      return fakeCodex.parse(line);
+    },
+  });
+  const agent = makeAgent();
+  const app = await start(t, { agents: { claude: agent, codex: agent, gemini: agent }, reportBatchMs: 5000 });
+  const folder = join(app.root, 'work');
+  mkdirSync(folder);
+
+  const { body: { project } } = await app.request('POST', 'projects', { name: 'ForwardGuard', workspace: folder, agent: 'claude', autoStart: false });
+  const { body: { chat: coord } } = await app.request('POST', `projects/${project.id}/coordinator`);
+
+  // Create one sub-task via proposal.
+  await app.send(coord.id, '[propose]', { agent: 'claude' });
+  const proposed = await app.finished(coord.id);
+  const task = (await app.request('POST', `proposals/${proposed.proposals[0].id}/start`, { prompt: 'initial work' })).body.chat;
+  await app.finished(task.id);
+
+  // 1. Immediate forward blocked when quota >= 80%: proposal stays pending with reason and task gets no new run.
+  usedPercent = 85;
+  await app.send(coord.id, `[forward:${task.id}]`, { queue: true, agent: 'claude' });
+  const afterBlocked = await app.until(coord.id, (d) =>
+    d.proposals.some((p: any) => p.taskChatId === task.id && p.reason?.includes('85%')));
+  const blockedProp = afterBlocked.proposals.find((p: any) => p.taskChatId === task.id && p.reason?.includes('85%'));
+  assert.equal(blockedProp.status, 'pending');
+  assert.ok(blockedProp.reason.includes('80%'));
+  assert.equal((await app.request('GET', `chats/${task.id}`)).body.runs.length, 1);
+
+  // 2. Immediate forward when quota < 80% runs unattended and stops immediately on extra_usage.
+  usedPercent = 20;
+  await app.send(coord.id, `[forward-extra:${task.id}]`, { queue: true, agent: 'claude' });
+  const afterImmediateExtra = await app.until(task.id, (d) => d.runs.length === 2 && d.runs[1].status === 'quota_exhausted');
+  assert.deepEqual([afterImmediateExtra.runs[1].status, afterImmediateExtra.runs[1].errorCode], ['quota_exhausted', 'extra_usage']);
+
+  // 3. Queued forward: enqueued while task is busy at 20% quota, then quota rises to 85% before the busy run finishes.
+  //    When the busy run finishes, popAndSend pauses the queued forward instead of starting it.
+  await app.send(task.id, '[slow] busy run 1', { agent: 'claude' });
+  await app.until(task.id, (d) => d.runs.at(-1).status === 'running');
+  await app.send(coord.id, `[forward:${task.id}]`, { queue: true, agent: 'claude' });
+  await app.until(task.id, (d) => d.queued.length === 1);
+  usedPercent = 85;
+  const afterBusy1 = await app.until(task.id, (d) => d.runs.length === 3 && d.runs[2].status === 'succeeded' && d.queued[0]?.paused === true);
+  assert.equal(afterBusy1.runs.length, 3, 'queued forward must not start when quota >= 80%');
+  assert.ok(afterBusy1.queued[0].problem?.includes('85%'));
+  assert.ok(afterBusy1.queued[0].problem?.includes('80%'));
+  // Clean up the paused queued forward before the next case.
+  assert.equal((await app.request('DELETE', `queued/${afterBusy1.queued[0].id}`)).status, 200);
+
+  // 4. Queued user-typed message stays attended: runs even at 85% quota AND continues through extra_usage.
+  const userChat = await app.createChat({ title: 'User queued chat' });
+  await app.send(userChat.id, '[slow] first user message', { agent: 'claude' });
+  await app.until(userChat.id, (d) => d.runs[0]?.status === 'running');
+  const userQueued = await app.request('POST', `chats/${userChat.id}/messages`, { agent: 'claude', text: '[extra-usage] second user message', queue: true });
+  assert.equal(userQueued.status, 202);
+  assert.ok(userQueued.body.queued);
+  const userDone = await app.until(userChat.id, (d) => d.runs.length === 2 && d.runs[1].status === 'succeeded');
+  assert.equal(userDone.queued.length, 0);
+  assert.equal(userDone.runs[1].status, 'succeeded');
+
+  // 5. Queued forward pops at 20% quota and still stops immediately on extra_usage.
+  usedPercent = 20;
+  await app.send(task.id, '[slow] busy run 2', { agent: 'claude' });
+  await app.until(task.id, (d) => d.runs.length === 4 && d.runs[3].status === 'running');
+  await app.send(coord.id, `[forward-extra:${task.id}]`, { queue: true, agent: 'claude' });
+  await app.until(task.id, (d) => d.queued.length === 1);
+  const afterQueuedExtra = await app.until(task.id, (d) => d.runs.length === 5 && d.runs[4].status === 'quota_exhausted');
+  assert.deepEqual([afterQueuedExtra.runs[4].status, afterQueuedExtra.runs[4].errorCode], ['quota_exhausted', 'extra_usage']);
+});

@@ -56,6 +56,11 @@ if (process.argv[2] === 'heartbeat') {
     ]) + '\n```');
   } else if (request.includes('[ask]')) {
     text('Which color do you want for the button?');
+  } else if (/\[forward-extra:([^\]]+)\]/.test(request)) {
+    const taskChatId = /\[forward-extra:([^\]]+)\]/.exec(request)[1];
+    text('Forwarding paid follow-up.\n\n```protheon-tasks\n' + JSON.stringify([
+      { taskChatId, prompt: '[extra-usage] follow-up instructions', agent: 'claude' },
+    ]) + '\n```');
   } else if (/\[forward:([^\]]+)\]/.test(request)) {
     const taskChatId = /\[forward:([^\]]+)\]/.exec(request)[1];
     text('Forwarding that to the existing task.\n\n```protheon-tasks\n' + JSON.stringify([

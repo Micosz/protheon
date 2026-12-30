@@ -259,6 +259,8 @@ CREATE TABLE schedules (
 ) STRICT;
 `, `
 ALTER TABLE attachments ADD COLUMN files INTEGER;
+`, `
+ALTER TABLE queued_messages ADD COLUMN unattended INTEGER NOT NULL DEFAULT 0 CHECK (unattended IN (0, 1));
 `];
 
 function inTransaction<T>(sql: DatabaseSync, work: () => T): T {
