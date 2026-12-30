@@ -205,9 +205,9 @@ final class App: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDele
     let panel = NSOpenPanel()
     panel.canChooseFiles = orFile
     panel.canChooseDirectories = true
-    panel.canCreateDirectories = !orFile
+    panel.canCreateDirectories = true
     panel.prompt = "Choose"
-    panel.message = orFile ? "The agents get copies, so they can't change what you choose" : "The agent can only change files inside the folder you choose"
+    panel.message = orFile ? "The agents read copies, unless you tick “Agents work here” on a folder" : "The agent can only change files inside the folder you choose"
     panel.beginSheetModal(for: window) { done($0 == .OK ? panel.url?.path : nil) }
   }
 

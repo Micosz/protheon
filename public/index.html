@@ -174,25 +174,28 @@
   <dialog id="project-dialog" aria-labelledby="project-title">
     <form>
       <h2 id="project-title"></h2>
-      <label for="project-name">Name</label>
-      <input id="project-name" maxlength="200" autocomplete="off" required>
-      <label for="project-instructions">Instructions</label>
-      <textarea id="project-instructions" rows="7" maxlength="16000" aria-describedby="project-instructions-help"></textarea>
-      <p id="project-instructions-help" class="notice">Claude, Codex and Gemini get these with every message in this project. To bring a project from the Claude app, copy its instructions here and link its files below.</p>
-      <label for="project-workspace">Folder</label>
-      <div class="pick"><input id="project-workspace" autocomplete="off" spellcheck="false" aria-describedby="project-workspace-help"><button type="button" data-pick="project-workspace" hidden>Choose…</button></div>
-      <p id="project-workspace-help" class="notice">New chats in this project share this folder, and chats that have started keep theirs. Leave it empty and Protheon makes one in ~/Samut.</p>
-      <div id="repository-field">
-        <label for="project-repository">Or copy a GitHub repository</label>
-        <input id="project-repository" autocomplete="off" spellcheck="false" placeholder="https://github.com/owner/name" aria-describedby="project-repository-help">
-        <p id="project-repository-help" class="notice">Protheon copies it into a new folder for this project, and sends nothing back to GitHub. A private one needs Git to be signed in on this computer.</p>
+      <div class="columns">
+        <div>
+          <label for="project-name">Name</label>
+          <input id="project-name" maxlength="200" autocomplete="off" required>
+          <label for="project-instructions">Instructions</label>
+          <textarea id="project-instructions" rows="7" maxlength="16000" aria-describedby="project-instructions-help"></textarea>
+          <p id="project-instructions-help" class="notice">Claude, Codex and Gemini get these with every message. To bring a project from the Claude app, copy its instructions here and link its files.</p>
+          <label for="project-agent">New chats start with</label>
+          <select id="project-agent"><option value="">No preference</option><option value="claude">Claude</option><option value="codex">Codex</option><option value="gemini">Gemini</option></select>
+        </div>
+        <div>
+          <div id="repository-field">
+            <label for="project-repository">GitHub repository</label>
+            <input id="project-repository" autocomplete="off" spellcheck="false" placeholder="https://github.com/owner/name" aria-describedby="project-repository-help">
+            <p id="project-repository-help" class="notice">The agents work in a copy of it, and nothing is sent back to GitHub. A private one needs Git to be signed in on this computer.</p>
+          </div>
+          <label for="project-link">Linked files and folders</label>
+          <ul id="project-links"></ul>
+          <div class="pick"><input id="project-link" autocomplete="off" spellcheck="false" placeholder="Full path of a file or folder" aria-describedby="project-link-help"><button id="add-link" type="button">Add</button><button id="pick-link" type="button" hidden>Choose…</button></div>
+          <p id="project-link-help" class="notice">The agents read copies, without hidden files and up to 2,000 files or 200 MB. Tick “Agents work here” to let them change a folder itself. New chats then share it. Without one, they work in a folder in ~/Samut.</p>
+        </div>
       </div>
-      <label for="project-link">Linked files and folders</label>
-      <ul id="project-links"></ul>
-      <div class="pick"><input id="project-link" autocomplete="off" spellcheck="false" placeholder="Full path of a file or folder" aria-describedby="project-link-help"><button id="add-link" type="button">Add</button><button id="pick-link" type="button" hidden>Choose…</button></div>
-      <p id="project-link-help" class="notice">Every chat in this project can read these as they are at each message. The agents get copies, so they can't change the real ones. Hidden files are left out, and so is anything past 2,000 files or 200 MB.</p>
-      <label for="project-agent">New chats start with</label>
-      <select id="project-agent"><option value="">No preference</option><option value="claude">Claude</option><option value="codex">Codex</option><option value="gemini">Gemini</option></select>
       <p id="project-busy" class="notice" role="status"></p>
       <p id="project-problem" role="alert"></p>
       <div class="actions"><button id="project-delete" type="button">Delete project</button><button id="project-cancel" type="button">Cancel</button><button type="submit">Save</button></div>
