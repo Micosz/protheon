@@ -214,6 +214,10 @@ CREATE TABLE queued_messages (
 ) STRICT;
 CREATE INDEX queued_messages_by_chat ON queued_messages(chat_id, created_at);
 ALTER TABLE attachments ADD COLUMN queued_id TEXT REFERENCES queued_messages(id) ON DELETE CASCADE;
+`, `
+ALTER TABLE chats ADD COLUMN closed_at INTEGER;
+ALTER TABLE runs ADD COLUMN origin TEXT NOT NULL DEFAULT 'user' CHECK (origin IN ('user', 'report', 'schedule'));
+ALTER TABLE queued_messages ADD COLUMN origin TEXT NOT NULL DEFAULT 'user' CHECK (origin IN ('user', 'report'));
 `];
 
 function inTransaction<T>(sql: DatabaseSync, work: () => T): T {

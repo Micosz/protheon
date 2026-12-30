@@ -2,9 +2,10 @@ import assert from 'node:assert/strict';
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { parseCoordinatorTasks } from '../src/coordinator.ts';
+import { asksBack, classifyTask, parseCoordinatorTasks } from '../src/coordinator.ts';
+import { startServer } from '../src/server.ts';
 import { fakeCodex } from './fake-agent.ts';
-import { start } from './helper.ts';
+import { client, start, tempFolder, testOptions } from './helper.ts';
 
 test('parseCoordinatorTasks validates proposals and falls back to plain text when malformed', () => {
   const ok = parseCoordinatorTasks('Plan:\n\n```protheon-tasks\n[{"title":"A","prompt":"Do A"},{"title":"B","prompt":"Do B","agent":"codex"}]\n```', 'claude');
@@ -98,9 +99,94 @@ test('project coordinator chat proposes editable sub-tasks, stays read-only, and
   assert.ok(Date.now() - coordFastStart < 4000, 'coordinator must not wait behind slow sub-task');
 
   // Stop slow task 1 so task 2 runs next and proves it receives project instructions and writable mode.
+  const beforeTask2 = seenReadOnly.length;
   await app.request('POST', `runs/${started1.body.runId}/stop`);
   const task2Done = await app.finished(started2.body.chat.id);
   const task2Payload = JSON.parse(task2Done.messages.at(-1).text);
   assert.ok(task2Payload.prompt.includes('Write concise answers.'));
-  assert.equal(seenReadOnly.at(-1), false);
+  assert.ok(seenReadOnly.slice(beforeTask2).includes(false), 'sub-task must run writable');
+});
+
+test('sub-tasks report back to coordinator, batch close completions, group by status, forward follow-ups, and survive restarts', async (t) => {
+  assert.equal(asksBack('Done.'), false);
+  assert.equal(asksBack('Should I keep the old button?'), true);
+  assert.equal(classifyTask({ closedAt: 1, lastRunStatus: 'succeeded', lastAnswer: 'Done.', queuedCount: 0 }), 'closed');
+  assert.equal(classifyTask({ closedAt: null, lastRunStatus: 'quota_exhausted', lastAnswer: null, queuedCount: 0 }), 'waiting');
+  assert.equal(classifyTask({ closedAt: null, lastRunStatus: 'failed', lastAnswer: null, queuedCount: 0 }), 'waiting');
+  assert.equal(classifyTask({ closedAt: null, lastRunStatus: 'succeeded', lastAnswer: 'Need help?', queuedCount: 0 }), 'waiting');
+  assert.equal(classifyTask({ closedAt: null, lastRunStatus: 'succeeded', lastAnswer: 'Finished.', queuedCount: 0 }), 'ready');
+  assert.equal(classifyTask({ closedAt: null, lastRunStatus: 'running', lastAnswer: null, queuedCount: 0 }), 'working');
+  assert.equal(classifyTask({ closedAt: null, lastRunStatus: 'queued', lastAnswer: null, queuedCount: 0 }), 'queued');
+
+  const root = tempFolder(t);
+  const options = { ...testOptions(root), reportBatchMs: 300 };
+  const folder = join(root, 'work');
+  mkdirSync(folder);
+  const server = await startServer(options);
+  let stopped = false;
+  t.after(() => stopped ? undefined : server.stop());
+  const app = await client(server.port, server.loginUrl());
+
+  const { body: { project } } = await app.request('POST', 'projects', { name: 'Portal', workspace: folder, agent: 'codex' });
+  const { body: { chat: coord } } = await app.request('POST', `projects/${project.id}/coordinator`);
+
+  // Propose two tasks and start both; task A edits notes.txt, task B asks a question back.
+  await app.send(coord.id, '[propose]', { agent: 'codex' });
+  const proposed = await app.finished(coord.id);
+  const t1 = (await app.request('POST', `proposals/${proposed.proposals[0].id}/start`, { prompt: '[edit] task one' })).body.chat;
+  const t2 = (await app.request('POST', `proposals/${proposed.proposals[1].id}/start`, { prompt: '[ask] task two' })).body.chat;
+  await app.finished(t1.id);
+  await app.finished(t2.id);
+
+  // Both sub-tasks finished close together -> batched into ONE coordinator report run with origin 'report'.
+  const reported = await app.until(coord.id, (d) =>
+    d.runs.some((r: any) => r.origin === 'report' && r.status === 'succeeded'));
+  const reportRuns = reported.runs.filter((r: any) => r.origin === 'report');
+  assert.equal(reportRuns.length, 1);
+  const reportPrompt = reported.messages.find((m: any) => m.runId === reportRuns[0].id && m.author === 'user').text;
+  assert.ok(reportPrompt.includes('[Sub-task report]'));
+  assert.ok(reportPrompt.includes('notes.txt'), 'report includes changed file list');
+  assert.ok(reportPrompt.includes('Which color do you want for the button?'), 'report includes final answer');
+
+  // Side-panel grouping: t1 is ready, t2 is waiting (asked back).
+  const byId = Object.fromEntries(reported.tasks.map((task: any) => [task.id, task]));
+  assert.equal(byId[t1.id].group, 'ready');
+  assert.equal(byId[t1.id].filesChanged, 1);
+  assert.equal(byId[t2.id].group, 'waiting');
+
+  // Closing t1 moves it to 'closed'.
+  assert.equal((await app.request('PATCH', `chats/${t1.id}`, { closed: true })).status, 200);
+  const afterClose = (await app.request('GET', `chats/${coord.id}`)).body;
+  assert.equal(afterClose.tasks.find((task: any) => task.id === t1.id).group, 'closed');
+
+  // Opening a sub-task directly lets the user chat normally.
+  await app.send(t2.id, '[slow] direct user message', { agent: 'codex' });
+  const whileWorking = await app.until(coord.id, (d) => d.tasks.find((task: any) => task.id === t2.id)?.group === 'working');
+  assert.equal(whileWorking.tasks.find((task: any) => task.id === t2.id).group, 'working');
+
+  // Follow-up from coordinator forwards to busy sub-task t2 and queues via #63.
+  await app.send(coord.id, `[forward:${t2.id}]`, { agent: 'codex' });
+  await app.finished(coord.id);
+  const t2Queued = await app.until(t2.id, (d) => d.queued.length === 1 || d.runs.length >= 3);
+  assert.ok(t2Queued.queued.length === 1 || t2Queued.runs.length >= 3);
+
+  // Also add a failed sub-task and a pending proposal before restart.
+  await app.send(coord.id, '[propose]', { agent: 'codex' });
+  const moreProposals = await app.finished(coord.id);
+  const pendingBefore = moreProposals.proposals.filter((p: any) => p.status === 'pending').length;
+  assert.ok(pendingBefore >= 2);
+  const t3 = (await app.request('POST', `proposals/${moreProposals.proposals.find((p: any) => p.status === 'pending').id}/start`, { prompt: '[fail]' })).body.chat;
+  await app.finished(t3.id);
+
+  // Stop and reopen server: task groups stay accurate and pending proposals / queued items do not auto-start.
+  await server.stop();
+  stopped = true;
+  const server2 = await startServer(options);
+  t.after(() => server2.stop());
+  const app2 = await client(server2.port, server2.loginUrl());
+  const afterRestart = (await app2.request('GET', `chats/${coord.id}`)).body;
+  const map2 = Object.fromEntries(afterRestart.tasks.map((task: any) => [task.id, task]));
+  assert.equal(map2[t1.id].group, 'closed');
+  assert.equal(map2[t3.id].group, 'waiting');
+  assert.ok(afterRestart.proposals.some((p: any) => p.status === 'pending'));
 });

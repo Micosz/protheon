@@ -7,6 +7,7 @@ import { isUtf8 } from 'node:buffer';
 import { agentNames, type AgentModel, type AgentName, type Agents, type AgentStatus } from './agent.ts';
 import { createAttachments } from './attachments.ts';
 import { createBackups } from './backup.ts';
+import { listSubtasks } from './coordinator.ts';
 import { openDb } from './db.ts';
 import { AppError } from './errors.ts';
 import { exportChatMarkdown, exportDisposition } from './export.ts';
@@ -31,6 +32,7 @@ export type ServerOptions = {
   forbidden?: string[];
   stopDelayMs?: number;
   timeoutMs?: number;
+  reportBatchMs?: number;
   maxSnapshotFile?: number;
   now?: () => number;
   deviceName?: string;
@@ -178,14 +180,15 @@ export async function startServer(options: ServerOptions) {
     agents: options.agents,
     stopDelayMs: options.stopDelayMs ?? 5000,
     timeoutMs: options.timeoutMs ?? 60 * 60 * 1000,
+    reportBatchMs: options.reportBatchMs,
     now: options.now,
     canWrite: () => lease.state().state !== 'locked' && lease.state().state !== 'choose',
     onEvent: (event) => streams.forEach((res) => writeEvent(res, event)),
     onEnd: ({ chatId, status }) => options.onRunEnd?.({ chatId, status, title: findChat(chatId).title }),
   });
 
-  type ChatRow = { id: string; title: string; workspace: string; network: number; starred: number; projectId: string | null; role: 'chat' | 'coordinator' | 'task'; parentChatId: string | null; createdAt: number; updatedAt: number };
-  const chatColumns = 'id, title, workspace, network, starred, project_id AS projectId, role, parent_chat_id AS parentChatId, created_at AS createdAt, updated_at AS updatedAt';
+  type ChatRow = { id: string; title: string; workspace: string; network: number; starred: number; projectId: string | null; role: 'chat' | 'coordinator' | 'task'; parentChatId: string | null; closedAt: number | null; createdAt: number; updatedAt: number };
+  const chatColumns = 'id, title, workspace, network, starred, project_id AS projectId, role, parent_chat_id AS parentChatId, closed_at AS closedAt, created_at AS createdAt, updated_at AS updatedAt';
   const findChat = (id: string) => {
     const chat = db.get<ChatRow>(`SELECT ${chatColumns} FROM chats WHERE id = ?`, id);
     if (!chat) throw new AppError(404, 'not_found', 'This chat was not found');
@@ -258,13 +261,14 @@ export async function startServer(options: ServerOptions) {
       entry[row.change] = row.count;
       counts.set(row.runId, entry);
     }
+    const chat = findChat(id);
     return {
-      chat: findChat(id),
+      chat,
       messages: db.all<{ partial: number }>(
         `SELECT seq, run_id AS runId, author, kind, text, partial, created_at AS createdAt
          FROM messages WHERE chat_id = ? ORDER BY seq`, id).map((m) => ({ ...m, partial: Boolean(m.partial) })),
       runs: db.all<{ id: string; before: string | null } & Record<string, unknown>>(
-        `SELECT id, agent, model, effort, kind, status, error_code AS errorCode, error_message AS errorMessage,
+        `SELECT id, agent, model, effort, kind, origin, status, error_code AS errorCode, error_message AS errorMessage,
                 before_snapshot AS before, created_at AS createdAt, started_at AS startedAt, ended_at AS endedAt, replaced_at AS replacedAt
          FROM runs WHERE chat_id = ? ORDER BY created_at, rowid`, id).map(({ before, ...run }) => {
         const files = hasFilesEvent.has(run.id) ? undefined : counts.get(run.id);
@@ -279,6 +283,7 @@ export async function startServer(options: ServerOptions) {
         status: 'pending' | 'started' | 'dismissed'; taskChatId: string | null; createdAt: number;
       }>(`SELECT id, run_id AS runId, title, prompt, agent, status, task_chat_id AS taskChatId, created_at AS createdAt
           FROM task_proposals WHERE chat_id = ? ORDER BY rowid`, id),
+      tasks: chat.role === 'coordinator' ? listSubtasks(db, id) : [],
       events,
       live: runner.live(id),
       latestEventId: db.get<{ seq: number }>("SELECT seq FROM sqlite_sequence WHERE name = 'run_events'")?.seq ?? 0,
@@ -408,6 +413,8 @@ export async function startServer(options: ServerOptions) {
         if (typeof network !== 'boolean') throw bad('The network setting is not valid');
         const starred = body.starred ?? chat.starred;
         if (typeof starred !== 'boolean') throw bad('The star setting is not valid');
+        if (body.closed !== undefined && typeof body.closed !== 'boolean') throw bad('The closed setting is not valid');
+        const closedAt = body.closed === undefined ? chat.closedAt : body.closed ? Date.now() : null;
         const projectId = body.projectId === undefined ? chat.projectId : body.projectId === null ? null : findProject(body.projectId).id;
         let { workspace } = chat;
         if (body.workspace !== undefined) {
@@ -418,7 +425,7 @@ export async function startServer(options: ServerOptions) {
           if (used && !chat.workspaceMissing) throw bad('A chat keeps its folder once it has started');
           workspace = readWorkspace(body.workspace, chat.id);
         }
-        db.run('UPDATE chats SET title = ?, network = ?, starred = ?, workspace = ?, project_id = ? WHERE id = ?', title, network ? 1 : 0, starred ? 1 : 0, workspace, projectId, chat.id);
+        db.run('UPDATE chats SET title = ?, network = ?, starred = ?, closed_at = ?, workspace = ?, project_id = ? WHERE id = ?', title, network ? 1 : 0, starred ? 1 : 0, closedAt, workspace, projectId, chat.id);
         return reply(200, { chat: findChat(chat.id) });
       }
       case 'DELETE chats/:id': {
@@ -506,8 +513,8 @@ export async function startServer(options: ServerOptions) {
         });
       }
       case 'POST proposals/:id/start': {
-        const proposal = db.get<{ id: string; chatId: string; title: string; prompt: string; agent: AgentName; status: string }>(
-          'SELECT id, chat_id AS chatId, title, prompt, agent, status FROM task_proposals WHERE id = ?', id!);
+        const proposal = db.get<{ id: string; chatId: string; title: string; prompt: string; agent: AgentName; status: string; taskChatId: string | null }>(
+          'SELECT id, chat_id AS chatId, title, prompt, agent, status, task_chat_id AS taskChatId FROM task_proposals WHERE id = ?', id!);
         if (!proposal) throw new AppError(404, 'not_found', 'This task proposal was not found');
         if (proposal.status !== 'pending') throw new AppError(409, 'invalid_state', 'This task has already been started or dismissed');
         const body = await readJson(req);
@@ -515,6 +522,15 @@ export async function startServer(options: ServerOptions) {
         const prompt = body.prompt === undefined ? proposal.prompt : (typeof body.prompt === 'string' && body.prompt.trim() && body.prompt.length <= 200_000 ? body.prompt.trim() : (() => { throw bad('Type instructions for the task'); })());
         const agent = body.agent === undefined ? proposal.agent : readAgent(body.agent);
         const parent = findChat(proposal.chatId);
+        if (proposal.taskChatId && db.get('SELECT 1 FROM chats WHERE id = ? AND parent_chat_id = ?', proposal.taskChatId, parent.id)) {
+          const result = await runner.enqueueOrSend(proposal.taskChatId, agent, { model: null, effort: null }, { text: prompt, attachmentIds: [] });
+          db.run("UPDATE task_proposals SET title = ?, prompt = ?, agent = ?, status = 'started' WHERE id = ?", title, prompt, agent, proposal.id);
+          return reply(202, {
+            chat: findChat(proposal.taskChatId),
+            ...result,
+            proposal: db.get('SELECT id, run_id AS runId, title, prompt, agent, status, task_chat_id AS taskChatId, created_at AS createdAt FROM task_proposals WHERE id = ?', proposal.id),
+          });
+        }
         const project = parent.projectId ? findProject(parent.projectId) : null;
         const workspace = project?.workspace ?? parent.workspace;
         if (!existsSync(workspace)) {

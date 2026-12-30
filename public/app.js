@@ -670,6 +670,13 @@ function draw() {
   drawRail();
   drawUsage();
   $('missing').hidden = !chat.workspaceMissing;
+  const isCoord = chat.role === 'coordinator';
+  $('toggle-tasks').hidden = !isCoord;
+  if (isCoord) {
+    const waitingCount = (current.tasks ?? []).filter((t) => t.group === 'waiting').length;
+    $('toggle-tasks').textContent = waitingCount ? `Tasks (${waitingCount})` : 'Tasks';
+    if (!$('panel').hidden && shown.tasks) drawTasksPanel();
+  }
   $('reveal').hidden = !native || chat.workspaceMissing;
   $('delete').disabled = readOnly || runs.some(active);
   $('branch').disabled = readOnly || runs.every(active);
@@ -1357,7 +1364,10 @@ function listen(after) {
   stream.onmessage = guard(async ({ data }) => {
     const event = JSON.parse(data);
     if (event.chatId !== current?.chat.id) {
-      if (event.type === 'status') await loadChats();
+      if (event.type === 'status') {
+        await loadChats();
+        if (current?.chat.role === 'coordinator') await openChat(current.chat.id);
+      }
       return;
     }
     if (event.type === 'delta') {
@@ -1387,26 +1397,61 @@ function listen(after) {
 /* The files of the chat */
 
 const encode = (path) => encodeURIComponent(path);
-let shown = { folder: '', file: null, code: false, runId: null, view: 'file', fileExists: true };
+let shown = { folder: '', file: null, code: false, runId: null, view: 'file', fileExists: true, tasks: false };
 
 function closePanel() {
   $('panel').hidden = true;
   $('toggle-files').setAttribute('aria-expanded', 'false');
-  shown = { folder: '', file: null, code: false, runId: null, view: 'file', fileExists: true };
+  $('toggle-tasks').setAttribute('aria-expanded', 'false');
+  shown = { folder: '', file: null, code: false, runId: null, view: 'file', fileExists: true, tasks: false };
 }
 function showPanel(title) {
   $('panel').hidden = false;
-  $('toggle-files').setAttribute('aria-expanded', 'true');
+  $('toggle-files').setAttribute('aria-expanded', String(!shown.tasks));
+  $('toggle-tasks').setAttribute('aria-expanded', String(shown.tasks));
   $('panel-title').textContent = title;
   $('panel-title').title = title;
-  $('panel-back').hidden = !shown.folder && shown.file === null;
-  $('panel-view').hidden = !shown.runId;
+  $('panel-back').hidden = shown.tasks || (!shown.folder && shown.file === null);
+  $('panel-view').hidden = shown.tasks || !shown.runId;
   $('panel-changes').setAttribute('aria-pressed', shown.view === 'changes');
   $('panel-file').setAttribute('aria-pressed', shown.view === 'file');
   $('panel-file').disabled = !shown.fileExists;
-  $('panel-reveal').hidden = !native || (shown.view === 'changes' && !shown.fileExists);
-  $('panel-code').hidden = shown.view === 'changes' || shown.file === null || !/\.(md|html?)$/i.test(shown.file) || !canPreview(shown.file);
+  $('panel-reveal').hidden = shown.tasks || !native || (shown.view === 'changes' && !shown.fileExists);
+  $('panel-code').hidden = shown.tasks || shown.view === 'changes' || shown.file === null || !/\.(md|html?)$/i.test(shown.file) || !canPreview(shown.file);
   $('panel-code').setAttribute('aria-pressed', shown.code);
+}
+
+const taskGroupOrder = [
+  ['waiting', 'Waiting on you'],
+  ['ready', 'Ready for review'],
+  ['working', 'Working'],
+  ['queued', 'Queued'],
+  ['closed', 'Closed'],
+];
+function drawTasksPanel() {
+  shown = { folder: '', file: null, code: false, runId: null, view: 'file', fileExists: true, tasks: true };
+  showPanel('Project tasks');
+  const tasks = current?.tasks ?? [];
+  const sections = taskGroupOrder.flatMap(([key, label]) => {
+    const items = tasks.filter((task) => task.group === key);
+    if (!items.length) return [];
+    return [element('section', { className: 'task-group' },
+      element('h3', { textContent: `${label} (${items.length})` }),
+      element('ul', { className: 'task-list' }, ...items.map((task) => {
+        const open = element('button', { type: 'button', className: 'task-open' },
+          element('span', { textContent: task.title }),
+          element('small', { textContent: [task.lastRun && (names[task.lastRun.agent] ?? task.lastRun.agent), task.filesChanged ? `${task.filesChanged} ${task.filesChanged === 1 ? 'file' : 'files'}` : '', task.queuedCount ? `${task.queuedCount} queued` : ''].filter(Boolean).join(' · ') }));
+        open.addEventListener('click', guard(() => openChat(task.id)));
+        const toggle = element('button', { type: 'button', className: 'quiet', textContent: task.closedAt ? 'Reopen' : 'Close', disabled: readOnly });
+        toggle.addEventListener('click', guard(async () => {
+          const coordId = current.chat.id;
+          await api('PATCH', `chats/${task.id}`, { closed: !task.closedAt });
+          if (current?.chat.id === coordId) await openChat(coordId);
+        }));
+        return element('li', {}, open, toggle);
+      })))];
+  });
+  $('panel-body').replaceChildren(...(sections.length ? sections : [element('p', { className: 'notice', textContent: 'No sub-tasks yet' })]));
 }
 
 async function openFolder(folder) {
@@ -1495,13 +1540,19 @@ async function openDiff(runId, path) {
 }
 
 const refreshPanel = async () => (
-  shown.file === null ? openFolder(shown.folder)
+  shown.tasks ? drawTasksPanel()
+    : shown.file === null ? openFolder(shown.folder)
     : shown.view === 'changes' && shown.runId ? openDiff(shown.runId, shown.file)
     : openFile(shown.file, shown.code, shown.runId)
 );
+$('toggle-tasks').addEventListener('click', guard(async () => {
+  if (!current || current.chat.role !== 'coordinator') return;
+  if ($('panel').hidden || !shown.tasks) drawTasksPanel();
+  else closePanel();
+}));
 $('toggle-files').addEventListener('click', guard(async () => {
   if (!current) return;
-  if ($('panel').hidden) await openFolder('');
+  if ($('panel').hidden || shown.tasks) await openFolder('');
   else closePanel();
 }));
 $('panel-close').addEventListener('click', closePanel);

@@ -68,6 +68,7 @@ CREATE TABLE chats (
   project_id TEXT REFERENCES projects(id) ON DELETE SET NULL,
   role TEXT NOT NULL DEFAULT 'chat' CHECK (role IN ('chat', 'coordinator', 'task')),
   parent_chat_id TEXT REFERENCES chats(id) ON DELETE SET NULL,
+  closed_at INTEGER,
   created_at INTEGER NOT NULL,
   updated_at INTEGER NOT NULL
 ) STRICT;
@@ -92,6 +93,7 @@ CREATE TABLE runs (
   model TEXT,
   effort TEXT,
   kind TEXT NOT NULL CHECK (kind IN ('chat', 'review', 'side')),
+  origin TEXT NOT NULL DEFAULT 'user' CHECK (origin IN ('user', 'report', 'schedule')),
   status TEXT NOT NULL CHECK (status IN
     ('queued', 'running', 'succeeded', 'failed', 'stopped', 'quota_exhausted')),
   error_code TEXT,
@@ -164,6 +166,7 @@ CREATE TABLE queued_messages (
   model TEXT,
   effort TEXT,
   text TEXT NOT NULL,
+  origin TEXT NOT NULL DEFAULT 'user' CHECK (origin IN ('user', 'report')),
   problem TEXT,
   paused INTEGER NOT NULL DEFAULT 0 CHECK (paused IN (0, 1)),
   created_at INTEGER NOT NULL
@@ -188,12 +191,12 @@ JSON in and out, with camelCase field names. Errors are `{"error":{"code":"...",
 | `GET /api/library?q=&type=&page=` | `{files: [{path, workspace, chatId, chatTitle, projectId, runId, agent, at, missing}], more}`. Files created by agents across all chats (100 per page, newest first), grouped by `(workspace, path)`. `type` is `all`, `pages`, `documents`, `images`, `data` or `other`; `missing` is checked without following symlinks |
 | `GET /api/chats?q=` | List, newest activity first. `q` searches titles and messages. Each chat has `active`, and `lastRun`: `{agent, kind, status, errorMessage, startedAt, endedAt}` of its newest run that is not a side question, or null |
 | `POST /api/chats` | `{title?, workspace?, projectId?}`. Without `workspace` it uses the project's folder |
-| `GET /api/chats/:id` | Chat, messages, runs (with fallback `files` counts from `run_files` and `restorable` when a run has no `files` event), saved run events, `latestEventId`, and `live`: the text that is being written now |
+| `GET /api/chats/:id` | Chat, messages, runs (with `origin`, fallback `files` counts from `run_files` and `restorable` when a run has no `files` event), queued messages, proposals, coordinator `tasks` grouped by status (`waiting`, `ready`, `working`, `queued`, `closed`), saved run events, `latestEventId`, and `live`: the text that is being written now |
 | `GET /api/chats/:id/files?path=` | `{more, entries}` of one folder in the workspace, at most 1,000. The files panel and the `@` list of the message box use it. A chosen file goes into the message as a plain path in backticks, because each CLI reads `@path` in its own way |
 | `GET /api/chats/:id/file?path=` | `{text}` (null when it is not text), or the bytes of a PNG, JPEG, GIF or WebP |
 | `GET /api/chats/:id/preview?path=` | An HTML file, with the policy in section 8 |
 | `GET /api/chats/:id/export` | The chat's saved messages as `text/markdown; charset=utf-8` with `Content-Disposition: attachment`, leaving out messages replaced by an edit |
-| `PATCH /api/chats/:id` | `{title?, network?, starred?, projectId?, workspace?}`. `projectId` is null for no project, and moving a chat keeps its folder. `workspace` can change only before the first run, or when the folder is missing |
+| `PATCH /api/chats/:id` | `{title?, network?, starred?, closed?, projectId?, workspace?}`. `projectId` is null for no project, and moving a chat keeps its folder. `workspace` can change only before the first run, or when the folder is missing |
 | `DELETE /api/chats/:id` | Deletes history, attachments and run folders. Deletes the snapshots only if no other chat uses that workspace. Never deletes the workspace. 409 while a run is active |
 | `POST /api/chats/:id/fork` | `{upToRunId?}` → 201 `{chat}`. A new chat with a copy of the finished runs, up to and including that one. See section 6 |
 | `GET`, `POST /api/projects` | List, or create from `{name, workspace?, instructions?, agent?, links?}`. `links` are full paths, and come back as `{path, missing}`. `agent` is the one chosen when the project's page opens. With `repository` instead of `workspace`: 202 `{cloneId}` |
@@ -203,7 +206,7 @@ JSON in and out, with camelCase field names. Errors are `{"error":{"code":"...",
 | `DELETE /api/projects/:id` | Deletes the name and the instructions. Its chats and its folder stay |
 | `POST /api/projects/:id/coordinator` | Finds or creates the project's single read-only coordinator chat (`role = 'coordinator'`) |
 | `PATCH /api/proposals/:id` | Edits a pending task proposal's `title`, `prompt` or `agent`, or marks it `dismissed` |
-| `POST /api/proposals/:id/start` | Starts a pending task proposal as a new sub-task chat (`role = 'task'`, `network = 0`) in the same project and folder |
+| `POST /api/proposals/:id/start` | Starts a pending task proposal as a new sub-task chat (`role = 'task'`, `network = 0`) in the same project and folder, or forwards/queues to an existing `taskChatId` |
 | `POST /api/chats/:id/messages` | `{agent, model?, effort?, text, attachmentIds?, replaces?, queue?}` → 202 `{runId}` when idle or `{queued}` when the chat is busy (up to 10 queued messages per chat). `replaces` is a run whose message this one replaces, with everything after it. See section 6 |
 | `POST /api/chats/:id/continue` | Sends the first paused queued message of that chat → 202 `{runId}` |
 | `PATCH /api/queued/:id` | `{text}` — edits a queued message |
