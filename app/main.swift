@@ -339,6 +339,7 @@ final class App: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDele
       info.isHorizontallyCentered = false
       info.isVerticallyCentered = false
       let op = self.web.printOperation(with: info)
+      op.view?.frame = self.web.bounds // A web view prints blank pages while this view has no size.
       op.jobTitle = title
       op.showsPrintPanel = true
       op.showsProgressPanel = true
