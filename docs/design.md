@@ -191,6 +191,25 @@ CREATE TABLE memory (
   updated_at INTEGER NOT NULL
 ) STRICT;
 
+CREATE TABLE schedules (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  text TEXT NOT NULL,
+  agent TEXT NOT NULL CHECK (agent IN ('claude', 'codex', 'gemini')),
+  model TEXT,
+  effort TEXT,
+  workspace TEXT NOT NULL,
+  project_id TEXT REFERENCES projects(id) ON DELETE SET NULL,
+  network INTEGER NOT NULL DEFAULT 0 CHECK (network IN (0, 1)),
+  days INTEGER NOT NULL CHECK (days BETWEEN 1 AND 127),
+  minute_of_day INTEGER NOT NULL CHECK (minute_of_day BETWEEN 0 AND 1439),
+  enabled INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)),
+  next_at INTEGER,
+  last_chat_id TEXT REFERENCES chats(id) ON DELETE SET NULL,
+  last_problem TEXT,
+  created_at INTEGER NOT NULL
+) STRICT;
+
 CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL) STRICT;
 ```
 
@@ -208,6 +227,9 @@ JSON in and out, with camelCase field names. Errors are `{"error":{"code":"...",
 | `POST /api/status` | Checks the agents again, then returns the same as `GET` |
 | `GET /api/skills` | `{skills: [{name, description}]}`, read from disk each time |
 | `GET`, `PUT /api/memory` | `{text}` — shared memory (up to 8,000 characters) prepended before project instructions on every run of all agents |
+| `GET`, `POST /api/schedules` | List or create scheduled tasks (checked every 30s while awake & writable; creates a new unattended chat on trigger; skipped if >12h late, previous run active, or quota exhausted; stops immediately on `extra_usage`) |
+| `PATCH`, `DELETE /api/schedules/:id` | Edit, enable/disable or delete a schedule (existing chats stay) |
+| `POST /api/schedules/:id/run` | Runs a schedule immediately → 202 `{chatId, runId}` without moving `nextAt` |
 | `GET /api/library?q=&type=&page=` | `{files: [{path, workspace, chatId, chatTitle, projectId, runId, agent, at, missing}], more}`. Files created by agents across all chats (100 per page, newest first), grouped by `(workspace, path)`. `type` is `all`, `pages`, `documents`, `images`, `data` or `other`; `missing` is checked without following symlinks |
 | `GET /api/chats?q=` | List, newest activity first. `q` searches titles and messages. Each chat has `active`, and `lastRun`: `{agent, kind, status, errorMessage, startedAt, endedAt}` of its newest run that is not a side question, or null |
 | `POST /api/chats` | `{title?, workspace?, projectId?}`. Without `workspace` it uses the project's folder |

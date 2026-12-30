@@ -25,6 +25,7 @@
       <button id="new-chat" type="button"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 4v12M4 10h12"/></svg>New chat</button>
       <button id="open-work" type="button"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 5.500h.01M4 10h.01M4 14.500h.01" stroke-width="2.600"/><path d="M8 5.500h8.500M8 10h8.500M8 14.500h8.500"/></svg>All work<span id="work-count" hidden></span></button>
       <button id="open-library" type="button"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4.5 4h11v12h-11zM7.5 8h5M7.5 11.5h5"/></svg>Library</button>
+      <button id="open-schedules" type="button"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 4.5a5.5 5.5 0 1 0 0 11 5.5 5.5 0 0 0 0-11zM10 7v3.2l2.2 1.3"/></svg>Schedules</button>
       <div class="search">
         <button id="open-search" type="button"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M8.7 13.9a5.2 5.2 0 1 0 0-10.4 5.2 5.2 0 0 0 0 10.4zM12.6 12.6l4 4"/></svg>Search<kbd>⌘K</kbd></button>
         <input id="search" type="search" aria-label="Search every chat" placeholder="Search every chat" autocomplete="off" spellcheck="false" hidden>
@@ -263,6 +264,38 @@
       <p id="memory-help" class="notice">Claude, Codex and Gemini get this with every message in every chat, so it is sent to all three companies. It also uses some of your quota. Don't put passwords here.</p>
       <p id="memory-problem" role="alert"></p>
       <div class="actions"><button id="memory-cancel" type="button">Cancel</button><button type="submit">Save</button></div>
+    </form>
+  </dialog>
+
+  <dialog id="schedules-dialog" aria-labelledby="schedules-title">
+    <form id="schedule-form">
+      <h2 id="schedules-title">Schedules</h2>
+      <ul id="schedules-list"></ul>
+      <h3 id="schedule-form-title">New schedule</h3>
+      <label for="sched-name">Name</label>
+      <input id="sched-name" maxlength="200" autocomplete="off" required>
+      <label for="sched-text">Message</label>
+      <textarea id="sched-text" rows="3" maxlength="200000" required></textarea>
+      <label for="sched-agent">Agent</label>
+      <select id="sched-agent"><option value="claude">Claude</option><option value="codex">Codex</option><option value="gemini">Gemini</option></select>
+      <label for="sched-workspace">Folder (optional)</label>
+      <input id="sched-workspace" autocomplete="off" spellcheck="false" placeholder="Leave empty for a new folder">
+      <fieldset id="sched-days">
+        <legend>Days</legend>
+        <label><input type="checkbox" value="1"> Mon</label>
+        <label><input type="checkbox" value="2"> Tue</label>
+        <label><input type="checkbox" value="3"> Wed</label>
+        <label><input type="checkbox" value="4"> Thu</label>
+        <label><input type="checkbox" value="5"> Fri</label>
+        <label><input type="checkbox" value="6"> Sat</label>
+        <label><input type="checkbox" value="0"> Sun</label>
+      </fieldset>
+      <label for="sched-time">Time</label>
+      <input id="sched-time" type="time" value="09:00" required>
+      <label class="check"><input id="sched-network" type="checkbox"> Allow internet</label>
+      <p class="notice">Schedules run only while this Mac is awake and Protheon is open. To be sure it never costs extra, turn off extra usage in your Claude account.</p>
+      <p id="sched-problem" role="alert"></p>
+      <div class="actions"><button id="sched-close" type="button">Close</button><button id="sched-save" type="submit">Save schedule</button></div>
     </form>
   </dialog>
 </body>

@@ -17,6 +17,7 @@ import { copyRepository, readRepository } from './github.ts';
 import { createLease } from './lease.ts';
 import { readLinks, savedLinks } from './links.ts';
 import { createRunner, type RunEvent } from './runner.ts';
+import { createScheduler, nextScheduleAt, scheduleColumns, type ScheduleRow } from './schedules.ts';
 import { listSkills } from './skills.ts';
 import { createSnapshots } from './snapshot.ts';
 import { checkWorkspace, defaultForbidden, type WorkspaceRules } from './workspace.ts';
@@ -33,6 +34,7 @@ export type ServerOptions = {
   stopDelayMs?: number;
   timeoutMs?: number;
   reportBatchMs?: number;
+  scheduleMs?: number;
   maxSnapshotFile?: number;
   now?: () => number;
   deviceName?: string;
@@ -133,7 +135,7 @@ function readOptions({ model, effort }: Record<string, unknown>) {
 
 export async function startServer(options: ServerOptions) {
   const db = openDb(options.dataDir);
-  const backups = createBackups({ db, dataDir: options.dataDir, deviceName: options.deviceName });
+  const backups = createBackups({ db, dataDir: options.dataDir, deviceName: options.deviceName, now: options.now });
   const lease = createLease(backups, options.leaseMs);
   const rules: WorkspaceRules = {
     home: options.home,
@@ -143,7 +145,7 @@ export async function startServer(options: ServerOptions) {
     backupFolder: backups.folder,
   };
   const usedPaths = () => [
-    ...db.all<{ workspace: string }>('SELECT workspace FROM chats UNION SELECT workspace FROM projects').map((chat) => chat.workspace),
+    ...db.all<{ workspace: string }>('SELECT workspace FROM chats UNION SELECT workspace FROM projects UNION SELECT workspace FROM schedules').map((chat) => chat.workspace),
     ...db.all<{ links: string }>('SELECT links FROM projects').flatMap((project) => savedLinks(project.links)),
   ];
   const session = randomBytes(32).toString('base64url');
@@ -186,6 +188,27 @@ export async function startServer(options: ServerOptions) {
     onEvent: (event) => streams.forEach((res) => writeEvent(res, event)),
     onEnd: ({ chatId, status }) => options.onRunEnd?.({ chatId, status, title: findChat(chatId).title }),
   });
+  const nowFn = options.now ?? Date.now;
+  const scheduler = createScheduler({
+    db, agents: options.agents, rules, now: nowFn,
+    intervalMs: options.scheduleMs ?? 30_000,
+    canRun: () => ready && lease.state().state !== 'locked' && lease.state().state !== 'choose',
+    send: (chatId, agentName, opts, task) => runner.send(chatId, agentName, opts, task),
+  });
+  const showSchedule = (row: ScheduleRow) => ({ ...row, network: Boolean(row.network), enabled: Boolean(row.enabled) });
+  const findSchedule = (scheduleId: string) => {
+    const row = db.get<ScheduleRow>(`SELECT ${scheduleColumns} FROM schedules WHERE id = ?`, scheduleId);
+    if (!row) throw new AppError(404, 'not_found', 'This schedule was not found');
+    return row;
+  };
+  const readScheduleDays = (value: unknown) => {
+    if (typeof value !== 'number' || !Number.isInteger(value) || value < 1 || value > 127) throw bad('Choose at least one day of the week');
+    return value;
+  };
+  const readMinuteOfDay = (value: unknown) => {
+    if (typeof value !== 'number' || !Number.isInteger(value) || value < 0 || value > 1439) throw bad('That time of day is not valid');
+    return value;
+  };
 
   type ChatRow = { id: string; title: string; workspace: string; network: number; starred: number; projectId: string | null; role: 'chat' | 'coordinator' | 'task'; parentChatId: string | null; closedAt: number | null; createdAt: number; updatedAt: number };
   const chatColumns = 'id, title, workspace, network, starred, project_id AS projectId, role, parent_chat_id AS parentChatId, closed_at AS closedAt, created_at AS createdAt, updated_at AS updatedAt';
@@ -322,6 +345,60 @@ export async function startServer(options: ServerOptions) {
         return reply(200, { skills: listSkills(options.home).map(({ name, description }) => ({ name, description })) });
       case 'GET memory':
         return reply(200, { text: db.get<{ text: string }>('SELECT text FROM memory WHERE id = 1')?.text ?? '' });
+      case 'GET schedules':
+        return reply(200, { schedules: db.all<ScheduleRow>(`SELECT ${scheduleColumns} FROM schedules ORDER BY created_at, rowid`).map(showSchedule) });
+      case 'POST schedules': {
+        const body = await readJson(req);
+        const name = readTitle(body.name, 'schedule');
+        const text = readMessage(body.text);
+        const agent = readAgent(body.agent);
+        const { model, effort } = readOptions(body);
+        const days = readScheduleDays(body.days);
+        const minuteOfDay = readMinuteOfDay(body.minuteOfDay);
+        const network = body.network ?? false;
+        if (typeof network !== 'boolean') throw bad('The network setting is not valid');
+        const enabled = body.enabled ?? true;
+        if (typeof enabled !== 'boolean') throw bad('That enabled setting is not valid');
+        const project = body.projectId ? findProject(body.projectId) : null;
+        const scheduleId = randomUUID();
+        const workspace = readWorkspace(body.workspace || project?.workspace, scheduleId);
+        const createdAt = nowFn();
+        const nextAt = enabled ? nextScheduleAt(days, minuteOfDay, createdAt) : null;
+        db.run(
+          `INSERT INTO schedules (id, name, text, agent, model, effort, workspace, project_id, network, days, minute_of_day, enabled, next_at, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          scheduleId, name, text, agent, model, effort, workspace, project?.id ?? null, network ? 1 : 0, days, minuteOfDay, enabled ? 1 : 0, nextAt, createdAt);
+        return reply(201, { schedule: showSchedule(findSchedule(scheduleId)) });
+      }
+      case 'PATCH schedules/:id': {
+        const row = findSchedule(id!);
+        const body = await readJson(req);
+        const name = body.name === undefined ? row.name : readTitle(body.name, 'schedule');
+        const text = body.text === undefined ? row.text : readMessage(body.text);
+        const agent = body.agent === undefined ? row.agent : readAgent(body.agent);
+        const opts = (body.model !== undefined || body.effort !== undefined)
+          ? readOptions({ model: body.model === undefined ? row.model : body.model, effort: body.effort === undefined ? row.effort : body.effort })
+          : { model: row.model, effort: row.effort };
+        const days = body.days === undefined ? row.days : readScheduleDays(body.days);
+        const minuteOfDay = body.minuteOfDay === undefined ? row.minuteOfDay : readMinuteOfDay(body.minuteOfDay);
+        const network = body.network === undefined ? Boolean(row.network) : body.network;
+        if (typeof network !== 'boolean') throw bad('The network setting is not valid');
+        const enabled = body.enabled === undefined ? Boolean(row.enabled) : body.enabled;
+        if (typeof enabled !== 'boolean') throw bad('That enabled setting is not valid');
+        const projectId = body.projectId === undefined ? row.projectId : body.projectId === null ? null : findProject(body.projectId).id;
+        const workspace = body.workspace === undefined || body.workspace === row.workspace ? row.workspace : readWorkspace(body.workspace, row.id);
+        const timingChanged = days !== row.days || minuteOfDay !== row.minuteOfDay || enabled !== Boolean(row.enabled);
+        const nextAt = !enabled ? null : timingChanged ? nextScheduleAt(days, minuteOfDay, nowFn()) : row.nextAt;
+        db.run(
+          `UPDATE schedules SET name = ?, text = ?, agent = ?, model = ?, effort = ?, workspace = ?, project_id = ?, network = ?, days = ?, minute_of_day = ?, enabled = ?, next_at = ? WHERE id = ?`,
+          name, text, agent, opts.model, opts.effort, workspace, projectId, network ? 1 : 0, days, minuteOfDay, enabled ? 1 : 0, nextAt, row.id);
+        return reply(200, { schedule: showSchedule(findSchedule(row.id)) });
+      }
+      case 'DELETE schedules/:id':
+        db.run('DELETE FROM schedules WHERE id = ?', findSchedule(id!).id);
+        return reply(200, {});
+      case 'POST schedules/:id/run':
+        return reply(202, await scheduler.runNow(id!));
       case 'PUT memory': {
         const body = await readJson(req);
         if (typeof body.text !== 'string') throw bad('Memory must be text');
@@ -854,6 +931,7 @@ export async function startServer(options: ServerOptions) {
     if (options.defaultBackupFolder) backups.useDefaultFolder(options.defaultBackupFolder, usedPaths());
     await lease.start();
     ready = true;
+    scheduler.start();
   } catch (error) {
     server.close();
     server.closeAllConnections();
@@ -872,6 +950,7 @@ export async function startServer(options: ServerOptions) {
     stop: () => stopping ??= (async () => {
       ready = false;
       clearInterval(hourly);
+      await scheduler.stop();
       for (const clone of clones.values()) clone.cancel.abort();
       await Promise.all([...clones.values()].map((clone) => clone.ended));
       await runner.stopAll();
