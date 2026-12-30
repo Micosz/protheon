@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { request as httpRequest } from 'node:http';
 import { basename, dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { createAttachments } from '../src/attachments.ts';
@@ -148,6 +149,20 @@ test('folder attachments stream nested Thai files, enforce caps and path/collisi
   const tooBigTotal = await uploadFolder(Buffer.from(`${JSON.stringify({ name: 'huge', files: Array.from({ length: 5 }, (_, i) => ({ path: `f${i}.bin`, size: 21 * 1024 * 1024 })) })}\n`));
   assert.equal(tooBigTotal.status, 413);
   assert.match(tooBigTotal.body.error.message, /100 MB/);
+
+  // A page that goes away in the middle leaves no row and nothing on disk.
+  const left = readdirSync(folderRoot).length;
+  const rows = (await app.request('GET', `chats/${chat.id}`)).body.attachments.length;
+  const whole = pack('cut', [{ path: 'a.txt', body: 'first' }, { path: 'b.txt', body: 'x'.repeat(5000) }]);
+  const cut = httpRequest(`${app.origin}/api/chats/${chat.id}/folders`, { method: 'POST', headers: { Cookie: app.cookie, Origin: app.origin, 'Content-Length': whole.length } });
+  cut.on('error', () => {});
+  cut.write(whole.subarray(0, whole.length - 1000));
+  for (let i = 0; i < 100 && readdirSync(folderRoot).length === left; i++) await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(readdirSync(folderRoot).length, left + 1);
+  cut.destroy();
+  for (let i = 0; i < 100 && readdirSync(folderRoot).length > left; i++) await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(readdirSync(folderRoot).length, left);
+  assert.equal((await app.request('GET', `chats/${chat.id}`)).body.attachments.length, rows);
 
   // 4. Removing an unsent folder deletes it from disk; deleting the chat removes all folders.
   const temp = await uploadFolder(pack('tempdir', [{ path: 'a.txt', body: 'hi' }]));
