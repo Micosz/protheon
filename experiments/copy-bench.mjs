@@ -2,7 +2,7 @@
 // Usage: node experiments/copy-bench.mjs [SOURCE_FOLDER]
 // Without SOURCE_FOLDER, creates a synthetic folder with 10,000 small files inside node_modules/ in /tmp.
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, statfsSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 
@@ -25,7 +25,9 @@ try {
   }
 
   const du = (path) => execFileSync('du', ['-sk', path], { encoding: 'utf8' }).trim().split(/\s+/)[0];
+  const freeKb = () => { execFileSync('sync'); const { bavail, bsize } = statfsSync(root); return Math.round(bavail * bsize / 1024); };
   const beforeKb = Number(du(src));
+  const freeBefore = freeKb();
   const t0 = performance.now();
   let mode = 'apfs-clone (cp -cR)';
   try {
@@ -36,8 +38,8 @@ try {
     execFileSync('cp', ['-R', src, dest], { stdio: 'inherit' });
   }
   const ms = Math.round(performance.now() - t0);
-  const afterKb = Number(du(dest));
-  console.log(JSON.stringify({ source: src, mode, elapsedMs: ms, sourceKb: beforeKb, copyKb: afterKb }, null, 2));
+  const usedKb = freeBefore - freeKb(); // du counts a clone at its full size, so only the free space shows what it really took.
+  console.log(JSON.stringify({ source: src, mode, elapsedMs: ms, sourceKb: beforeKb, addedOnDiskKb: usedKb }, null, 2));
 } finally {
   rmSync(root, { recursive: true, force: true });
 }
