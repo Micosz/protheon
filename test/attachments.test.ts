@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { request as httpRequest } from 'node:http';
 import { basename, dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { createAttachments } from '../src/attachments.ts';
