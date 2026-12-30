@@ -5,7 +5,8 @@ import { DatabaseSync } from 'node:sqlite';
 import { test, type TestContext } from 'node:test';
 import { createBackups } from '../src/backup.ts';
 import { openDb } from '../src/db.ts';
-import { start, tempFolder } from './helper.ts';
+import { startServer } from '../src/server.ts';
+import { client, start, tempFolder, testOptions } from './helper.ts';
 
 async function startWithFolder(t: TestContext, folder?: string) {
   const app = await start(t, { deviceName: 'เครื่องทดสอบ' });
@@ -158,4 +159,41 @@ test('backup and restore keep changed file lists and mark them unrestorable', as
   assert.deepEqual((await second.request('GET', `runs/${runId}/changes`)).body, {
     added: ['บันทึก.txt'], changed: [], deleted: [], skipped: [], restorable: false,
   });
+});
+
+test('the default backup folder is used until the user chooses or clears one', async (t) => {
+  const root = tempFolder(t);
+  const defaultBackupFolder = join(root, 'home', 'Protheon Backups');
+  const options = { ...testOptions(root), defaultBackupFolder };
+  const open = async () => {
+    const server = await startServer(options);
+    t.after(() => server.stop());
+    return { server, ...await client(server.port, server.loginUrl()) };
+  };
+  const folderOf = async (app: Awaited<ReturnType<typeof open>>) => (await app.request('GET', 'settings')).body.backupFolder;
+
+  let app = await open();
+  assert.equal(await folderOf(app), defaultBackupFolder);
+  assert.equal(statSync(defaultBackupFolder).mode & 0o777, 0o700);
+  await app.createChat();
+  assert.equal((await app.request('POST', 'backups')).status, 201);
+  assert.ok(readdirSync(defaultBackupFolder).some((name) => name.endsWith('.sqlite')));
+
+  for (const chosen of [join(root, 'chosen'), '']) {
+    if (chosen) mkdirSync(chosen);
+    assert.equal((await app.request('PUT', 'settings', { backupFolder: chosen, dailyBackup: true })).status, 200);
+    await app.server.stop();
+    app = await open();
+    assert.equal(await folderOf(app), chosen || null);
+  }
+});
+
+test('Protheon opens without backups when the default folder cannot be used', async (t) => {
+  const root = tempFolder(t);
+  writeFileSync(join(root, 'taken'), 'a file');
+  const server = await startServer({ ...testOptions(root), defaultBackupFolder: join(root, 'taken') });
+  t.after(() => server.stop());
+  const app = await client(server.port, server.loginUrl());
+  assert.equal((await app.request('GET', 'settings')).body.backupFolder, null);
+  await app.createChat();
 });

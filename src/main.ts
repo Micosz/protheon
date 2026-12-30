@@ -11,6 +11,8 @@ await runCli(() => ({
   home: homedir(),
   dataDir,
   workspacesDir: process.env.SAMUT_WORKSPACES_DIR ?? join(homedir(), 'Samut'),
+  // Another data folder is a second Protheon, and sharing backups would make the two lock each other out.
+  defaultBackupFolder: process.env.SAMUT_DATA_DIR ? undefined : join(homedir(), 'Protheon Backups'),
   port: readPort(),
   agents: { claude: createClaude(dataDir), codex: createCodex(dataDir), gemini: createGemini(dataDir) },
 }));
