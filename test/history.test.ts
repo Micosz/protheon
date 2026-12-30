@@ -47,7 +47,7 @@ test('long history keeps the first and the newest messages, and the rest in a fi
     db.run("INSERT INTO runs (id, chat_id, agent, kind, status, prompt_seq, created_at) VALUES (?, 'c', 'codex', 'chat', 'failed', ?, 0)", `r${seq}`, promptSeq);
     db.run("INSERT INTO messages VALUES ('c', ?, ?, ?, 'chat', ?, ?, 0)", seq, `r${seq}`, author, text, partial);
   };
-  const build = (promptSeq: number) => buildPrompt(db, { chatId: 'c', agentName: 'claude', promptSeq, request: 'now', runDir: root });
+  const build = (promptSeq: number) => buildPrompt(db, { chatId: 'c', agentName: 'claude', promptSeq, whole: false, request: 'now', runDir: root });
   const seqs = (prompt: string) => records(prompt).map((r) => r.seq);
 
   add(1, 'user', 'first');

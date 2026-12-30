@@ -16,6 +16,7 @@ const tools = {
 };
 const native = window.webkit?.messageHandlers?.samut; // Only inside Protheon.app.
 const active = (run) => run?.status === 'running' || run?.status === 'queued';
+const isSide = (run) => run?.kind === 'side'; // A question asked while the main task works. The main task never sees it.
 let current = null; // The open chat, as sent by GET /api/chats/:id. Null on the first page.
 let draft = { project: null, folder: '', network: false, files: [] }; // For the chat that the first message will create.
 let chats = [];
@@ -239,9 +240,8 @@ function fileNodes(run, events) {
     if (restorable === false) disableRestore();
     const follow = cards.isConnected && follows();
     list.replaceChildren(...[['Added', added], ['Changed', changed], ['Deleted', deleted]].flatMap(([label, paths]) => paths.map((path) => {
-      if (paths === deleted) return element('li', { textContent: `${label} ${path}` });
       const button = element('button', { type: 'button', className: 'quiet', textContent: path });
-      button.addEventListener('click', open(path));
+      button.addEventListener('click', guard(() => openDiff(run.id, path)));
       return element('li', {}, `${label} `, button);
     })));
     cards.replaceChildren(...[...added, ...changed].filter(canPreview).slice(0, 4).map((path) => {
@@ -252,19 +252,22 @@ function fileNodes(run, events) {
     if (follow) $('log').scrollTop = $('log').scrollHeight;
   };
   if (changes.has(run.id)) fill(changes.get(run.id));
-  else if (run === current.runs.at(-1) && !active(run)) loadChanges(run).then(fill, () => {});
+  else if (run === latestRun() && !active(run)) loadChanges(run).then(fill, () => {});
   const details = element('details', {},
     element('summary', { textContent: `Files: ${counts.added} added, ${counts.changed} changed, ${counts.deleted} deleted` }), list);
   details.addEventListener('toggle', guard(async () => { if (details.open && !changes.has(run.id)) fill(await loadChanges(run)); }));
   return [cards, element('div', { className: 'files' }, details, restore, note)];
 }
 
+const latestRun = () => current.runs.findLast((run) => !isSide(run));
+const mainWork = () => current?.runs.find((run) => active(run) && !isSide(run));
+
 function workingLabel(run, events) {
   if (run.status === 'queued') {
     const { queuePosition } = events.findLast((event) => event.type === 'status')?.payload ?? {};
     return queuePosition ? `In line: ${queuePosition} more ${queuePosition === 1 ? 'task uses' : 'tasks use'} this folder first` : 'Saving a restore point';
   }
-  if (current.live) return 'Writing';
+  if (current.live && !isSide(run)) return 'Writing';
   const last = events.at(-1);
   if (last?.type === 'command' && last.payload.exitCode === undefined) return 'Running a command';
   if (last?.type === 'tool') return tools[last.payload.name]?.[0] ?? 'Working';
@@ -273,8 +276,7 @@ function workingLabel(run, events) {
 
 const secondsOf = (run) => (run.startedAt ? String(Math.max(0, Math.floor((Date.now() - run.startedAt) / 1000))).padStart(2, '0') : '');
 setInterval(() => {
-  const count = $('log').querySelector('.working b');
-  if (count && current) count.textContent = secondsOf(current.runs.findLast(active) ?? {});
+  for (const count of $('log').querySelectorAll('.working b')) count.textContent = secondsOf(current?.runs.find(({ id }) => id === count.closest('[data-run]').dataset.run) ?? {});
   for (const time of $('work').querySelectorAll('[data-since]')) time.textContent = workedFor(time.dataset.since);
 }, 1000);
 
@@ -301,12 +303,12 @@ function answerNodes(run, events, messages) {
     for (const message of messages) if (message.author !== 'user') nodes.push(...textNodes(message.text));
   }
   if (active(run)) {
-    nodes.push(element('div', { className: 'live' }, ...textNodes(current.live)));
-    nodes.push(element('p', { className: 'working' }, element('i', { className: 'zero' }), element('b', { textContent: secondsOf(run) }), element('span', { textContent: workingLabel(run, events) })));
+    if (!isSide(run)) nodes.push(element('div', { className: 'live' }, ...textNodes(current.live)));
+    nodes.push(element('p', { className: 'working' }, element('i', { className: 'zero' }), element('b', { textContent: secondsOf(run) }), element('span', { textContent: workingLabel(run, events) }), ...(isSide(run) ? [stopButton(run)] : [])));
   }
   if (run.status === 'stopped') nodes.push(element('p', { className: 'notice', textContent: 'You stopped this' }));
   if (run.errorMessage) nodes.push(element('p', { className: 'notice', textContent: run.errorMessage }));
-  const latest = run === current.runs.at(-1);
+  const latest = run === latestRun();
   if (latest && run.kind === 'chat' && ['failed', 'stopped', 'quota_exhausted'].includes(run.status)) {
     nodes.push(element('div', { className: 'retry' }, ...agents.filter(({ available }) => available).map(({ name }) => {
       const again = name === run.agent;
@@ -326,14 +328,25 @@ function answerNodes(run, events, messages) {
   nodes.push(...fileNodes(run, events));
   const answer = messages.findLast((message) => message.author !== 'user');
   if (answer && !active(run)) {
+    if (isSide(run)) nodes.push(element('p', { className: 'notice', textContent: 'The main task has not seen this. Files may have been changing while it was read.' }));
     const foot = element('footer', {}, copyButton(() => answer.text, 'Copy answer'));
     if (latest && run.kind === 'chat') foot.append(reviewButton(run));
-    if (!run.replacedAt) foot.append(branchButton(run));
+    if (!run.replacedAt && !isSide(run)) foot.append(branchButton(run));
     const used = current.used.get(run.id);
     if (used) foot.append(element('small', { textContent: tokens(used), title: tokens(used, whole) }));
     nodes.push(foot);
   }
   return nodes;
+}
+
+/** A side question has its own, because the one in the message box stops the main task. */
+function stopButton(run) {
+  const button = element('button', { type: 'button', className: 'quiet', textContent: 'Stop' });
+  button.addEventListener('click', guard(async () => {
+    button.disabled = true;
+    await api('POST', `runs/${run.id}/stop`);
+  }));
+  return button;
 }
 
 /** Copies the open chat, up to a run if there is one, and opens the copy. */
@@ -535,7 +548,7 @@ function runNodes(runs, inside) {
 function runNode(run) {
   const { messages, events, attachments } = current;
   const mine = messages.filter((message) => message.runId === run.id);
-  const label = [run.kind === 'review' && 'Review', run.model && modelName(run.model), run.effort && `${efforts[run.effort]} effort`].filter(Boolean).join(' · ');
+  const label = [run.kind === 'review' && 'Review', isSide(run) && 'Aside', run.model && modelName(run.model), run.effort && `${efforts[run.effort]} effort`].filter(Boolean).join(' · ');
   const asked = mine.find((message) => message.author === 'user');
   const editor = asked && !run.replacedAt ? editors.get(run.id) : undefined;
   // The answer below has an undo of its own.
@@ -546,7 +559,7 @@ function runNode(run) {
       element('h2', { className: 'unseen', textContent: names.user }),
       element('p', { textContent: asked.text, hidden: Boolean(editor) }),
       ...attachments.filter((file) => file.runId === run.id).map((file) => element('p', { className: 'notice', textContent: `Attached: ${file.name}` })),
-      ...(editor ? [editor.node] : !run.replacedAt && canEdit() ? [editButton(run, asked.text)] : []))] : []),
+      ...(editor ? [editor.node] : !run.replacedAt && !isSide(run) && canEdit() ? [editButton(run, asked.text)] : []))] : []),
     element('article', { className: run.agent },
       speaker(run, label),
       ...answerNodes(run, events.filter((event) => event.runId === run.id), mine)));
@@ -624,11 +637,11 @@ function drawLive() {
   livePaint ||= requestAnimationFrame(() => {
     livePaint = 0;
     const node = $('log').querySelector('.live');
-    if (!node || !current) return;
+    const run = mainWork();
+    if (!node || !run) return;
     const follow = follows();
     node.replaceChildren(...textNodes(current.live));
-    const run = current.runs.at(-1);
-    $('log').querySelector('.working span').textContent = workingLabel(run, current.events.filter((event) => event.runId === run.id));
+    node.closest('[data-run]').querySelector('.working span').textContent = workingLabel(run, current.events.filter((event) => event.runId === run.id));
     if (follow) $('log').scrollTop = $('log').scrollHeight;
     findAgain();
   });
@@ -765,9 +778,11 @@ function drawComposer() {
   $('folder').title = folder || 'Protheon will make a new folder in ~/Samut. Click to choose one of yours.';
   $('network').checked = current ? current.chat.network : draft.network;
   for (const id of ['network', 'attach', 'folder']) $(id).disabled = readOnly;
-  const working = Boolean(current?.runs.some(active));
+  const working = Boolean(mainWork());
   $('stop').hidden = !working;
   $('stop').disabled = false;
+  $('aside').hidden = !working;
+  $('aside').disabled = sending || readOnly || current?.runs.some((run) => active(run) && isSide(run)) || !$('text').value.trim();
   $('send').hidden = working;
   $('send').disabled = sending || readOnly || Boolean(current?.chat.workspaceMissing) || !$('text').value.trim();
   drawLimit();
@@ -1129,7 +1144,7 @@ function listen(after) {
       return openChat(event.chatId);
     }
     if (current.events.some((known) => known.id === event.id)) return;
-    if (event.type === 'text') current.live = '';
+    if (event.type === 'text' && !isSide(current.runs.find(({ id }) => id === event.runId))) current.live = '';
     current.events.push(event);
     draw();
   });
@@ -1140,12 +1155,12 @@ function listen(after) {
 /* The files of the chat */
 
 const encode = (path) => encodeURIComponent(path);
-let shown = { folder: '', file: null, code: false };
+let shown = { folder: '', file: null, code: false, runId: null, view: 'file', fileExists: true };
 
 function closePanel() {
   $('panel').hidden = true;
   $('toggle-files').setAttribute('aria-expanded', 'false');
-  shown = { folder: '', file: null, code: false };
+  shown = { folder: '', file: null, code: false, runId: null, view: 'file', fileExists: true };
 }
 function showPanel(title) {
   $('panel').hidden = false;
@@ -1153,8 +1168,12 @@ function showPanel(title) {
   $('panel-title').textContent = title;
   $('panel-title').title = title;
   $('panel-back').hidden = !shown.folder && shown.file === null;
-  $('panel-reveal').hidden = !native;
-  $('panel-code').hidden = shown.file === null || !/\.(md|html?)$/i.test(shown.file) || !canPreview(shown.file);
+  $('panel-view').hidden = !shown.runId;
+  $('panel-changes').setAttribute('aria-pressed', shown.view === 'changes');
+  $('panel-file').setAttribute('aria-pressed', shown.view === 'file');
+  $('panel-file').disabled = !shown.fileExists;
+  $('panel-reveal').hidden = !native || (shown.view === 'changes' && !shown.fileExists);
+  $('panel-code').hidden = shown.view === 'changes' || shown.file === null || !/\.(md|html?)$/i.test(shown.file) || !canPreview(shown.file);
   $('panel-code').setAttribute('aria-pressed', shown.code);
 }
 
@@ -1162,7 +1181,7 @@ async function openFolder(folder) {
   const { id, workspace } = current.chat;
   const { entries, more } = await api('GET', `chats/${id}/files?path=${encode(folder)}`);
   if (current?.chat.id !== id) return;
-  shown = { folder, file: null, code: false };
+  shown = { folder, file: null, code: false, runId: null, view: 'file', fileExists: true };
   showPanel(folder.split('/').at(-1) || (ownFolder(workspace) ? 'Files of this chat' : workspace.split('/').at(-1)));
   $('panel-body').replaceChildren(element('ul', { className: 'entries' }, ...entries.map((entry) => {
     const path = folder ? `${folder}/${entry.name}` : entry.name;
@@ -1175,7 +1194,7 @@ async function openFolder(folder) {
   if (more) $('panel-body').append(element('p', { className: 'notice', textContent: `${more} more. Open the folder in Finder to see them.` }));
 }
 
-async function openFile(path, code = false) {
+async function openFile(path, code = false, runId = null) {
   const { id } = current.chat;
   const url = `chats/${id}/file?path=${encode(path)}`;
   let nodes;
@@ -1192,13 +1211,62 @@ async function openFile(path, code = false) {
     else nodes = [element('div', { className: 'code' }, element('header', {}, element('span', { textContent: `${text.split('\n').length} lines` }), copyButton(() => text)), element('pre', { textContent: text, tabIndex: 0 }))];
   }
   if (current?.chat.id !== id) return;
-  shown = { folder: path.split('/').slice(0, -1).join('/'), file: path, code };
+  shown = { folder: path.split('/').slice(0, -1).join('/'), file: path, code, runId, view: 'file', fileExists: true };
   showPanel(path.split('/').at(-1));
   $('panel-body').replaceChildren(...nodes);
   $('panel-body').scrollTop = 0;
 }
 
-const refreshPanel = async () => (shown.file === null ? openFolder(shown.folder) : openFile(shown.file, shown.code));
+async function fileExistsNow(chatId, path) {
+  const parts = path.split('/');
+  const name = parts.pop();
+  try {
+    const { entries, more } = await api('GET', `chats/${chatId}/files?path=${encode(parts.join('/'))}`);
+    return more > 0 || entries.some((entry) => !entry.folder && entry.name === name);
+  } catch {
+    return false;
+  }
+}
+
+function diffNodes({ kind, lines, more }) {
+  if (kind === 'binary') return [element('p', { className: 'notice', textContent: "This kind of file can't be compared" })];
+  if (kind === 'large') return [element('p', { className: 'notice', textContent: 'This file is too large to compare here' })];
+  if (kind === 'mode') return [element('p', { className: 'notice', textContent: "Only the file's permissions changed" })];
+  if (!lines.length) return [element('p', { className: 'notice', textContent: 'No line changes' })];
+  const block = element('div', { className: 'diff', role: 'region', ariaLabel: 'Changed lines', tabIndex: 0 }, ...lines.map((line) => {
+    if (line.type === 'gap') return element('div', { className: 'diff-gap', textContent: line.text });
+    const mark = line.type === 'add' ? '+' : line.type === 'delete' ? '-' : ' ';
+    return element('div', { className: `diff-line ${line.type}` },
+      element('span', { className: 'diff-num', textContent: line.old === null ? '' : String(line.old) }),
+      element('span', { className: 'diff-num', textContent: line.new === null ? '' : String(line.new) }),
+      element('span', { className: 'diff-mark', textContent: mark }),
+      element('code', { className: 'diff-text', textContent: line.text }));
+  }));
+  return more ? [block, element('p', { className: 'notice diff-more', textContent: `${more.toLocaleString('en')} more ${more === 1 ? 'line' : 'lines'} not shown` })] : [block];
+}
+
+async function openDiff(runId, path) {
+  const { id } = current.chat;
+  const [result, fileExists] = await Promise.all([
+    api('GET', `runs/${runId}/diff?path=${encode(path)}`).catch((error) => {
+      if (error.code === 'not_found') return { missing: error.message };
+      throw error;
+    }),
+    fileExistsNow(id, path),
+  ]);
+  if (current?.chat.id !== id) return;
+  const nodes = result.missing ? [element('p', { className: 'notice', textContent: result.missing })] : diffNodes(result);
+  shown = { folder: path.split('/').slice(0, -1).join('/'), file: path, code: false, runId, view: 'changes', fileExists };
+  showPanel(path.split('/').at(-1));
+  $('panel-body').replaceChildren(...nodes);
+  $('panel-body').scrollTop = 0;
+}
+
+const refreshPanel = async () => (
+  shown.file === null ? openFolder(shown.folder)
+    : shown.view === 'changes' && shown.runId ? openDiff(shown.runId, shown.file)
+    : openFile(shown.file, shown.code, shown.runId)
+);
 $('toggle-files').addEventListener('click', guard(async () => {
   if (!current) return;
   if ($('panel').hidden) await openFolder('');
@@ -1206,7 +1274,9 @@ $('toggle-files').addEventListener('click', guard(async () => {
 }));
 $('panel-close').addEventListener('click', closePanel);
 $('panel-back').addEventListener('click', guard(() => openFolder(shown.file === null ? shown.folder.split('/').slice(0, -1).join('/') : shown.folder)));
-$('panel-code').addEventListener('click', guard(() => openFile(shown.file, !shown.code)));
+$('panel-changes').addEventListener('click', guard(() => shown.runId && shown.file && openDiff(shown.runId, shown.file)));
+$('panel-file').addEventListener('click', guard(() => shown.file && openFile(shown.file, false, shown.runId)));
+$('panel-code').addEventListener('click', guard(() => openFile(shown.file, !shown.code, shown.runId)));
 $('panel-reveal').addEventListener('click', guard(() => native.postMessage({ do: 'reveal', path: [current.chat.workspace, shown.file ?? shown.folder].filter(Boolean).join('/') })));
 
 /* Folders and names */
@@ -1594,6 +1664,23 @@ function checkFiles(files, already) {
   }
 }));
 
+$('aside').addEventListener('click', guard(async () => {
+  const text = $('text').value;
+  const { id } = current.chat;
+  closeList();
+  sending = true;
+  drawComposer();
+  try {
+    await api('POST', `chats/${id}/side`, { agent, ...chosen[agent], text });
+    if ($('text').value === text) $('text').value = '';
+    fit();
+  } finally {
+    sending = false;
+    if (current?.chat.id === id) await openChat(id);
+    else drawComposer();
+  }
+}));
+
 async function attach(files) {
   if (readOnly || $('composer').hidden) return;
   if (!current) {
@@ -1654,7 +1741,7 @@ $('text').addEventListener('keydown', (event) => {
   if (!$('send').hidden) $('composer').requestSubmit();
 });
 $('stop').addEventListener('click', guard(async () => {
-  const run = current.runs.findLast(active);
+  const run = mainWork();
   if (!run) return;
   $('stop').disabled = true;
   await api('POST', `runs/${run.id}/stop`);
@@ -1712,7 +1799,6 @@ $('desk').addEventListener('pointerdown', () => {
   if (document.body.classList.contains('nav-peek') && !$('search').hidden) closeSearch();
 });
 $('toggle-nav').addEventListener('click', toggleNav);
-$('show-nav').addEventListener('click', toggleNav);
 /** Protheon.app has these in its menu. */
 document.addEventListener('keydown', (event) => {
   if (native || !event.metaKey || event.ctrlKey || event.shiftKey || document.querySelector('dialog[open]')) return;

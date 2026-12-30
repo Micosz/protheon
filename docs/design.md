@@ -76,7 +76,7 @@ CREATE TABLE runs (
   agent TEXT NOT NULL CHECK (agent IN ('claude', 'codex', 'gemini')),
   model TEXT,
   effort TEXT,
-  kind TEXT NOT NULL CHECK (kind IN ('chat', 'review')),
+  kind TEXT NOT NULL CHECK (kind IN ('chat', 'review', 'side')),
   status TEXT NOT NULL CHECK (status IN
     ('queued', 'running', 'succeeded', 'failed', 'stopped', 'quota_exhausted')),
   error_code TEXT,
@@ -93,7 +93,9 @@ CREATE TABLE runs (
 ) STRICT;
 
 CREATE UNIQUE INDEX one_active_run_per_chat
-  ON runs(chat_id) WHERE status IN ('queued', 'running');
+  ON runs(chat_id) WHERE status IN ('queued', 'running') AND kind != 'side';
+CREATE UNIQUE INDEX one_active_side_run_per_chat
+  ON runs(chat_id) WHERE status IN ('queued', 'running') AND kind = 'side';
 
 CREATE TABLE run_files (
   run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
@@ -107,7 +109,7 @@ CREATE TABLE messages (
   seq INTEGER NOT NULL,
   run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
   author TEXT NOT NULL CHECK (author IN ('user', 'claude', 'codex', 'gemini')),
-  kind TEXT NOT NULL CHECK (kind IN ('chat', 'review')),
+  kind TEXT NOT NULL CHECK (kind IN ('chat', 'review', 'side')),
   text TEXT NOT NULL,
   partial INTEGER NOT NULL DEFAULT 0 CHECK (partial IN (0, 1)),
   created_at INTEGER NOT NULL,
@@ -156,7 +158,7 @@ JSON in and out, with camelCase field names. Errors are `{"error":{"code":"...",
 | `POST /api/status` | Checks the agents again, then returns the same as `GET` |
 | `GET /api/skills` | `{skills: [{name, description}]}`, read from disk each time |
 | `GET /api/library?q=&type=&page=` | `{files: [{path, workspace, chatId, chatTitle, projectId, runId, agent, at, missing}], more}`. Files created by agents across all chats (100 per page, newest first), grouped by `(workspace, path)`. `type` is `all`, `pages`, `documents`, `images`, `data` or `other`; `missing` is checked without following symlinks |
-| `GET /api/chats?q=` | List, newest activity first. `q` searches titles and messages. Each chat has `active`, and `lastRun`: `{agent, kind, status, errorMessage, startedAt, endedAt}` of its newest run, or null |
+| `GET /api/chats?q=` | List, newest activity first. `q` searches titles and messages. Each chat has `active`, and `lastRun`: `{agent, kind, status, errorMessage, startedAt, endedAt}` of its newest run that is not a side question, or null |
 | `POST /api/chats` | `{title?, workspace?, projectId?}`. Without `workspace` it uses the project's folder |
 | `GET /api/chats/:id` | Chat, messages, runs (with fallback `files` counts from `run_files` and `restorable` when a run has no `files` event), saved run events, `latestEventId`, and `live`: the text that is being written now |
 | `GET /api/chats/:id/files?path=` | `{more, entries}` of one folder in the workspace, at most 1,000. The files panel and the `@` list of the message box use it. A chosen file goes into the message as a plain path in backticks, because each CLI reads `@path` in its own way |
@@ -171,12 +173,14 @@ JSON in and out, with camelCase field names. Errors are `{"error":{"code":"...",
 | `PATCH /api/projects/:id` | The same fields. A new folder is only for new chats |
 | `DELETE /api/projects/:id` | Deletes the name and the instructions. Its chats and its folder stay |
 | `POST /api/chats/:id/messages` | `{agent, model?, effort?, text, attachmentIds?, replaces?}` → 202 `{runId}`. `replaces` is a run whose message this one replaces, with everything after it. See section 6 |
+| `POST /api/chats/:id/side` | `{agent, model?, effort?, text}` → 202 `{runId}`. A side question. See section 5 |
 | `POST /api/chats/:id/review` | `{agent, model?, effort?}` → 202 `{runId}` |
 | `POST /api/chats/:id/attachments` | Raw body, with URL-encoded `X-File-Name` → 201 `{attachment}` |
 | `DELETE /api/attachments/:id` | Removes one that was not sent yet |
 | `POST /api/runs/:id/retry` | `{agent, model?, effort?}` → 202 `{runId}`. New run for the same user message. Only for the chat's latest run, after `failed`, `stopped` or `quota_exhausted` |
 | `POST /api/runs/:id/stop` | Stops a queued or running run. Repeating it is harmless |
 | `GET /api/runs/:id/changes` | `{added, changed, deleted, skipped, restorable}`. Files added, changed and deleted, plus files the snapshot skipped. Falls back to `run_files` once snapshots expire |
+| `GET /api/runs/:id/diff?path=` | `{kind, lines, more}`. Unified line diff (`text`, `binary`, `large` or `mode`) for one changed file of that run, read only from its snapshots. 404 when expired or not changed in that run |
 | `GET /api/runs/:id/restore` | `{available, otherChats}`: whether the snapshot from before this run still exists, and how many other chats have worked in the same or a nested folder since it started |
 | `POST /api/runs/:id/restore` | `{undo?}`. Restores the files from before this run, or with `undo` from before its last restore |
 | `GET /api/events?after=<id>` | Server-sent events for all chats, from `run_events` |
@@ -213,13 +217,15 @@ queued → stopped
 ```
 
 1. Check the lease, the agent and the workspace first. If one fails, return the error and save nothing. Then, in one transaction, save the user message and a `queued` run. A chat has at most one active run; another request gets 409 `run_active`.
-2. Wait for the workspace, then repeat the workspace check from section 8 just before starting, because the folder may have been replaced. Compare real paths: equal or nested folders share a queue, first come first served. Other workspaces run in parallel. Reviews also wait.
-3. Take a snapshot, unless this is a review. If it fails, fail the run and do not start the agent.
+2. Wait for the workspace, then repeat the workspace check from section 8 just before starting, because the folder may have been replaced. Compare real paths: equal or nested folders share a queue, first come first served. Other workspaces run in parallel. Reviews also wait. Side questions do not.
+3. Take a snapshot, unless this is a review or a side question. If it fails, fail the run and do not start the agent.
 4. Start the agent with an argument array, no shell, its own process group, and the prompt on stdin.
    Save its process ID and the start time from `ps -o lstart=`; clear both when it ends.
 5. Save each event before sending it to the page, except `delta`. Claude and Gemini send their answers in parts; Codex sends whole items. **[tested]** If a run ends in the middle of an answer, save the part that arrived as `text`.
-6. Take a second snapshot, unless this is a review. The two snapshots give the list of changed files, even after later runs.
+6. Take a second snapshot, unless this is a review or a side question. The two snapshots give the list of changed files, even after later runs.
 7. Join the run's `text` events with a blank line and save them as one message. If there is no text, save no message. Update `agent_state`, set the final status and release the workspace.
+
+**Side questions** (`kind = 'side'`) are asked while the main task of the chat works. Because they get read-only access like a review, two rules do not hold for them: they do not count as the chat's active run, and they neither wait for the folder nor hold up others that wait for it. A chat has at most one at a time. Each is a new session that reads the whole chat, with the main task's latest message, and does not touch `agent_state`. No later prompt contains the question or its answer, not even that of another side question. It sends no `delta`, because the page has one live text for each chat, and no notice when it ends, because the main task may still work. Whatever asks for the chat's latest run skips it, so the main task can still be tried again.
 
 **Stop:** SIGINT to the process group, SIGTERM after 5 seconds, SIGKILL after 5 more. A run also stops after 60 minutes, with `timeout`. Save text already received as one `partial` message.
 
@@ -458,6 +464,7 @@ Use one bare Git repository per workspace under `snapshots/`. `experiments/snaps
 - Restore removes files created since the snapshot, but never touches skipped paths. If a file cannot be written, stop, report it and keep the pre-restore snapshot.
 - Delete snapshots after 30 days, but always keep the newest one per workspace. Chats that share a workspace share its repository, so never delete it while another chat uses that workspace.
 - Save up to 2,000 changed file names per run in `run_files` (shallowest paths first) in the same transaction as the `files` event, so lists outlive expired snapshots. Backfill older databases once on startup before 30-day cleanup runs.
+- Compare changed lines of a file between a run's `before` and `after` snapshots directly in Protheon's bare repository (`--literal-pathspecs`, `--no-ext-diff`, `--no-textconv`, `--no-color`, `--no-renames`), without reading the workspace. Check object size (1 MB cap) before reading blobs, refuse binary/non-UTF-8 content, compare symlinks by target path only, cap output at 5,000 lines, and ignore workspace Git config or `.gitattributes`.
 
 ## 10. Quota
 

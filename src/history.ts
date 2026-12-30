@@ -9,8 +9,10 @@ const LIMIT = 100_000;
 export function buildPrompt(db: Db, run: {
   chatId: string;
   agentName: AgentName;
-  /** Records stop before this message. Without it, all of the chat's messages count as unseen. */
+  /** Records stop before this message. */
   promptSeq: number | null;
+  /** A review or a side question reads the whole chat, whatever the agent's session has seen. */
+  whole: boolean;
   request: string;
   runDir: string;
 }): { prompt: string; omitted: number } {
@@ -18,12 +20,11 @@ export function buildPrompt(db: Db, run: {
     'SELECT p.instructions FROM projects p JOIN chats c ON c.project_id = p.id WHERE c.id = ?', run.chatId)?.instructions;
   // With every message, because they may have changed since the agent's session began.
   const intro = instructions ? `Instructions from the user for every chat in this project:\n${instructions}\n\n` : '';
-  const seen = run.promptSeq === null ? 0 : // A review reads the whole chat.
-    db.get<{ seen_seq: number }>(
+  const seen = run.whole ? 0 : db.get<{ seen_seq: number }>(
     'SELECT seen_seq FROM agent_state WHERE chat_id = ? AND agent = ?', run.chatId, run.agentName)?.seen_seq ?? 0;
   const records = db.all<{ seq: number; author: string; kind: string; partial: number; text: string }>(
     `SELECT m.seq, m.author, m.kind, m.partial, m.text FROM messages m JOIN runs r ON r.id = m.run_id
-     WHERE m.chat_id = ? AND m.seq > ? AND m.seq < ? AND r.replaced_at IS NULL
+     WHERE m.chat_id = ? AND m.seq > ? AND m.seq < ? AND r.replaced_at IS NULL AND r.kind != 'side'
        AND NOT (m.partial = 1 AND EXISTS (
          SELECT 1 FROM runs later WHERE later.chat_id = r.chat_id AND later.prompt_seq = r.prompt_seq AND later.rowid > r.rowid))
      ORDER BY m.seq`, run.chatId, seen, run.promptSeq ?? Number.MAX_SAFE_INTEGER)
