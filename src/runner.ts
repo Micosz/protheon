@@ -152,9 +152,10 @@ export function createRunner(options: {
         if (existing) {
           db.run(
             `INSERT INTO task_proposals (id, chat_id, run_id, title, prompt, agent, status, task_chat_id, created_at)
-             VALUES (?, ?, ?, ?, ?, ?, 'started', ?, ?)`,
-            proposalId, chatId, runId, existing.title, task.prompt, task.agent, existing.id, now);
-          forwards.push({ proposalId, taskChatId: existing.id, agent: task.agent, prompt: task.prompt });
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            proposalId, chatId, runId, existing.title, task.prompt, task.agent, origin === 'user' ? 'started' : 'pending', existing.id, now);
+          // The answer to a report waits for the user. Its follow-up would end in a new report, and so on without end.
+          if (origin === 'user') forwards.push({ proposalId, taskChatId: existing.id, agent: task.agent, prompt: task.prompt });
         } else {
           newCount++;
           const cappedReason = autoStartEnabled && newCount > MAX_AUTO_START
@@ -186,7 +187,7 @@ export function createRunner(options: {
     events.forEach(options.onEvent);
     if (!closing && forwards.length && (!options.canWrite || options.canWrite())) {
       for (const item of forwards) {
-        void enqueueOrSend(item.taskChatId, item.agent, { model: null, effort: null }, { text: item.prompt, attachmentIds: [] })
+        void enqueueOrSend(item.taskChatId, item.agent, { model: null, effort: null }, { text: item.prompt, attachmentIds: [], queue: true })
           .catch(() => db.run("UPDATE task_proposals SET status = 'pending' WHERE id = ?", item.proposalId));
       }
     }
@@ -223,6 +224,7 @@ export function createRunner(options: {
       }
       if (closing || haltedProjects.has(projectId) || (options.canWrite && !options.canWrite())) continue;
       const taskChatId = randomUUID();
+      const folder = db.get<{ workspace: string }>('SELECT workspace FROM projects WHERE id = ?', projectId)?.workspace ?? workspace; // The user may have chosen another one since.
       const now = Date.now();
       let claimed = false;
       db.transaction(() => {
@@ -230,7 +232,7 @@ export function createRunner(options: {
         if (row?.status !== 'pending') return;
         db.run(
           "INSERT INTO chats (id, title, workspace, network, project_id, role, parent_chat_id, created_at, updated_at) VALUES (?, ?, ?, 0, ?, 'task', ?, ?, ?)",
-          taskChatId, item.title, workspace, projectId, coordChatId, now, now);
+          taskChatId, item.title, folder, projectId, coordChatId, now, now);
         db.run("UPDATE task_proposals SET status = 'started', task_chat_id = ?, reason = NULL WHERE id = ?", taskChatId, item.proposalId);
         claimed = true;
       });
@@ -403,49 +405,40 @@ export function createRunner(options: {
     pendingReports.set(parentChatId, batch);
     const existing = reportTimers.get(parentChatId);
     if (existing) clearTimeout(existing);
-    const delay = options.reportBatchMs ?? 150;
+    const delay = options.reportBatchMs ?? 3000;
     reportTimers.set(parentChatId, setTimeout(() => {
       reportTimers.delete(parentChatId);
       const drained = pendingReports.get(parentChatId) ?? [];
       pendingReports.delete(parentChatId);
       if (!drained.length || closing || (options.canWrite && !options.canWrite())) return;
-      if (!readChat(parentChatId)) return;
+      const parent = readChat(parentChatId);
+      if (!parent || haltedProjects.has(parent.projectId ?? '')) return;
       const lastAgent = db.get<{ agent: AgentName }>("SELECT agent FROM runs WHERE chat_id = ? AND kind = 'chat' ORDER BY rowid DESC LIMIT 1", parentChatId)?.agent;
       const fallback = (Object.keys(agents)[0] ?? 'codex') as AgentName;
       const coordAgent = lastAgent ?? defaultProjectAgent(parentChatId, fallback);
       void enqueueOrSend(parentChatId, coordAgent, { model: null, effort: null }, {
-        text: formatTaskReports(drained), attachmentIds: [], origin: 'report',
+        text: formatTaskReports(drained), attachmentIds: [], queue: true, origin: 'report',
       }).catch((error) => console.error('Could not report sub-task completion', error));
     }, delay));
   }
 
   function settle(job: Job, result: Result) {
+    // Before the page hears that the run ended, because it reads the queue then.
+    if (job.kind !== 'side' && result.status !== 'succeeded') db.run('UPDATE queued_messages SET paused = 1 WHERE chat_id = ?', job.chatId);
     finish(job.chatId, job.runId, job.agentName, result, job.launched);
     jobs.delete(job.runId);
     job.done.resolve();
     schedule();
-    if (job.kind !== 'side') {
-      if (result.status === 'succeeded' && !closing) {
-        db.run('UPDATE queued_messages SET paused = 0 WHERE chat_id = ?', job.chatId);
-        void popAndSend(job.chatId, false);
-      } else if (result.status !== 'succeeded') {
-        db.run('UPDATE queued_messages SET paused = 1 WHERE chat_id = ?', job.chatId);
-      }
-      if (job.kind === 'chat' && !closing && (!options.canWrite || options.canWrite())) {
-        const chat = readChat(job.chatId);
-        if (chat?.parentChatId) {
-          const answer = db.get<{ text: string }>("SELECT text FROM messages WHERE run_id = ? AND author != 'user' ORDER BY seq DESC LIMIT 1", job.runId)?.text ?? '';
-          const files = db.all<{ path: string; change: string }>('SELECT path, change FROM run_files WHERE run_id = ? ORDER BY rowid', job.runId);
-          queueReport(chat.parentChatId, {
-            taskChatId: job.chatId,
-            title: chat.title,
-            status: result.status,
-            error: result.message ?? null,
-            answer,
-            files,
-          });
-        }
-      }
+    if (job.kind !== 'side' && result.status === 'succeeded' && !closing) {
+      db.run('UPDATE queued_messages SET paused = 0 WHERE chat_id = ?', job.chatId);
+      void popAndSend(job.chatId, false);
+    }
+    // The answer to a report is a new run, so a task that the user stopped and a halted project are not reported.
+    const chat = job.kind === 'chat' && result.status !== 'stopped' && !closing && (!options.canWrite || options.canWrite()) ? readChat(job.chatId) : undefined;
+    if (chat?.parentChatId && !haltedProjects.has(chat.projectId ?? '')) {
+      const answer = db.get<{ text: string }>("SELECT text FROM messages WHERE run_id = ? AND author != 'user' ORDER BY seq DESC LIMIT 1", job.runId)?.text ?? '';
+      const files = db.all<{ path: string; change: string }>('SELECT path, change FROM run_files WHERE run_id = ? ORDER BY rowid', job.runId);
+      queueReport(chat.parentChatId, { taskChatId: job.chatId, title: chat.title, status: result.status, error: result.message ?? null, answer, files });
     }
   }
 
@@ -456,7 +449,7 @@ export function createRunner(options: {
     task: { text: string; attachmentIds: unknown; replaces?: string; queue?: boolean; origin?: 'user' | 'report' },
   ): Promise<{ runId?: string; queued?: { id: string; agent: AgentName; model: string | null; effort: string | null; text: string; problem: string | null; paused: boolean; createdAt: number } }> {
     const origin = task.origin ?? 'user';
-    if (task.replaces !== undefined) {
+    if (task.replaces !== undefined || !task.queue) {
       return { runId: await send(chatId, agentName, opts, { type: 'message', text: task.text, attachmentIds: task.attachmentIds, replaces: task.replaces, origin }) };
     }
     const row = readChat(chatId);
@@ -573,6 +566,8 @@ export function createRunner(options: {
         options.onEvent(saveEvent(job.chatId, job.runId, 'status', { status: 'queued', queuePosition: 0 }));
         const { problem } = await job.agent.check();
         if (problem) throw new AppError(503, problem.code, problem.message);
+        const limit = job.unattended && quotaLimitReason(await job.agent.quota().catch(() => null), AUTO_START_QUOTA_PERCENT, (options.now ?? Date.now)());
+        if (limit) throw new AppError(503, 'quota_limit', limit);
       }
       recheckWorkspace(job.workspace, rules);
       if (job.kind === 'chat' && !job.readOnly) await saveBefore(job);
