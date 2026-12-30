@@ -142,6 +142,49 @@ ALTER TABLE runs ADD COLUMN replaced_at INTEGER;
 `, `
 ALTER TABLE projects ADD COLUMN agent TEXT CHECK (agent IN ('claude', 'codex', 'gemini'));
 ALTER TABLE projects ADD COLUMN links TEXT NOT NULL DEFAULT '[]';
+`, `
+CREATE TABLE new_runs (
+  id TEXT PRIMARY KEY,
+  chat_id TEXT NOT NULL REFERENCES chats(id) ON DELETE CASCADE,
+  agent TEXT NOT NULL CHECK (agent IN ('claude', 'codex', 'gemini')),
+  model TEXT,
+  kind TEXT NOT NULL CHECK (kind IN ('chat', 'review', 'side')),
+  status TEXT NOT NULL CHECK (status IN
+    ('queued', 'running', 'succeeded', 'failed', 'stopped', 'quota_exhausted')),
+  error_code TEXT,
+  error_message TEXT,
+  prompt_seq INTEGER,
+  before_snapshot TEXT,
+  after_snapshot TEXT,
+  pid INTEGER,
+  pid_started TEXT,
+  created_at INTEGER NOT NULL,
+  started_at INTEGER,
+  ended_at INTEGER,
+  effort TEXT,
+  replaced_at INTEGER
+) STRICT;
+INSERT INTO new_runs SELECT * FROM runs ORDER BY rowid;
+DROP TABLE runs;
+ALTER TABLE new_runs RENAME TO runs;
+CREATE UNIQUE INDEX one_active_run_per_chat
+  ON runs(chat_id) WHERE status IN ('queued', 'running') AND kind != 'side';
+CREATE UNIQUE INDEX one_active_side_run_per_chat
+  ON runs(chat_id) WHERE status IN ('queued', 'running') AND kind = 'side';
+CREATE TABLE new_messages (
+  chat_id TEXT NOT NULL REFERENCES chats(id) ON DELETE CASCADE,
+  seq INTEGER NOT NULL,
+  run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+  author TEXT NOT NULL CHECK (author IN ('user', 'claude', 'codex', 'gemini')),
+  kind TEXT NOT NULL CHECK (kind IN ('chat', 'review', 'side')),
+  text TEXT NOT NULL,
+  partial INTEGER NOT NULL DEFAULT 0 CHECK (partial IN (0, 1)),
+  created_at INTEGER NOT NULL,
+  PRIMARY KEY (chat_id, seq)
+) STRICT;
+INSERT INTO new_messages SELECT * FROM messages ORDER BY rowid;
+DROP TABLE messages;
+ALTER TABLE new_messages RENAME TO messages;
 `];
 
 function inTransaction<T>(sql: DatabaseSync, work: () => T): T {

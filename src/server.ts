@@ -83,6 +83,12 @@ async function readJson(req: IncomingMessage): Promise<Record<string, unknown>> 
   throw bad('The request is not valid');
 }
 
+function readMessage(value: unknown): string {
+  if (typeof value !== 'string' || !value.trim()) throw bad('Type a message');
+  if (value.length > 200_000) throw new AppError(413, 'too_large', 'The message is longer than 200,000 characters');
+  return value;
+}
+
 function readTitle(value: unknown, kind = 'chat'): string {
   if (typeof value !== 'string' || !value.trim() || value.length > 200) throw bad(`A ${kind} name needs 1 to 200 characters`);
   return value.trim();
@@ -296,7 +302,7 @@ export async function startServer(options: ServerOptions) {
              FROM chats LEFT JOIN (
                SELECT chat_id, max(rowid), json_object('agent', agent, 'kind', kind, 'status', status, 'errorMessage', error_message,
                  'startedAt', started_at, 'endedAt', ended_at) AS lastRun
-               FROM runs GROUP BY chat_id) ON chat_id = chats.id
+               FROM runs WHERE kind != 'side' GROUP BY chat_id) ON chat_id = chats.id
              WHERE title LIKE ?1 ESCAPE '\\' OR EXISTS (SELECT 1 FROM messages WHERE chat_id = chats.id AND text LIKE ?1 ESCAPE '\\')
              ORDER BY updated_at DESC, chats.rowid DESC`, query)
             .map((chat) => ({ ...chat, network: Boolean(chat.network), starred: Boolean(chat.starred), active: Boolean(chat.active), lastRun: chat.lastRun && JSON.parse(chat.lastRun) })),
@@ -393,12 +399,15 @@ export async function startServer(options: ServerOptions) {
       case 'DELETE projects/:id': // Its chats stay, outside any project.
         db.run('DELETE FROM projects WHERE id = ?', findProject(id).id);
         return reply(200, {});
+      case 'POST chats/:id/side': {
+        const body = await readJson(req);
+        return reply(202, { runId: await runner.send(findChat(id!).id, readAgent(body.agent), readOptions(body), { type: 'side', text: readMessage(body.text) }) });
+      }
       case 'POST chats/:id/messages': {
         const body = await readJson(req);
         const chat = findChat(id!);
-        if (typeof body.text !== 'string' || !body.text.trim()) throw bad('Type a message');
-        if (body.text.length > 200_000) throw new AppError(413, 'too_large', 'The message is longer than 200,000 characters');
-        const { text, replaces } = body;
+        const text = readMessage(body.text);
+        const { replaces } = body;
         if (replaces !== undefined && typeof replaces !== 'string') throw bad('That message is not valid');
         const task = { type: 'message' as const, text, attachmentIds: body.attachmentIds ?? [], replaces };
         const agent = readAgent(body.agent);
