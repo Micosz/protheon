@@ -8,6 +8,7 @@ import { pipeline } from 'node:stream/promises';
 import type { Db } from './db.ts';
 import { AppError } from './errors.ts';
 import { cleanAttachmentName, MAX_FOLDER_HEADER, validateFolderPlan } from './folder-path.ts';
+import { extractZipToFolder } from './zip.ts';
 
 export type Attachment = { id: string; name: string; size: number; files: number | null; runId: string | null; queuedId: string | null };
 export type AttachmentItem = { path: string; files: number | null };
@@ -45,7 +46,15 @@ export function createAttachments(db: Db, dataDir: string) {
       },
     });
     try {
-      await pipeline(req, count, createWriteStream(join(folder, name), { flags: 'wx', mode: 0o600 }));
+      const target = join(folder, name);
+      await pipeline(req, count, createWriteStream(target, { flags: 'wx', mode: 0o600 }));
+      if (/\.zip$/i.test(name)) {
+        const extracted = await extractZipToFolder(target, folder, name);
+        rmSync(target, { force: true });
+        db.run('INSERT INTO attachments (id, chat_id, name, size, files, created_at) VALUES (?, ?, ?, ?, ?, ?)',
+          id, chatId, extracted.name, extracted.totalBytes, extracted.files, Date.now());
+        return { id, name: extracted.name, size: extracted.totalBytes, files: extracted.files, runId: null, queuedId: null };
+      }
       // Fails if the chat was deleted meanwhile.
       db.run('INSERT INTO attachments (id, chat_id, name, size, files, created_at) VALUES (?, ?, ?, ?, NULL, ?)', id, chatId, name, size, Date.now());
     } catch (error) {
