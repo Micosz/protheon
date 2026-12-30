@@ -1233,7 +1233,7 @@ async function openDiff(runId, path) {
   const { id } = current.chat;
   const [result, fileExists] = await Promise.all([
     api('GET', `runs/${runId}/diff?path=${encode(path)}`).catch((error) => {
-      if (error.status === 404) return { missing: error.message };
+      if (error.code === 'not_found') return { missing: error.message };
       throw error;
     }),
     fileExistsNow(id, path),

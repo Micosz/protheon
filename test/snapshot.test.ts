@@ -448,3 +448,57 @@ test('GET runs/:id/diff returns line diffs, edge cases, and rejects bad paths', 
   assert.equal(expired.status, 404);
   assert.equal(expired.body.error.message, 'The file list of this task is gone');
 });
+
+test('GET runs/:id/diff separates a file from a folder that reuses its name', async (t) => {
+  const app = await start(t);
+  const folder = join(app.root, 'work');
+  mkdirSync(join(folder, 'dir'), { recursive: true });
+  writeFileSync(join(folder, 'plain'), 'old plain\nsecond line\n');
+  writeFileSync(join(folder, 'dir/a.txt'), 'in dir\n');
+  writeFileSync(join(folder, 'dir/b.bin'), Buffer.from([0x00, 0x01, 0xff, 0x02]));
+
+  const chat = await app.createChat({ workspace: folder });
+  const mutate = [
+    "const fs = require('fs');",
+    "fs.unlinkSync('plain');",
+    "fs.mkdirSync('plain');",
+    "fs.writeFileSync('plain/one.txt', 'inside new folder\\n');",
+    "fs.writeFileSync('plain/two.bin', Buffer.from([0x00, 0xfe, 0x03]));",
+    "fs.rmSync('dir', { recursive: true, force: true });",
+    "fs.writeFileSync('dir', 'now a plain file\\n');",
+  ].join('\n');
+  const script64 = Buffer.from(mutate, 'utf8').toString('base64');
+  const { body: { runId } } = await app.send(chat.id, `[run] node -e "eval(Buffer.from('${script64}','base64').toString())"`);
+  await app.finished(chat.id);
+
+  const diffOf = (path: string) => app.request('GET', `runs/${runId}/diff?path=${encodeURIComponent(path)}`);
+
+  // File replaced by a folder containing text and binary files.
+  assert.deepEqual((await diffOf('plain')).body, {
+    kind: 'text',
+    lines: [
+      { type: 'delete', old: 1, new: null, text: 'old plain' },
+      { type: 'delete', old: 2, new: null, text: 'second line' },
+    ],
+    more: 0,
+  });
+  assert.deepEqual((await diffOf('plain/one.txt')).body, {
+    kind: 'text',
+    lines: [{ type: 'add', old: null, new: 1, text: 'inside new folder' }],
+    more: 0,
+  });
+  assert.deepEqual((await diffOf('plain/two.bin')).body, { kind: 'binary', lines: [], more: 0 });
+
+  // Folder containing text and binary files replaced by a single file.
+  assert.deepEqual((await diffOf('dir')).body, {
+    kind: 'text',
+    lines: [{ type: 'add', old: null, new: 1, text: 'now a plain file' }],
+    more: 0,
+  });
+  assert.deepEqual((await diffOf('dir/a.txt')).body, {
+    kind: 'text',
+    lines: [{ type: 'delete', old: 1, new: null, text: 'in dir' }],
+    more: 0,
+  });
+  assert.deepEqual((await diffOf('dir/b.bin')).body, { kind: 'binary', lines: [], more: 0 });
+});

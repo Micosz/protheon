@@ -490,7 +490,7 @@ body:has(#tuner:popover-open) #tune { color: var(--ink); background: var(--soft)
 .segmented { display: flex; flex: none; padding: 2px; border-radius: 99px; background: var(--rule); }
 .segmented button { min-height: 28px; padding: 0 11px; border: 0; font-size: .82rem; color: var(--ink); }
 .segmented button[aria-pressed=true] { background: var(--pill); color: var(--on-pill); }
-.diff { overflow-x: auto; border: 1px solid var(--rule); border-radius: 10px; background: var(--soft); font: 400 .84rem/1.55 var(--code); tab-size: 2; }
+.diff { display: grid; grid-template-columns: minmax(max-content, 1fr); overflow-x: auto; border: 1px solid var(--rule); border-radius: 10px; background: var(--soft); font: 400 .84rem/1.55 var(--code); tab-size: 2; }
 .diff-line { display: grid; grid-template-columns: 3.6em 3.6em 1.4em minmax(0, 1fr); min-width: max-content; }
 .diff-line.add { background: var(--diff-add-bg); color: var(--diff-add-ink); }
 .diff-line.delete { background: var(--diff-del-bg); color: var(--diff-del-ink); }

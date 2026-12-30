@@ -24,6 +24,19 @@ export type Snapshots = ReturnType<typeof createSnapshots>;
 
 const gapText = (count: number) => `${count} ${count === 1 ? 'line' : 'lines'} not shown`;
 
+function linesFromBlob(data: Buffer, type: 'add' | 'delete', maxLines = MAX_DIFF_LINES): { lines: DiffLine[]; more: number } {
+  if (!data.length) return { lines: [], more: 0 };
+  const rows = data.toString('utf8').split('\n');
+  if (rows.at(-1) === '') rows.pop();
+  const lines = rows.slice(0, maxLines).map((raw, index): DiffLine => {
+    const text = raw.endsWith('\r') ? raw.slice(0, -1) : raw;
+    return type === 'add'
+      ? { type, old: null, new: index + 1, text }
+      : { type, old: index + 1, new: null, text };
+  });
+  return { lines, more: Math.max(0, rows.length - maxLines) };
+}
+
 function countLines(data: Buffer): number {
   if (!data.length) return 0;
   let count = 1;
@@ -294,6 +307,11 @@ export function createSnapshots(folder: string, maxFileSize = 50 * 1024 * 1024) 
 
     const blobs = await readBlobs(repo, oids);
     if (blobs.some((data) => !isUtf8(data) || data.includes(0))) return { kind: 'binary', lines: [], more: 0 };
+
+    // A/D paths can share a name with a directory on the other side, so build lines directly from the single blob instead of git diff pathspec.
+    if (entry.status === 'A' || entry.status === 'D') {
+      return { kind: 'text', ...linesFromBlob(blobs[0]!, entry.status === 'A' ? 'add' : 'delete') };
+    }
 
     const raw = await git(repo, [
       '-c', 'core.autocrlf=false', '--literal-pathspecs',
