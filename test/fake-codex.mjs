@@ -27,6 +27,13 @@ if (process.argv[2] === 'heartbeat') {
       { title: 'Fix export button', prompt: 'Update the export button in app.js' },
       { title: 'Rewrite README', prompt: 'Write a clearer README.md', agent: 'codex' },
     ]) + '\n```');
+  } else if (request.includes('[ask]')) {
+    text('Which color do you want for the button?');
+  } else if (/\[forward:([^\]]+)\]/.test(request)) {
+    const taskChatId = /\[forward:([^\]]+)\]/.exec(request)[1];
+    text('Forwarding that to the existing task.\n\n```protheon-tasks\n' + JSON.stringify([
+      { taskChatId, prompt: 'follow-up instructions', agent: 'codex' },
+    ]) + '\n```');
   } else if (request.includes('[edit]')) {
     appendFileSync('notes.txt', 'แก้โดย AI จำลอง\n');
     text('แก้ notes.txt แล้ว');

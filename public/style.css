@@ -311,6 +311,7 @@ body.entering #nav { translate: -100% 0; }
 .user:lang(th), .user.medium { font-size: 1.6rem; line-height: 1.3; letter-spacing: -.01em; }
 .user.long { font-size: 1.15rem; line-height: 1.55; letter-spacing: 0; }
 .user p:not(.notice) { white-space: pre-wrap; }
+.user .report { font: .95rem/1.55 var(--body); letter-spacing: 0; }
 .user .notice { margin-top: 10px; font-family: var(--body); letter-spacing: 0; line-height: 1.5; }
 .user > footer { margin-top: 6px; font-family: var(--body); letter-spacing: 0; }
 .editor { display: grid; gap: 10px; }
@@ -643,6 +644,14 @@ input[type=radio], input[type=checkbox] { accent-color: var(--water); }
   *, ::before, ::after { animation: none !important; transition: none !important; }
   #work li button:hover, #work li button:active, .library-open:hover, .library-open:active, .card:hover, .card:active, button:active, button.icon:hover, summary.icon:hover, .round:hover, #work-cast .figure:hover, #recent button:hover, #skills li:hover, #efforts label:hover::before { transform: none; translate: none; }
 }
+
+.task-group { margin-bottom: 16px; }
+.task-group h3 { margin: 0 0 8px; font-size: 13px; color: var(--faint); font-weight: 600; }
+.task-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+.task-list li { display: flex; align-items: center; gap: 8px; padding: 6px 8px; border: 1px solid var(--rule); border-radius: 10px; background: var(--soft); }
+.task-open { flex: 1; text-align: left; background: none; border: 0; padding: 0; color: inherit; cursor: pointer; display: grid; gap: 2px; min-width: 0; }
+.task-open span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; }
+.task-open small { color: var(--faint); font-size: 12px; }
 
 @media print {
   :root, :root[data-theme=dark] {

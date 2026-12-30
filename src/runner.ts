@@ -4,7 +4,7 @@ import { mkdirSync, realpathSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Agent, AgentName, Agents } from './agent.ts';
 import type { Attachments } from './attachments.ts';
-import { coordinatorPrompt, parseCoordinatorTasks } from './coordinator.ts';
+import { coordinatorPrompt, formatTaskReports, listSubtasks, parseCoordinatorTasks, type TaskReport } from './coordinator.ts';
 import type { Db } from './db.ts';
 import { AppError } from './errors.ts';
 import { buildPrompt } from './history.ts';
@@ -22,7 +22,8 @@ type Result = {
   message?: string;
   sessionId?: string | null;
 };
-type Task = { type: 'message'; text: string; attachmentIds: unknown; replaces?: string } | { type: 'retry'; runId: string } | { type: 'review' } | { type: 'side'; text: string };
+type RunOrigin = 'user' | 'report' | 'schedule';
+type Task = { type: 'message'; text: string; attachmentIds: unknown; replaces?: string; origin?: RunOrigin } | { type: 'retry'; runId: string } | { type: 'review' } | { type: 'side'; text: string };
 /** One run that is waiting or working. */
 type Job = {
   runId: string;
@@ -79,6 +80,7 @@ export function createRunner(options: {
   rules: WorkspaceRules;
   stopDelayMs: number;
   timeoutMs: number;
+  reportBatchMs?: number;
   now?: () => number;
   canWrite?: () => boolean;
   onEvent(event: RunEvent): void;
@@ -88,11 +90,13 @@ export function createRunner(options: {
   const runsDir = join(options.dataDir, 'runs');
   const jobs = new Map<string, Job>(); // In the order they were asked for.
   const restores = new Set<{ workspace: string; done: Promise<unknown> }>();
+  const pendingReports = new Map<string, TaskReport[]>();
+  const reportTimers = new Map<string, NodeJS.Timeout>();
   let closing = false;
 
   const readChat = (id: string) =>
-    db.get<{ workspace: string; network: number; role: 'chat' | 'coordinator' | 'task'; projectId: string | null }>(
-      'SELECT workspace, network, role, project_id AS projectId FROM chats WHERE id = ?', id);
+    db.get<{ title: string; workspace: string; network: number; role: 'chat' | 'coordinator' | 'task'; projectId: string | null; parentChatId: string | null }>(
+      'SELECT title, workspace, network, role, project_id AS projectId, parent_chat_id AS parentChatId FROM chats WHERE id = ?', id);
   const defaultProjectAgent = (chatId: string, fallback: AgentName): AgentName =>
     db.get<{ agent: AgentName | null }>('SELECT p.agent FROM projects p JOIN chats c ON c.project_id = p.id WHERE c.id = ?', chatId)?.agent ?? fallback;
 
@@ -114,8 +118,9 @@ export function createRunner(options: {
   };
 
   function finish(chatId: string, runId: string, agent: string, result: Result, launched = true) {
-    const { prompt_seq, kind } = db.get<{ prompt_seq: number; kind: string }>('SELECT prompt_seq, kind FROM runs WHERE id = ?', runId)!;
+    const { prompt_seq, kind, origin } = db.get<{ prompt_seq: number; kind: string; origin: RunOrigin }>('SELECT prompt_seq, kind, origin FROM runs WHERE id = ?', runId)!;
     const chat = readChat(chatId);
+    const forwards: { proposalId: string; taskChatId: string; agent: AgentName; prompt: string }[] = [];
     const events = db.transaction(() => {
       const ok = result.status === 'succeeded';
       const rawText = db.all<{ payload: string }>("SELECT payload FROM run_events WHERE run_id = ? AND type = 'text' ORDER BY id", runId)
@@ -127,10 +132,23 @@ export function createRunner(options: {
       const seen = text ? addMessage(chatId, runId, agent, text, !ok, kind) : prompt_seq;
       const now = Date.now();
       for (const task of parsed.tasks) {
-        db.run(
-          `INSERT INTO task_proposals (id, chat_id, run_id, title, prompt, agent, status, created_at)
-           VALUES (?, ?, ?, ?, ?, ?, 'pending', ?)`,
-          randomUUID(), chatId, runId, task.title, task.prompt, task.agent, now);
+        const proposalId = randomUUID();
+        const existing = task.taskChatId
+          ? db.get<{ id: string; title: string }>('SELECT id, title FROM chats WHERE id = ? AND parent_chat_id = ?', task.taskChatId, chatId)
+          : undefined;
+        if (existing) {
+          db.run(
+            `INSERT INTO task_proposals (id, chat_id, run_id, title, prompt, agent, status, task_chat_id, created_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            proposalId, chatId, runId, existing.title, task.prompt, task.agent, origin === 'user' ? 'started' : 'pending', existing.id, now);
+          // The answer to a report waits for the user. Its follow-up would end in a new report, and so on without end.
+          if (origin === 'user') forwards.push({ proposalId, taskChatId: existing.id, agent: task.agent, prompt: task.prompt });
+        } else {
+          db.run(
+            `INSERT INTO task_proposals (id, chat_id, run_id, title, prompt, agent, status, created_at)
+             VALUES (?, ?, ?, ?, ?, ?, 'pending', ?)`,
+            proposalId, chatId, runId, task.title, task.prompt, task.agent, now);
+        }
       }
       if (launched && kind === 'chat') db.run(
         `INSERT INTO agent_state (chat_id, agent, session_id, seen_seq) VALUES (?, ?, ?, ?)
@@ -147,6 +165,12 @@ export function createRunner(options: {
     });
     rmSync(join(runsDir, runId), { recursive: true, force: true });
     events.forEach(options.onEvent);
+    if (!closing && forwards.length && (!options.canWrite || options.canWrite())) {
+      for (const item of forwards) {
+        void enqueueOrSend(item.taskChatId, item.agent, { model: null, effort: null }, { text: item.prompt, attachmentIds: [], queue: true })
+          .catch(() => db.run("UPDATE task_proposals SET status = 'pending' WHERE id = ?", item.proposalId));
+      }
+    }
     if (kind !== 'side') options.onEnd?.({ chatId, status: result.status }); // The main task may still be working.
   }
 
@@ -195,8 +219,9 @@ export function createRunner(options: {
         db.run('UPDATE runs SET replaced_at = ? WHERE chat_id = ? AND rowid >= ? AND replaced_at IS NULL', now, chatId, replaced.rowid);
         db.run('UPDATE agent_state SET session_id = NULL, seen_seq = 0 WHERE chat_id = ?', chatId); // Every session has read the old message.
       }
-      db.run(`INSERT INTO runs (id, chat_id, agent, model, effort, kind, status, prompt_seq, created_at) VALUES (?, ?, ?, ?, ?, ?, 'queued', ?, ?)`,
-        runId, chatId, agentName, model, effort, kind, promptSeq, now);
+      const origin: RunOrigin = task.type === 'message' && task.origin ? task.origin : 'user';
+      db.run(`INSERT INTO runs (id, chat_id, agent, model, effort, kind, origin, status, prompt_seq, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?)`,
+        runId, chatId, agentName, model, effort, kind, origin, promptSeq, now);
       if (task.type === 'message' || task.type === 'side') db.run('UPDATE runs SET prompt_seq = ? WHERE id = ?', addMessage(chatId, runId, 'user', task.text, false, kind), runId);
       if (task.type === 'message') options.attachments.claim(chatId, task.attachmentIds, runId, replaced?.id);
       db.run('UPDATE chats SET updated_at = ? WHERE id = ?', now, chatId);
@@ -296,6 +321,28 @@ export function createRunner(options: {
     }
   }
 
+  function queueReport(parentChatId: string, report: TaskReport) {
+    const batch = pendingReports.get(parentChatId) ?? [];
+    batch.push(report);
+    pendingReports.set(parentChatId, batch);
+    const existing = reportTimers.get(parentChatId);
+    if (existing) clearTimeout(existing);
+    const delay = options.reportBatchMs ?? 3000;
+    reportTimers.set(parentChatId, setTimeout(() => {
+      reportTimers.delete(parentChatId);
+      const drained = pendingReports.get(parentChatId) ?? [];
+      pendingReports.delete(parentChatId);
+      if (!drained.length || closing || (options.canWrite && !options.canWrite())) return;
+      if (!readChat(parentChatId)) return;
+      const lastAgent = db.get<{ agent: AgentName }>("SELECT agent FROM runs WHERE chat_id = ? AND kind = 'chat' ORDER BY rowid DESC LIMIT 1", parentChatId)?.agent;
+      const fallback = (Object.keys(agents)[0] ?? 'codex') as AgentName;
+      const coordAgent = lastAgent ?? defaultProjectAgent(parentChatId, fallback);
+      void enqueueOrSend(parentChatId, coordAgent, { model: null, effort: null }, {
+        text: formatTaskReports(drained), attachmentIds: [], queue: true, origin: 'report',
+      }).catch((error) => console.error('Could not report sub-task completion', error));
+    }, delay));
+  }
+
   function settle(job: Job, result: Result) {
     // Before the page hears that the run ended, because it reads the queue then.
     if (job.kind !== 'side' && result.status !== 'succeeded') db.run('UPDATE queued_messages SET paused = 1 WHERE chat_id = ?', job.chatId);
@@ -307,22 +354,30 @@ export function createRunner(options: {
       db.run('UPDATE queued_messages SET paused = 0 WHERE chat_id = ?', job.chatId);
       void popAndSend(job.chatId, false);
     }
+    // A task that the user stopped is not reported, because the answer to a report is a new run.
+    const chat = job.kind === 'chat' && result.status !== 'stopped' && !closing && (!options.canWrite || options.canWrite()) ? readChat(job.chatId) : undefined;
+    if (chat?.parentChatId) {
+      const answer = db.get<{ text: string }>("SELECT text FROM messages WHERE run_id = ? AND author != 'user' ORDER BY seq DESC LIMIT 1", job.runId)?.text ?? '';
+      const files = db.all<{ path: string; change: string }>('SELECT path, change FROM run_files WHERE run_id = ? ORDER BY rowid', job.runId);
+      queueReport(chat.parentChatId, { taskChatId: job.chatId, title: chat.title, status: result.status, error: result.message ?? null, answer, files });
+    }
   }
 
   async function enqueueOrSend(
     chatId: string,
     agentName: AgentName,
     opts: { model: string | null; effort: string | null },
-    task: { text: string; attachmentIds: unknown; replaces?: string; queue?: boolean },
+    task: { text: string; attachmentIds: unknown; replaces?: string; queue?: boolean; origin?: 'user' | 'report' },
   ): Promise<{ runId?: string; queued?: { id: string; agent: AgentName; model: string | null; effort: string | null; text: string; problem: string | null; paused: boolean; createdAt: number } }> {
+    const origin = task.origin ?? 'user';
     if (task.replaces !== undefined || !task.queue) {
-      return { runId: await send(chatId, agentName, opts, { type: 'message', text: task.text, attachmentIds: task.attachmentIds, replaces: task.replaces }) };
+      return { runId: await send(chatId, agentName, opts, { type: 'message', text: task.text, attachmentIds: task.attachmentIds, replaces: task.replaces, origin }) };
     }
     const row = readChat(chatId);
     if (!row) throw new AppError(404, 'not_found', 'This chat was not found');
     const busy = () => Boolean(db.get("SELECT 1 FROM runs WHERE chat_id = ? AND status IN ('queued', 'running') AND kind != 'side'", chatId));
     if (!busy()) {
-      return { runId: await send(chatId, agentName, opts, { type: 'message', text: task.text, attachmentIds: task.attachmentIds }) };
+      return { runId: await send(chatId, agentName, opts, { type: 'message', text: task.text, attachmentIds: task.attachmentIds, origin }) };
     }
     const queuedId = randomUUID();
     const now = Date.now();
@@ -332,19 +387,19 @@ export function createRunner(options: {
       const { count } = db.get<{ count: number }>('SELECT count(*) AS count FROM queued_messages WHERE chat_id = ?', chatId)!;
       if (count >= MAX_QUEUED) throw new AppError(400, 'invalid_input', `You can queue up to ${MAX_QUEUED} messages per chat`);
       db.run(
-        'INSERT INTO queued_messages (id, chat_id, agent, model, effort, text, problem, paused, created_at) VALUES (?, ?, ?, ?, ?, ?, NULL, 0, ?)',
-        queuedId, chatId, agentName, opts.model, opts.effort, task.text, now);
+        'INSERT INTO queued_messages (id, chat_id, agent, model, effort, text, origin, problem, paused, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, NULL, 0, ?)',
+        queuedId, chatId, agentName, opts.model, opts.effort, task.text, origin, now);
       options.attachments.claimForQueue(chatId, task.attachmentIds, queuedId);
     });
     if (becameIdle) {
-      return { runId: await send(chatId, agentName, opts, { type: 'message', text: task.text, attachmentIds: task.attachmentIds }) };
+      return { runId: await send(chatId, agentName, opts, { type: 'message', text: task.text, attachmentIds: task.attachmentIds, origin }) };
     }
     return { queued: { id: queuedId, agent: agentName, model: opts.model, effort: opts.effort, text: task.text, problem: null, paused: false, createdAt: now } };
   }
 
   async function popAndSend(chatId: string, manual: boolean): Promise<string | null> {
-    const item = db.get<{ id: string; agent: AgentName; model: string | null; effort: string | null; text: string }>(
-      'SELECT id, agent, model, effort, text FROM queued_messages WHERE chat_id = ? ORDER BY rowid LIMIT 1', chatId);
+    const item = db.get<{ id: string; agent: AgentName; model: string | null; effort: string | null; text: string; origin: 'user' | 'report' }>(
+      'SELECT id, agent, model, effort, text, origin FROM queued_messages WHERE chat_id = ? ORDER BY rowid LIMIT 1', chatId);
     if (!item) {
       if (manual) throw new AppError(400, 'invalid_input', 'There is no queued message to send');
       return null;
@@ -386,8 +441,8 @@ export function createRunner(options: {
       }
       const now = Date.now();
       db.run(
-        "INSERT INTO runs (id, chat_id, agent, model, effort, kind, status, prompt_seq, created_at) VALUES (?, ?, ?, ?, ?, 'chat', 'queued', NULL, ?)",
-        runId, chatId, item.agent, item.model, item.effort, now);
+        "INSERT INTO runs (id, chat_id, agent, model, effort, kind, origin, status, prompt_seq, created_at) VALUES (?, ?, ?, ?, ?, 'chat', ?, 'queued', NULL, ?)",
+        runId, chatId, item.agent, item.model, item.effort, item.origin, now);
       db.run('UPDATE runs SET prompt_seq = ? WHERE id = ?', addMessage(chatId, runId, 'user', item.text, false, 'chat'), runId);
       options.attachments.claimFromQueue(chatId, item.id, runId);
       db.run('DELETE FROM queued_messages WHERE id = ?', item.id);
@@ -465,7 +520,9 @@ export function createRunner(options: {
     const text = db.get<{ text: string }>('SELECT text FROM messages WHERE chat_id = ? AND seq = ?', chatId, prompt_seq)?.text ?? REVIEW;
     const asked = prompt_seq === null ? [] : db.all<{ text: string }>("SELECT text FROM messages m JOIN runs r ON r.id = m.run_id WHERE m.chat_id = ? AND author = 'user' AND seq <= ? AND replaced_at IS NULL AND (r.kind != 'side' OR r.id = ?) ORDER BY seq", chatId, prompt_seq, runId);
     const skills = useSkills(rules.home, asked.map((message) => message.text), runDir);
-    const coord = job.role === 'coordinator' && job.kind === 'chat' ? coordinatorPrompt(defaultProjectAgent(chatId, agentName)) : '';
+    const coord = job.role === 'coordinator' && job.kind === 'chat'
+      ? coordinatorPrompt(defaultProjectAgent(chatId, agentName), listSubtasks(db, chatId).map(({ id, title, group }) => ({ id, title, group })))
+      : '';
     const { prompt, omitted } = buildPrompt(db, {
       chatId, agentName, runDir, promptSeq: prompt_seq, whole: job.kind !== 'chat',
       request: (attachments.length
@@ -675,6 +732,9 @@ export function createRunner(options: {
     },
     async stopAll() {
       closing = true;
+      for (const timer of reportTimers.values()) clearTimeout(timer);
+      reportTimers.clear();
+      pendingReports.clear();
       const all = [...jobs.values()];
       all.forEach((job) => stop(job, 'stopped'));
       await Promise.all([...all.map((job) => job.done.promise), ...[...restores].map((lock) => lock.done)]);
