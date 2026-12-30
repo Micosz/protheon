@@ -24,6 +24,7 @@
       </header>
       <button id="new-chat" type="button"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 4v12M4 10h12"/></svg>New chat</button>
       <button id="open-work" type="button"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 5.500h.01M4 10h.01M4 14.500h.01" stroke-width="2.600"/><path d="M8 5.500h8.500M8 10h8.500M8 14.500h8.500"/></svg>All work<span id="work-count" hidden></span></button>
+      <button id="open-library" type="button"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4.5 4h11v12h-11zM7.5 8h5M7.5 11.5h5"/></svg>Library</button>
       <div class="search">
         <button id="open-search" type="button"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M8.7 13.9a5.2 5.2 0 1 0 0-10.4 5.2 5.2 0 0 0 0 10.4zM12.6 12.6l4 4"/></svg>Search<kbd>⌘K</kbd></button>
         <input id="search" type="search" aria-label="Search every chat" placeholder="Search every chat" autocomplete="off" spellcheck="false" hidden>
@@ -83,6 +84,21 @@
           <div id="work-cast" aria-hidden="true"></div>
         </header>
         <div id="work-groups"></div>
+      </section>
+      <section id="library" aria-labelledby="library-title" hidden>
+        <header class="library-hero">
+          <div>
+            <h1 id="library-title">Library</h1>
+            <p id="library-summary">Files created by agents across your chats</p>
+          </div>
+        </header>
+        <div class="library-controls">
+          <input id="library-search" type="search" maxlength="200" aria-label="Search files" placeholder="Search files" autocomplete="off" spellcheck="false">
+          <div id="library-types" role="group" aria-label="File type"></div>
+        </div>
+        <ul id="library-list"></ul>
+        <p id="library-empty" class="notice" hidden></p>
+        <div class="library-more"><button id="library-more" type="button" hidden>Show more</button></div>
       </section>
       <div id="find" role="search" aria-label="Find in this chat" hidden>
         <input id="find-text" type="text" aria-label="Words to find" placeholder="Find in this chat" autocomplete="off" spellcheck="false">
