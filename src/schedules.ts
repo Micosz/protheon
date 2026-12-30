@@ -113,6 +113,8 @@ export function createScheduler(options: {
     const quota = await agent.quota().catch(() => null);
     const quotaProblem = quotaLimitReason(quota, 100, atMs);
     if (quotaProblem) return fail(quotaProblem);
+    // Things may have changed while the agent answered.
+    if (!canRun() || !db.get(advanceTo === null ? 'SELECT 1 FROM schedules WHERE id = ?' : 'SELECT 1 FROM schedules WHERE id = ? AND enabled = 1 AND next_at = ?', ...(advanceTo === null ? [row.id] : [row.id, row.nextAt]))) return null;
 
     const chatId = randomUUID();
     const title = `${row.name} · ${formatScheduleDate(atMs)}`.slice(0, 200);

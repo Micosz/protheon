@@ -145,10 +145,11 @@ test('scheduled tasks fire on simulated clock, respect catch-up/quota/extra-usag
   const leaseSched = (await app.request('POST', 'schedules', {
     name: 'Lease check', text: 'do not run', agent: 'codex', workspace: folder, days: 127, minuteOfDay: 22 * 60 + 10,
   })).body.schedule;
-  writeFileSync(join(backups, 'samut-lease.json'), JSON.stringify({
-    deviceId: 'other', deviceName: 'Other Mac', heartbeatAt: Date.now(), released: false, term: 99,
-  }));
   for (let i = 0; i < 50 && (await app.request('GET', 'status')).body.lease.state !== 'locked'; i++) {
+    // Written again each time, because a heartbeat that was already on its way can replace it.
+    writeFileSync(join(backups, 'samut-lease.json'), JSON.stringify({
+      deviceId: 'other', deviceName: 'Other Mac', heartbeatAt: Date.now(), released: false, term: 99,
+    }));
     await new Promise((r) => setTimeout(r, 20));
   }
   clock = new Date(2026, 11, 29, 22, 15, 0, 0).getTime();
@@ -158,6 +159,8 @@ test('scheduled tasks fire on simulated clock, respect catch-up/quota/extra-usag
 
   // 7. Restoring a backup recalculates next_at in the future so old schedules never fire immediately.
   assert.equal((await app.request('POST', 'lease/takeover')).status, 200);
+  for (const { id } of (await app.request('GET', 'schedules')).body.schedules) await app.request('DELETE', `schedules/${id}`); // The backup brings its own.
+  for (let i = 0; i < 400 && (await app.request('GET', 'chats')).body.chats.some((chat: any) => chat.active); i++) await new Promise((r) => setTimeout(r, 25));
   clock = new Date(2027, 0, 5, 12, 0, 0, 0).getTime();
   assert.equal((await app.request('POST', 'backups/restore', { backupId })).status, 200);
   await new Promise((r) => setTimeout(r, 120));
