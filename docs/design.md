@@ -715,7 +715,7 @@ run ends → pending → allowed → new run (queued)
 3. Allow one site. Done when the run after it is back to `allowedDomains: []`, and `test:sandbox` passes on a Mac.
 4. The card. Done when Enter allows nothing, a used card cannot be answered, and old answers can be read again.
 
-### Parallel sub-tasks with folder copies (#118 — proposal, awaiting approval)
+### Parallel sub-tasks with folder copies (#118 — approved by Mark on 2026-12-30, not built yet)
 
 > Each parallel sub-task works in its own isolated copy of the project folder so up to 2–3 sub-tasks can run at the same time without editing the real project folder until the user accepts their changes (#119). **Must ship together with #119.**
 
