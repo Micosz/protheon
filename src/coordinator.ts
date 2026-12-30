@@ -14,7 +14,7 @@ export type TaskReport = {
 };
 
 const MAX_PROPOSALS = 20;
-const FENCE = /```protheon-tasks\s*\r?\n([\s\S]*?)```/;
+const FENCE = /```protheon-tasks[^\S\n]*\n([\s\S]*?)\n[^\S\n]*```/; // Instructions can hold fences of their own, but never at the start of a line.
 
 export function coordinatorPrompt(defaultAgent: AgentName, tasks: TaskSummaryRef[] = []): string {
   const existing = tasks.length

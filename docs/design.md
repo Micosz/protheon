@@ -208,10 +208,10 @@ JSON in and out, with camelCase field names. Errors are `{"error":{"code":"...",
 | `PATCH /api/projects/:id` | The same fields. A new folder is only for new chats |
 | `DELETE /api/projects/:id` | Deletes the name and the instructions. Its chats and its folder stay |
 | `POST /api/projects/:id/coordinator` | Finds or creates the project's single read-only coordinator chat (`role = 'coordinator'`) |
-| `POST /api/projects/:id/stop` | Stops all active runs in the project, pauses their queues and halts pending automatic starts |
+| `POST /api/projects/:id/stop` | Stops all active runs in the project, pauses their queues and halts pending automatic starts and reports until the user writes to the coordinator. The 80% quota limit is checked when a task is made, and again when one that waited for the folder gets its turn |
 | `PATCH /api/proposals/:id` | Edits a pending task proposal's `title`, `prompt` or `agent`, or marks it `dismissed` |
-| `POST /api/proposals/:id/start` | Starts a pending task proposal as a new sub-task chat (`role = 'task'`, `network = 0`) in the same project and folder, or forwards/queues to an existing `taskChatId` |
-| `POST /api/chats/:id/messages` | `{agent, model?, effort?, text, attachmentIds?, replaces?, queue?}` → 202 `{runId}` when idle or `{queued}` when the chat is busy (up to 10 queued messages per chat). `replaces` is a run whose message this one replaces, with everything after it. See section 6 |
+| `POST /api/proposals/:id/start` | Starts a pending task proposal as a new sub-task chat (`role = 'task'`, `network = 0`) in the same project and folder, or forwards/queues to an existing `taskChatId`. A coordinator reply to the user forwards by itself; a reply to a task report only makes a card, so tasks and reports never go round without the user. A task that the user stopped is not reported |
+| `POST /api/chats/:id/messages` | `{agent, model?, effort?, text, attachmentIds?, replaces?, queue?}` → 202 `{runId}`. A busy chat answers 409 `run_active`, or with `queue: true` keeps the message and answers 202 `{queued}` (up to 10 queued messages per chat). `replaces` is a run whose message this one replaces, with everything after it. See section 6 |
 | `POST /api/chats/:id/continue` | Sends the first paused queued message of that chat → 202 `{runId}` |
 | `PATCH /api/queued/:id` | `{text}` — edits a queued message |
 | `DELETE /api/queued/:id` | Removes a queued message and its attachments |
