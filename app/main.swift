@@ -9,7 +9,7 @@ final class DragStrip: NSView {
   override func mouseUp(with event: NSEvent) { if event.clickCount == 2 { window?.performZoom(nil) } }
 }
 
-final class App: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandlerWithReply,
+final class App: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDelegate, WKDownloadDelegate, WKScriptMessageHandlerWithReply,
   UNUserNotificationCenterDelegate {
   let server = Process()
   let log = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Logs/Protheon.log")
@@ -163,9 +163,23 @@ final class App: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDele
     origin != nil && scheme == "http" && host == origin?.host && port == origin?.port
   }
 
+  func isExportURL(_ url: URL?) -> Bool {
+    guard let url, isProtheon(url.scheme, url.host, url.port) else { return false }
+    let parts = url.pathComponents
+    return parts.count == 5 && parts[1] == "api" && parts[2] == "chats" && parts[4] == "export"
+  }
+
   func webView(_ web: WKWebView, decidePolicyFor action: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
     let url = action.request.url
+    if action.shouldPerformDownload {
+      decisionHandler(action.sourceFrame.isMainFrame && isExportURL(url) ? .download : .cancel)
+      return
+    }
     let ours = url?.absoluteString == "about:blank" || isProtheon(url?.scheme, url?.host, url?.port)
+    if ours && action.sourceFrame.isMainFrame && isExportURL(url) {
+      decisionHandler(.download)
+      return
+    }
     decisionHandler(ours && action.targetFrame != nil ? .allow : .cancel)
     // A preview is a page made by an agent, so only the main page may ask to open a link.
     guard !ours, let url, ["http", "https"].contains(url.scheme), action.navigationType == .linkActivated, action.sourceFrame.isMainFrame else { return }
@@ -175,6 +189,47 @@ final class App: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDele
     alert.addButton(withTitle: "Open")
     alert.addButton(withTitle: "Cancel")
     alert.beginSheetModal(for: window) { if $0 == .alertFirstButtonReturn { NSWorkspace.shared.open(url) } }
+  }
+
+  func webView(_ web: WKWebView, decidePolicyFor response: WKNavigationResponse, decisionHandler: @escaping (WKNavigationResponsePolicy) -> Void) {
+    if !response.canShowMIMEType || isExportURL(response.response.url) {
+      decisionHandler(response.isForMainFrame && isExportURL(response.response.url) ? .download : .cancel)
+      return
+    }
+    decisionHandler(.allow)
+  }
+
+  func webView(_ web: WKWebView, navigationAction: WKNavigationAction, didBecome download: WKDownload) {
+    download.delegate = self
+  }
+
+  func webView(_ web: WKWebView, navigationResponse: WKNavigationResponse, didBecome download: WKDownload) {
+    download.delegate = self
+  }
+
+  func download(_ download: WKDownload, decideDestinationUsing response: URLResponse, suggestedFilename: String,
+                completionHandler: @escaping (URL?) -> Void) {
+    let panel = NSSavePanel()
+    panel.nameFieldStringValue = suggestedFilename.isEmpty ? "chat.md" : suggestedFilename
+    panel.canCreateDirectories = true
+    panel.beginSheetModal(for: window) { choice in
+      guard choice == .OK, let dest = panel.url else {
+        download.cancel()
+        return completionHandler(nil)
+      }
+      // WKDownload refuses to overwrite an existing file even after NSSavePanel asked the user.
+      if FileManager.default.fileExists(atPath: dest.path) { try? FileManager.default.removeItem(at: dest) }
+      completionHandler(dest)
+    }
+  }
+
+  func download(_ download: WKDownload, didFailWithError error: Error, resumeData: Data?) {
+    let ns = error as NSError
+    if ns.domain == NSURLErrorDomain && ns.code == NSURLErrorCancelled { return }
+    let alert = NSAlert()
+    alert.messageText = "Could not save the file"
+    alert.informativeText = error.localizedDescription
+    alert.beginSheetModal(for: window)
   }
 
   func webViewWebContentProcessDidTerminate(_ web: WKWebView) { web.reload() }
