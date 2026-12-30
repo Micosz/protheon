@@ -714,3 +714,31 @@ run ends → pending → allowed → new run (queued)
 2. Allow one file. Done when tests swap the file and a symlink between the card and the answer, and both are refused.
 3. Allow one site. Done when the run after it is back to `allowedDomains: []`, and `test:sandbox` passes on a Mac.
 4. The card. Done when Enter allows nothing, a used card cannot be answered, and old answers can be read again.
+
+### Parallel sub-tasks with folder copies (#118 — proposal, awaiting approval)
+
+> Each parallel sub-task works in its own isolated copy of the project folder so up to 2–3 sub-tasks can run at the same time without editing the real project folder until the user accepts their changes (#119). **Must ship together with #119.**
+
+- **Concurrency limit:** default `2` parallel sub-tasks per project, user-configurable `1` to `3` (`projects.max_parallel INTEGER NOT NULL DEFAULT 2 CHECK (max_parallel BETWEEN 1 AND 3)`).
+- **Copy location & isolation:** `<workspacesDir>/copies/<projectId>/<taskChatId>/` (inside `workspacesDir` with `0700`, never inside the project folder itself, never inside `dataDir` or the backup folder). Each copy passes the exact same `checkWorkspace()` / `recheckWorkspace()` and agent sandbox rules (Claude, Codex, Gemini) as a normal workspace, so an agent in one copy can neither read nor write the real project folder or another sub-task's copy.
+- **How copies are made on macOS:**
+  - Prefer APFS copy-on-write clone (`cp -cR` excluding symlinks outside the workspace? **Open question to measure:** `cp -cR` preserves symlinks as-is, and `recheckWorkspace()` + agent sandboxes already block escaping symlinks, OR we clone only regular files/dirs and skip symlinks — measure with `experiments/copy-bench.mjs` on a real repo with `node_modules`).
+  - Before cloning, check free disk space (`statfs`) and verify the real project folder passes `recheckWorkspace()`.
+  - Keep `base_snapshot` (the snapshot of the real folder at copy time) so `#119` can compute exact 3-way diffs and detect conflicts when merging back.
+- **Failure fallback:** if cloning fails (e.g. `ENOSPC`, non-APFS volume exceeding safe copy size, or I/O error), delete the partial copy directory immediately, record the reason on the task, and fall back to serial queueing on the real project folder (or pause with a clear error if the user configured strict copy-only mode).
+- **Lifecycle & cleanup:**
+  - The real project folder is never modified while sub-tasks run in copies.
+  - Copies are deleted once accepted/merged or discarded in `#119`, or when the sub-task chat is deleted (never while a run is active).
+  - Backups never include folder copies; after restoring a backup on another computer, a sub-task whose copy is missing is marked missing until closed or moved.
+
+| Threat | Answer |
+|---|---|
+| Agent in copy A reads/writes real folder or copy B | Copy lives in its own directory under `workspacesDir/copies/...`; each agent's sandbox confines it to that single copy |
+| Symlink inside project points outside workspace | Real workspace checks and agent sandboxes refuse reads/writes outside the copy; Protheon never follows workspace symlinks during cleanup or diffing |
+| Disk fills up on non-APFS drive or huge `node_modules` | Pre-check free space; on `ENOSPC` / copy error, remove partial copy and fall back to queue with a clear reason |
+| Orphaned copies after crash | Startup recovery leaves copies intact for inspection and deletes only `.partial` temp copy folders |
+
+**Measurements required on macOS before coding (`node experiments/copy-bench.mjs`):**
+1. Wall-clock time and real APFS disk delta for a repo with `node_modules` (10,000+ files).
+2. Behavior on non-APFS external/cloud drives (e.g. Google Drive / exFAT) where `cp -cR` is unsupported.
+3. Confirm whether symlinks inside `node_modules/.bin` should be preserved inside the copy (safe when target is relative inside the copy) while blocking any symlink targeting outside the copy.
