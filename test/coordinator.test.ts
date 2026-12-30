@@ -220,7 +220,7 @@ test('coordinator auto-starts up to 3 tasks by default, blocks on >=80% quota, h
   const { body: { chat: coord } } = await app.request('POST', `projects/${project.id}/coordinator`);
 
   // 1. Proposing 4 tasks auto-starts 3 and leaves the 4th pending with a reason.
-  await app.send(coord.id, '[propose-4]', { agent: 'codex' });
+  await app.send(coord.id, '[propose-4]', { queue: true, agent: 'codex' });
   const afterFour = await app.until(coord.id, (d) =>
     d.proposals.filter((p: any) => p.status === 'started').length === 3
     && d.tasks.length === 3
@@ -240,7 +240,7 @@ test('coordinator auto-starts up to 3 tasks by default, blocks on >=80% quota, h
   // 3. Quota >= 80% blocks auto-start and records the reason.
   claudeQuota = { exhausted: false, windows: [{ minutes: 300, usedPercent: 85, resetsAt: Date.now() + 60_000 }] };
   await app.request('PATCH', `projects/${project.id}`, { agent: 'claude' });
-  await app.send(coord.id, '[propose]', { agent: 'claude' });
+  await app.send(coord.id, '[propose]', { queue: true, agent: 'claude' });
   const afterQuota = await app.until(coord.id, (d) =>
     d.proposals.some((p: any) => p.title === 'Fix export button' && p.reason?.includes('85%')));
   const blocked = afterQuota.proposals.find((p: any) => p.title === 'Fix export button');
@@ -250,7 +250,7 @@ test('coordinator auto-starts up to 3 tasks by default, blocks on >=80% quota, h
   // 4. Extra usage notice stops unattended auto-started sub-task immediately and halts remaining auto-starts;
   //    normal interactive user chat is NOT stopped on extra_usage.
   claudeQuota = { exhausted: false, windows: [{ minutes: 300, usedPercent: 20, resetsAt: Date.now() + 60_000 }] };
-  await app.send(coord.id, '[propose-extra]', { agent: 'claude' });
+  await app.send(coord.id, '[propose-extra]', { queue: true, agent: 'claude' });
   const afterExtra = await app.until(coord.id, (d) => {
     const p1 = d.proposals.find((p: any) => p.title === 'Paid task 1');
     const t1 = p1?.taskChatId && d.tasks.find((task: any) => task.id === p1.taskChatId);
@@ -276,7 +276,7 @@ test('coordinator auto-starts up to 3 tasks by default, blocks on >=80% quota, h
 
   // 5. Stop all tasks in project stops active & queued runs.
   await app.request('PATCH', `projects/${project.id}`, { agent: 'codex' });
-  await app.send(coord.id, '[propose-slow]', { agent: 'codex' });
+  await app.send(coord.id, '[propose-slow]', { queue: true, agent: 'codex' });
   await app.until(coord.id, (d) => d.tasks.some((task: any) => task.title === 'Slow task 1' && ['working', 'queued'].includes(task.group)));
   const stoppedRes = await app.request('POST', `projects/${project.id}/stop`);
   assert.equal(stoppedRes.status, 202);
