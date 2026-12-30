@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, rmSync } from 'node:fs';
+import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { start } from './helper.ts';
@@ -49,6 +49,8 @@ test('a project is checked like a chat', async (t) => {
   const { project } = (await app.request('POST', 'projects', { name: 'a', workspace: folder })).body;
   assert.equal(project.workspace, folder);
   assert.equal(await bad('PUT', 'settings', { backupFolder: folder, dailyBackup: true }), 'invalid_input');
+  writeFileSync(join(folder, 'a.txt'), '');
+  assert.equal(await bad('PATCH', `projects/${project.id}`, { workspace: join(folder, 'a.txt') }), 'invalid_workspace');
   rmSync(folder, { recursive: true });
   assert.equal(await bad('POST', 'chats', { projectId: project.id }), 'workspace_missing');
   assert.equal((await app.request('PATCH', `projects/${project.id}`, { name: 'b', workspace: folder })).body.project.name, 'b');

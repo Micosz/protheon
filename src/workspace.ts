@@ -44,6 +44,7 @@ function checkPath(input: string, rules: WorkspaceRules, kind: 'folder' | 'file 
   if (!isAbsolute(input) || /[\x00-\x1f\x7f]/.test(input)) throw reject(`Enter the full path of the ${kind}, such as /Users/me/Documents/work`);
   const path = resolve(input);
   const info = path ? statSync(path) : undefined;
+  if (kind === 'folder' && info?.isFile()) throw reject('This is a file. Agents can only work in a folder');
   if (!path || !(info!.isDirectory() || (kind !== 'folder' && info!.isFile()))) throw reject(`This ${kind} was not found`);
   // Codex 0.165.0 copies this character unescaped into the macOS sandbox rules.
   if (path.includes('"')) throw reject(`A ${kind} with " anywhere in its path does not work. Rename it first`);
