@@ -635,7 +635,7 @@ function runNode(run) {
     ...(asked ? [element('article', { className: `user ${asked.text.length > 280 ? 'long' : asked.text.length > 90 ? 'medium' : ''}` },
       element('h2', { className: 'unseen', textContent: names.user }),
       element('p', { textContent: asked.text, hidden: Boolean(editor) }),
-      ...attachments.filter((file) => file.runId === run.id).map((file) => element('p', { className: 'notice', textContent: `Attached: ${file.name}` })),
+      ...attachments.filter((file) => file.runId === run.id).map((file) => element('p', { className: 'notice', textContent: `Attached: ${file.files != null ? `${file.name} (${file.files} ${file.files === 1 ? 'file' : 'files'})` : file.name}` })),
       ...(editor ? [editor.node] : [
         ...(!run.replacedAt && !isSide(run) && canEdit() ? [editButton(run, asked.text)] : []),
         ...(!readOnly ? [rememberButton(asked.text)] : []),
@@ -926,15 +926,16 @@ function drawComposer() {
       } else draft.files = draft.files.filter((other) => other !== file);
       draw();
     }));
-    return element('li', {}, file.name, remove);
+    const label = file.files != null ? `${file.name} (${file.files} ${file.files === 1 ? 'file' : 'files'})` : file.name;
+    return element('li', {}, label, remove);
   }));
-  $('pdf-hint').hidden = !files.some((file) => /\.pdf$/i.test(file.name));
+  $('pdf-hint').hidden = !files.some((file) => file.files == null && /\.pdf$/i.test(file.name));
   const folder = current ? current.chat.workspace : draft.folder;
   $('folder').hidden = Boolean(current ? current.chat.projectId : draft.project); // The project has settled it.
   $('folder-name').textContent = !folder ? 'New folder' : ownFolder(folder) ? 'Its own folder' : folder.split('/').at(-1);
   $('folder').title = folder || 'Protheon will make a new folder in ~/Samut. Click to choose one of yours.';
   $('network').checked = current ? current.chat.network : draft.network;
-  for (const id of ['network', 'attach', 'folder']) $(id).disabled = readOnly;
+  for (const id of ['network', 'attach', 'attach-folder', 'folder']) $(id).disabled = readOnly;
   const working = Boolean(mainWork());
   $('stop').hidden = !working;
   $('stop').disabled = false;
@@ -1971,11 +1972,55 @@ function titleFrom(text) {
   return letters.length > 60 ? `${letters.slice(0, 60).join('').slice(0, 199).trimEnd()}…` : line.slice(0, 200);
 }
 
-const upload = (id, file) => api('POST', `chats/${id}/attachments`, file, { 'X-File-Name': encodeURIComponent(file.name) });
+const SKIP_FOLDER_PARTS = new Set(['.git', '.codex', '.claude', '.gemini', '.agents', 'node_modules', '.venv', 'venv', '__pycache__', '.next', 'dist', 'build', 'target', '.ds_store']);
+const skippedPart = (name) => !name || name.startsWith('.') || SKIP_FOLDER_PARTS.has(name.toLowerCase());
+const upload = (id, file) => (file._folder
+  ? api('POST', `chats/${id}/folders`, new Blob([`${JSON.stringify({ name: file.name, files: file._entries.map(({ path, file: f }) => ({ path, size: f.size })) })}\n`, ...file._entries.map(({ file: f }) => f)]))
+  : api('POST', `chats/${id}/attachments`, file, { 'X-File-Name': encodeURIComponent(file.name) }));
+function checkFolderEntries(name, entries) {
+  if (!entries.length) throw new Error(`Folder “${name}” has no files to attach`);
+  if (entries.length > 500) throw new Error('A folder can have up to 500 files');
+  let total = 0;
+  for (const { path, file } of entries) {
+    if (path.split('/').length > 20) throw new Error('This folder is more than 20 levels deep');
+    if (new TextEncoder().encode(path).length > 1000) throw new Error('A file path in this folder is longer than 1,000 bytes');
+    if (file.size > 25 * 1024 * 1024) throw new Error(`${path} is larger than 25 MB`);
+    total += file.size;
+    if (total > 100 * 1024 * 1024) throw new Error('This folder is larger than 100 MB');
+  }
+}
 function checkFiles(files, already) {
   if (already + files.length > 10) throw new Error('A message can have up to 10 files');
-  const large = files.find((file) => file.size > 25 * 1024 * 1024);
-  if (large) throw new Error(`${large.name} is larger than 25 MB`);
+  for (const file of files) {
+    if (file._folder) checkFolderEntries(file.name, file._entries);
+    else if (file.size > 25 * 1024 * 1024) throw new Error(`${file.name} is larger than 25 MB`);
+  }
+}
+async function readAllEntries(reader) {
+  const all = [];
+  for (;;) {
+    const batch = await new Promise((resolve, reject) => reader.readEntries(resolve, reject));
+    if (!batch.length) return all;
+    all.push(...batch);
+  }
+}
+async function collectFolderEntry(rootEntry) {
+  const entries = [];
+  let skipped = 0;
+  async function walk(entry, prefix) {
+    const children = await readAllEntries(entry.createReader());
+    for (const child of children) {
+      if (skippedPart(child.name)) { skipped++; continue; }
+      const path = prefix ? `${prefix}/${child.name}` : child.name;
+      if (child.isDirectory) await walk(child, path);
+      else if (child.isFile) {
+        const file = await new Promise((resolve, reject) => child.file(resolve, reject));
+        entries.push({ path, file });
+      }
+    }
+  }
+  await walk(rootEntry, '');
+  return { _folder: true, name: rootEntry.name, files: entries.length, _entries: entries, skipped };
 }
 
   $('composer').addEventListener('submit', guard(async (event) => {
@@ -2046,10 +2091,26 @@ async function attach(files) {
   }
 }
 $('attach').addEventListener('click', () => $('files').click());
+$('attach-folder').addEventListener('click', () => $('folder-files').click());
 $('files').addEventListener('change', guard(async () => {
   const files = [...$('files').files];
   $('files').value = ''; // So the same file can be chosen again.
   await attach(files);
+}));
+$('folder-files').addEventListener('change', guard(async () => {
+  const raw = [...$('folder-files').files];
+  $('folder-files').value = '';
+  if (!raw.length) return;
+  const rootName = (raw[0].webkitRelativePath || 'folder').split('/')[0] || 'folder';
+  const entries = [];
+  let skipped = 0;
+  for (const file of raw) {
+    const parts = (file.webkitRelativePath || file.name).split('/').slice(1);
+    if (!parts.length || parts.some(skippedPart)) { skipped++; continue; }
+    entries.push({ path: parts.join('/'), file });
+  }
+  if (skipped) $('live').textContent = `${skipped} hidden ${skipped === 1 ? 'file was' : 'files were'} left out`;
+  await attach([{ _folder: true, name: rootName, files: entries.length, _entries: entries }]);
 }));
 $('text').addEventListener('paste', guard(async (event) => {
   const files = [...event.clipboardData.files];
@@ -2068,8 +2129,22 @@ document.addEventListener('drop', guard(async (event) => {
   if (!dragsFiles(event)) return;
   event.preventDefault();
   document.body.classList.remove('dropping');
-  if ([...event.dataTransfer.items].some((item) => item.webkitGetAsEntry()?.isDirectory)) {
-    throw new Error(native ? 'To start a chat in a folder, drop the folder on the Protheon icon in the Dock' : "A whole folder can't be attached. Use the folder button under the message box");
+  const items = [...event.dataTransfer.items];
+  const entries = items.map((item) => item.webkitGetAsEntry?.()).filter(Boolean);
+  if (entries.some((entry) => entry.isDirectory)) {
+    const collected = [];
+    let skipped = 0;
+    for (const entry of entries) {
+      if (entry.isDirectory) {
+        const folder = await collectFolderEntry(entry);
+        skipped += folder.skipped;
+        collected.push(folder);
+      } else if (entry.isFile) {
+        collected.push(await new Promise((resolve, reject) => entry.file(resolve, reject)));
+      }
+    }
+    if (skipped) $('live').textContent = `${skipped} hidden ${skipped === 1 ? 'file was' : 'files were'} left out`;
+    return attach(collected);
   }
   await attach([...event.dataTransfer.files]);
 }));

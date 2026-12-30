@@ -763,6 +763,8 @@ export async function startServer(options: ServerOptions) {
       }
       case 'POST chats/:id/attachments':
         return reply(201, { attachment: await attachments.add(findChat(id!).id, req) });
+      case 'POST chats/:id/folders':
+        return reply(201, { attachment: await attachments.addFolder(findChat(id!).id, req) });
       case 'DELETE attachments/:id':
         attachments.remove(id!);
         return reply(200, {});

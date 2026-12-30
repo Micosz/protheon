@@ -25,8 +25,11 @@ else if (args[0] === 'sandbox' && args.at(-2) === 'zsh') { // The read-only chec
   writeFileSync(join(args.at(-1), 'ok'), '');
   if (mode === 'review-writes') writeFileSync('new.txt', '');
 } else if (args[0] === 'sandbox') {
-  const [runDir, outside, port, attachment] = args.slice(-4);
-  if (mode !== 'no-attachment') console.log(readFileSync(attachment, 'utf8'));
+  const [runDir, outside, port, attachment, attachedFolder] = args.slice(-5);
+  if (mode !== 'no-attachment') {
+    console.log(readFileSync(attachment, 'utf8'));
+    console.log(readFileSync(join(attachedFolder, 'sub', 'item.txt'), 'utf8'));
+  }
   if (mode === 'edits-attachment') writeFileSync(attachment, 'x');
   if (mode === 'broken-sandbox') process.exit(1);
   writeFileSync('ok', '');

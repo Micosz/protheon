@@ -68,3 +68,93 @@ test('attachments never sent are removed after a day', (t) => {
   attachments.cleanUp(1001 + 24 * 60 * 60 * 1000);
   assert.equal(attachments.list('c').length, 0);
 });
+
+test('folder attachments stream nested Thai files, enforce caps and path/collision guards, clean up disconnects, and skip --image for .png folders', async (t) => {
+  const app = await start(t);
+  const chat = await app.createChat();
+  const folderRoot = join(app.options.dataDir, 'attachments', chat.id);
+  const pack = (name: string, files: { path: string; body: string | Buffer }[]) => {
+    const bufs = files.map((f) => (Buffer.isBuffer(f.body) ? f.body : Buffer.from(f.body)));
+    const header = Buffer.from(`${JSON.stringify({ name, files: files.map((f, i) => ({ path: f.path, size: bufs[i]!.length })) })}\n`);
+    return Buffer.concat([header, ...bufs]);
+  };
+  const uploadFolder = (payload: Buffer) => app.request('POST', `chats/${chat.id}/folders`, payload);
+
+  // 1. 250 nested files with Thai names reach the agent with exact contents.
+  const many = Array.from({ length: 250 }, (_, i) => ({
+    path: `ชั้น${i % 5}/กลุ่ม${i % 10}/ไฟล์_${i}.txt`,
+    body: `เนื้อหา-${i}`,
+  }));
+  const ok = await uploadFolder(pack('รายงาน.png', many));
+  assert.equal(ok.status, 201);
+  assert.equal(ok.body.attachment.name, 'รายงาน.png');
+  assert.equal(ok.body.attachment.files, 250);
+  assert.equal((await app.send(chat.id, '[inspect] folder', { attachmentIds: [ok.body.attachment.id] })).status, 202);
+  const done = await app.finished(chat.id);
+  const prompt = JSON.parse(done.messages.at(-1).text).prompt as string;
+  assert.match(prompt, /\(folder, 250 files\)/);
+  const dirPath = /- ([^\n]+)\/ \(folder, 250 files\)/.exec(prompt)![1]!;
+  assert.equal(readFileSync(join(dirPath, 'ชั้น0/กลุ่ม0/ไฟล์_0.txt'), 'utf8'), 'เนื้อหา-0');
+  assert.equal(readFileSync(join(dirPath, 'ชั้น4/กลุ่ม9/ไฟล์_249.txt'), 'utf8'), 'เนื้อหา-249');
+
+  // Verify Codex never passes a .png folder to --image.
+  const { createCodex } = await import('../src/codex.ts');
+  const codexCmd = createCodex(app.options.dataDir).command({
+    sessionId: null, workspace: chat.workspace, runDir: app.options.dataDir, network: false,
+    attachments: [dirPath], model: null, effort: null, readOnly: false,
+  });
+  assert.ok(!codexCmd.args.some((arg) => arg.startsWith('--image=')), 'directory ending in .png must not be passed to --image');
+
+  // 2. Reject bad paths, case collisions, NFC/NFD collisions, file-as-dir collisions, leaving nothing on disk.
+  const before = readdirSync(folderRoot).length;
+  const nfc = 'e\u0301.txt'.normalize('NFC');
+  const nfd = 'e\u0301.txt'.normalize('NFD');
+  const badCases = [
+    pack('bad1', [{ path: '../x.txt', body: 'x' }]),
+    pack('bad2', [{ path: '/etc/x', body: 'x' }]),
+    pack('bad3', [{ path: 'a//b.txt', body: 'x' }]),
+    pack('bad4', [{ path: 'a\\b.txt', body: 'x' }]),
+    pack('bad5', [{ path: 'A.txt', body: '1' }, { path: 'a.txt', body: '2' }]),
+    pack('bad6', [{ path: nfc, body: '1' }, { path: nfd, body: '2' }]),
+    pack('bad7', [{ path: 'dir', body: '1' }, { path: 'dir/child.txt', body: '2' }]),
+    // Truncated body (declared 10 bytes, sent 3)
+    Buffer.from(`${JSON.stringify({ name: 'short', files: [{ path: 'a.txt', size: 10 }] })}\nabc`),
+    // Extra trailing bytes
+    Buffer.from(`${JSON.stringify({ name: 'long', files: [{ path: 'a.txt', size: 2 }] })}\nabcdef`),
+  ];
+  for (const payload of badCases) {
+    const res = await uploadFolder(payload);
+    assert.equal(res.status, 400);
+  }
+  assert.equal(readdirSync(folderRoot).length, before, 'rejected folder uploads must leave nothing on disk');
+
+  // 3. Enforce caps with clear messages: >500 files, >20 depth, >1000-byte path, >25MB file, >100MB total.
+  const tooMany = await uploadFolder(pack('many', Array.from({ length: 501 }, (_, i) => ({ path: `f${i}.txt`, body: '' }))));
+  assert.equal(tooMany.status, 413);
+  assert.match(tooMany.body.error.message, /500 files/);
+
+  const tooDeep = await uploadFolder(pack('deep', [{ path: `${'a/'.repeat(20)}leaf.txt`, body: 'x' }]));
+  assert.equal(tooDeep.status, 413);
+  assert.match(tooDeep.body.error.message, /20 levels/);
+
+  const tooLongPath = await uploadFolder(pack('longp', [{ path: `${'x'.repeat(150)}/${'y'.repeat(150)}/${'z'.repeat(150)}/${'a'.repeat(150)}/${'b'.repeat(150)}/${'c'.repeat(150)}/${'d'.repeat(150)}.txt`, body: 'x' }]));
+  assert.equal(tooLongPath.status, 413);
+  assert.match(tooLongPath.body.error.message, /1,000 bytes/);
+
+  const tooBigFile = await uploadFolder(Buffer.from(`${JSON.stringify({ name: 'big', files: [{ path: 'big.bin', size: 25 * 1024 * 1024 + 1 }] })}\n`));
+  assert.equal(tooBigFile.status, 413);
+  assert.match(tooBigFile.body.error.message, /25 MB/);
+
+  const tooBigTotal = await uploadFolder(Buffer.from(`${JSON.stringify({ name: 'huge', files: Array.from({ length: 5 }, (_, i) => ({ path: `f${i}.bin`, size: 21 * 1024 * 1024 })) })}\n`));
+  assert.equal(tooBigTotal.status, 413);
+  assert.match(tooBigTotal.body.error.message, /100 MB/);
+
+  // 4. Removing an unsent folder deletes it from disk; deleting the chat removes all folders.
+  const temp = await uploadFolder(pack('tempdir', [{ path: 'a.txt', body: 'hi' }]));
+  assert.equal(temp.status, 201);
+  assert.equal((await app.request('DELETE', `attachments/${temp.body.attachment.id}`)).status, 200);
+  assert.ok(!existsSync(join(folderRoot, temp.body.attachment.id)));
+
+  await app.request('DELETE', `chats/${chat.id}`);
+  assert.ok(!existsSync(folderRoot));
+});

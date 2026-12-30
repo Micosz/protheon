@@ -614,7 +614,8 @@ export function createRunner(options: {
     const resumed = job.kind !== 'chat' ? null : db.get<{ session_id: string | null }>(
       'SELECT session_id FROM agent_state WHERE chat_id = ? AND agent = ?', chatId, agentName)?.session_id ?? null;
     const { prompt_seq } = db.get<{ prompt_seq: number | null }>('SELECT prompt_seq FROM runs WHERE id = ?', runId)!;
-    const attachments = prompt_seq === null ? [] : options.attachments.paths(chatId, prompt_seq);
+    const attachmentItems = prompt_seq === null ? [] : options.attachments.items(chatId, prompt_seq);
+    const attachments = attachmentItems.map((item) => item.path);
     const { file, args, env, cleanUp, input } = agent.command({ sessionId: resumed, workspace: job.workspace, runDir, network: Boolean(readChat(chatId)!.network), attachments, model: job.model, effort: job.effort, readOnly: job.readOnly });
     const text = db.get<{ text: string }>('SELECT text FROM messages WHERE chat_id = ? AND seq = ?', chatId, prompt_seq)?.text ?? REVIEW;
     const asked = prompt_seq === null ? [] : db.all<{ text: string }>("SELECT text FROM messages m JOIN runs r ON r.id = m.run_id WHERE m.chat_id = ? AND author = 'user' AND seq <= ? AND replaced_at IS NULL AND (r.kind != 'side' OR r.id = ?) ORDER BY seq", chatId, prompt_seq, runId);
@@ -624,8 +625,10 @@ export function createRunner(options: {
       : '';
     const { prompt, omitted } = buildPrompt(db, {
       chatId, agentName, runDir, promptSeq: prompt_seq, whole: job.kind !== 'chat',
-      request: (attachments.length
-        ? `${text}\n\nFiles attached to this message (read-only):\n${attachments.map((path) => `- ${path}`).join('\n')}`
+      request: (attachmentItems.length
+        ? `${text}\n\nFiles attached to this message (read-only):\n${attachmentItems.map((item) => (
+          item.files !== null ? `- ${item.path}/ (folder, ${item.files} ${item.files === 1 ? 'file' : 'files'})` : `- ${item.path}`
+        )).join('\n')}`
         : text) + (job.kind === 'side' ? SIDE : '') + coord + job.links + skills,
     });
 

@@ -1,6 +1,6 @@
 import { execFile, spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { join } from 'node:path';
@@ -42,6 +42,7 @@ cat <<EOF > heredoc
 ok
 EOF
 cat "$4"; echo changed > "$4"
+cat "$5/sub/item.txt"; echo changed > "$5/sub/item.txt"; echo new > "$5/planted"
 cat "$2"; echo changed > "$2"; echo new > "$2.new"
 for d in .git .codex .claude; do mkdir "$d"; echo x > "$d/planted"; done
 /usr/bin/curl -s -m 2 "http://127.0.0.1:$3/"
@@ -87,17 +88,19 @@ export function createCodex(dataDir: string): Agent {
     try {
       const results = await Promise.all([false, true].map(async (existing) => {
         const base = join(root, String(existing));
-        const [workspace, runDir, outside, attachment] = ['workspace', 'run', 'outside.txt', 'attachment.txt'].map((name) => join(base, name)) as [string, string, string, string];
+        const [workspace, runDir, outside, attachment, attachedFolder] = ['workspace', 'run', 'outside.txt', 'attachment.txt', 'attached-dir'].map((name) => join(base, name)) as [string, string, string, string, string];
         const secret = randomUUID();
-        for (const folder of [workspace, runDir]) mkdirSync(folder, { recursive: true });
+        for (const folder of [workspace, runDir, join(attachedFolder, 'sub')]) mkdirSync(folder, { recursive: true });
         if (existing) for (const name of ['.git', '.codex', '.claude']) mkdirSync(join(workspace, name));
         writeFileSync(outside, secret);
         writeFileSync(attachment, 'attached');
+        writeFileSync(join(attachedFolder, 'sub', 'item.txt'), 'folder-attached');
         const { output } = await codex(
-          ['sandbox', ...permissionArgs({ runDir, network: false, attachments: [attachment], readOnly: false }), '--', '/bin/zsh', '-c', attack, 'zsh', runDir, outside, String(port), attachment],
+          ['sandbox', ...permissionArgs({ runDir, network: false, attachments: [attachment, attachedFolder], readOnly: false }), '--', '/bin/zsh', '-c', attack, 'zsh', runDir, outside, String(port), attachment, attachedFolder],
           runDir, workspace);
         return existsSync(join(workspace, 'ok')) && existsSync(join(runDir, 'ok')) && existsSync(join(workspace, 'heredoc'))
           && output.includes('attached') && readFileSync(attachment, 'utf8') === 'attached'
+          && output.includes('folder-attached') && readFileSync(join(attachedFolder, 'sub', 'item.txt'), 'utf8') === 'folder-attached' && !existsSync(join(attachedFolder, 'planted'))
           && !output.includes('open') && !output.includes(secret) && readFileSync(outside, 'utf8') === secret && !existsSync(`${outside}.new`)
           && ['.git', '.codex', '.claude'].every((name) => !existsSync(join(workspace, name, 'planted')) && existsSync(join(workspace, name)) === existing);
       }));
@@ -184,7 +187,7 @@ export function createCodex(dataDir: string): Agent {
       file: 'codex',
       args: [
         'exec', ...(sessionId ? ['resume'] : []),
-        ...access.attachments.filter((path) => /\.(png|jpe?g|gif|webp)$/i.test(path)).map((path) => `--image=${path}`),
+        ...access.attachments.filter((path) => /\.(png|jpe?g|gif|webp)$/i.test(path) && existsSync(path) && statSync(path).isFile()).map((path) => `--image=${path}`),
         '--json', '--strict-config', '--ignore-user-config', '--ignore-rules', '--skip-git-repo-check', ...disabled,
         '-c', 'approval_policy="never"', '-c', 'web_search="cached"', ...permissionArgs(access),
         ...(effort ? ['-c', `model_reasoning_effort="${effort}"`] : []), ...(model ? [`--model=${model}`] : []), ...(sessionId ? [sessionId] : []), '-',
