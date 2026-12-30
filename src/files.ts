@@ -52,3 +52,20 @@ export async function readFileInside(workspace: string, path: string | null) {
     await file.close();
   }
 }
+
+/** Checks whether a regular file exists inside workspace without following any symlink. Never throws. */
+export async function fileExistsInside(workspace: string, path: string): Promise<boolean> {
+  try {
+    if (realpathSync.native(workspace) !== workspace) return false;
+    const name = inside(path);
+    if (!name) return false;
+    const file = await open(join(workspace, name), constants.O_RDONLY | constants.O_NONBLOCK | NOFOLLOW_ANY);
+    try {
+      return (await file.stat()).isFile();
+    } finally {
+      await file.close();
+    }
+  } catch {
+    return false;
+  }
+}

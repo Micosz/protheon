@@ -510,11 +510,12 @@ export function createWater(canvas, greeting) {
       setTimeout(() => settled(), 700); // A slow computer must not keep the chat waiting.
       wake();
     }),
-    /** Smoothly shifts the lagoon layout between home, chat and work. */
+    /** Smoothly shifts the lagoon layout between home, chat and overview pages (work, library). */
     async scene(page) {
-      mode = page;
+      const banner = page === 'work' || page === 'library';
+      mode = banner ? 'work' : page;
       toChat = page === 'chat' ? 1 : 0;
-      toWork = page === 'work' ? 1 : 0;
+      toWork = banner ? 1 : 0;
       if (page === 'home') toScroll = 0;
       await begin();
       target = 1;

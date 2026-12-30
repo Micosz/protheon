@@ -594,6 +594,9 @@ $('log').addEventListener('scroll', () => {
 $('work').addEventListener('scroll', () => {
   water?.scroll($('work').scrollTop / Math.max(1, $('work').clientHeight));
 }, { passive: true });
+$('library').addEventListener('scroll', () => {
+  water?.scroll($('library').scrollTop / Math.max(1, $('library').clientHeight));
+}, { passive: true });
 
 /** Every fold in the chat, by its run and its place there, so the open ones stay open when others are added. */
 const folds = () => new Map([...$('log').querySelectorAll('details')].map((node) => {
@@ -878,11 +881,15 @@ function showPage(page) {
   for (const id of ['log', 'heading', 'chat-actions']) $(id).hidden = page !== 'chat';
   if (page !== 'chat') $('rail').hidden = true;
   $('work').hidden = page !== 'work';
-  for (const id of ['composer', 'hint']) $(id).hidden = page === 'work'; // A message there would have no chat to go to.
-  if (page === 'work') $('open-work').setAttribute('aria-current', 'page');
-  else $('open-work').removeAttribute('aria-current');
+  $('library').hidden = page !== 'library';
+  const overview = page === 'work' || page === 'library';
+  for (const id of ['composer', 'hint']) $(id).hidden = overview; // A message there would have no chat to go to.
+  for (const [id, name] of [['open-work', 'work'], ['open-library', 'library']]) {
+    if (page === name) $(id).setAttribute('aria-current', 'page');
+    else $(id).removeAttribute('aria-current');
+  }
   $('desk').dataset.page = page;
-  if (page === 'home') water?.aura(null);
+  if (page === 'home' || page === 'library') water?.aura(null);
   if (page !== 'chat') water?.scroll(0);
   // During startup openApp() owns the ice-melt animation; switching early would race it.
   if (!document.body.classList.contains('entering')) openWater(page);
@@ -1093,6 +1100,122 @@ async function goWork() {
   await loadChats();
 }
 $('open-work').addEventListener('click', guard(goWork));
+
+/* Library of files created by agents */
+
+const libraryTypes = [['all', 'All'], ['pages', 'Pages'], ['documents', 'Documents'], ['images', 'Images'], ['data', 'Data'], ['other', 'Other']];
+let libraryState = { q: '', type: 'all', page: 1, more: false, seen: new Set(), items: [] };
+let libraryRequest = 0;
+let librarySearchTimer = 0;
+
+function drawLibraryTypes() {
+  $('library-types').replaceChildren(...libraryTypes.map(([value, label]) => {
+    const button = element('button', { type: 'button', textContent: label });
+    button.setAttribute('aria-pressed', libraryState.type === value);
+    button.addEventListener('click', guard(() => {
+      if (libraryState.type === value) return;
+      libraryState.type = value;
+      drawLibraryTypes();
+      return loadLibrary(true);
+    }));
+    return button;
+  }));
+}
+
+function libraryRow(item) {
+  const parts = item.path.split('/');
+  const name = parts.pop();
+  const dir = parts.join('/');
+  const project = item.projectId ? projects.find(({ id }) => id === item.projectId)?.name : null;
+  const meta = [item.chatTitle, project, names[item.agent] ?? item.agent].filter(Boolean).join(' · ');
+  const info = element('span', { className: 'library-info' },
+    element('strong', { textContent: name }),
+    ...(dir ? [element('small', { className: 'library-dir', textContent: dir })] : []),
+    element('small', { className: 'library-meta', textContent: meta }));
+  const about = element('span', { className: 'about' },
+    element('small', { textContent: whenOf(item.at) }),
+    ...(item.missing ? [element('small', { className: 'library-missing', textContent: 'Moved or deleted' })] : []));
+  const openBtn = element('button', { type: 'button', className: item.missing ? 'library-open missing' : 'library-open' }, info, about);
+  openBtn.addEventListener('click', guard(async () => {
+    await openChat(item.chatId);
+    if (!item.missing && current?.chat.id === item.chatId) await openFile(item.path);
+  }));
+  const row = element('li', { className: 'library-row' }, openBtn);
+  if (native && !item.missing) {
+    const finder = element('button', { type: 'button', className: 'library-finder', textContent: 'Finder' });
+    finder.addEventListener('click', guard(() => native.postMessage({ do: 'reveal', path: `${item.workspace}/${item.path}` })));
+    row.append(finder);
+  }
+  return row;
+}
+
+async function loadLibrary(reset = false) {
+  const request = ++libraryRequest;
+  const nextPage = reset ? 1 : libraryState.page + 1;
+  if (reset) {
+    libraryState.page = 1;
+    libraryState.more = false;
+    libraryState.seen = new Set();
+    libraryState.items = [];
+  }
+  $('library-more').disabled = true;
+  try {
+    const { files, more } = await api('GET', `library?q=${encode(libraryState.q)}&type=${encode(libraryState.type)}&page=${nextPage}`);
+    // Ignore stale responses when filters or search changed mid-flight.
+    if (request !== libraryRequest || $('library').hidden) return;
+    const added = [];
+    for (const item of files) {
+      const key = `${item.workspace}\0${item.path}`;
+      if (libraryState.seen.has(key)) continue;
+      libraryState.seen.add(key);
+      libraryState.items.push(item);
+      added.push(item);
+    }
+    if (reset) $('library-list').replaceChildren(...added.map(libraryRow));
+    else $('library-list').append(...added.map(libraryRow));
+    libraryState.page = nextPage;
+    libraryState.more = more;
+    $('library-more').hidden = !more;
+    $('library-empty').hidden = libraryState.items.length > 0;
+    $('library-empty').textContent = libraryState.q || libraryState.type !== 'all'
+      ? 'No files match this filter'
+      : 'No files created by agents yet';
+  } finally {
+    if (request === libraryRequest) $('library-more').disabled = false;
+  }
+}
+
+async function goLibrary() {
+  const request = ++loading;
+  stream?.close();
+  current = null;
+  if (draft.project) Object.assign(draft, { project: null, folder: '' });
+  history.replaceState(null, '', '#library');
+  closePanel();
+  closeFind();
+  $('missing').hidden = true;
+  showPage('library');
+  $('library').scrollTop = 0;
+  if (innerWidth <= 860) document.body.classList.remove('nav-open');
+  drawLibraryTypes();
+  listen(null);
+  await loadChats();
+  if (request !== loading) return;
+  await loadLibrary(true);
+}
+$('open-library').addEventListener('click', guard(goLibrary));
+$('library-more').addEventListener('click', guard(() => loadLibrary(false)));
+$('library-search').addEventListener('input', () => {
+  libraryState.q = $('library-search').value;
+  clearTimeout(librarySearchTimer);
+  librarySearchTimer = setTimeout(guard(() => loadLibrary(true)), 160);
+});
+$('library-search').addEventListener('keydown', (event) => {
+  if (event.key !== 'Enter' || event.isComposing || event.keyCode === 229) return;
+  clearTimeout(librarySearchTimer);
+  libraryState.q = $('library-search').value;
+  guard(() => loadLibrary(true))();
+});
 
 async function openChat(id) {
   const request = ++loading;
@@ -1345,7 +1468,7 @@ $('reveal').addEventListener('click', guard(() => native.postMessage({ do: 'reve
 /** Protheon.app sends these: "open folder" or a folder dropped on its Dock icon, and a click on a notification. */
 window.addEventListener('samut-folder', guard(async ({ detail }) => {
   if (readOnly || document.querySelector('dialog[open]')) return;
-  if (current || draft.project || !$('work').hidden) await goHome();
+  if (current || draft.project || !$('work').hidden || !$('library').hidden) await goHome();
   await setFolder(detail);
   $('text').focus();
 }));
@@ -1512,7 +1635,10 @@ async function deleteChat({ id, title, projectId }) {
   if (!confirm(`Delete “${title}” and its whole history? The files in its folder stay.`)) return;
   await api('DELETE', `chats/${id}`);
   if (current?.chat.id === id) await goHome(projectOf({ projectId }));
-  else await loadChats();
+  else {
+    await loadChats();
+    if (!$('library').hidden) await loadLibrary(true);
+  }
 }
 $('delete').addEventListener('click', guard(() => deleteChat(current.chat)));
 $('menu').addEventListener('click', (event) => { if (event.target.closest('button')) $('menu').open = false; });
@@ -1986,7 +2112,7 @@ await guard(async () => {
     await opening?.step(1, 'Ready');
     $('app').hidden = false;
     const wanted = chats.find((chat) => `#${chat.id}` === location.hash);
-    await (wanted ? openChat(wanted.id) : location.hash === '#work' ? goWork() : goHome());
+    await (wanted ? openChat(wanted.id) : location.hash === '#work' ? goWork() : location.hash === '#library' ? goLibrary() : goHome());
   } finally {
     opening?.leave();
   }
