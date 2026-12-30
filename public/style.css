@@ -646,6 +646,11 @@ input[type=radio], input[type=checkbox] { accent-color: var(--water); }
   #work li button:hover, #work li button:active, .library-open:hover, .library-open:active, .card:hover, .card:active, button:active, button.icon:hover, summary.icon:hover, .round:hover, #work-cast .figure:hover, #recent button:hover, #skills li:hover, #efforts label:hover::before { transform: none; translate: none; }
 }
 
+#picked { margin: 0 0 8px; padding: 6px 10px; border: 1px solid var(--rule); border-radius: 10px; background: var(--soft); font-size: 13px; display: grid; gap: 6px; }
+#picked .picked-head { display: flex; align-items: center; gap: 8px; }
+#picked .picked-head span { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#picked pre { margin: 0; font-size: 11px; white-space: pre-wrap; word-break: break-all; color: var(--faint); }
+
 .task-group { margin-bottom: 16px; }
 .task-group h3 { margin: 0 0 8px; font-size: 13px; color: var(--faint); font-weight: 600; }
 .task-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
