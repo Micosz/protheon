@@ -1162,33 +1162,37 @@ async function refreshLibrary() {
   const items = [];
   let more = false;
   let loadedPages = pages;
-  for (let page = 1; page <= pages; page++) {
-    const data = await api('GET', `library?q=${encode(libraryState.q)}&type=${encode(libraryState.type)}&page=${page}`);
-    if (request !== libraryRequest || $('library').hidden) return;
-    for (const item of data.files) {
-      const key = `${item.workspace}\0${item.path}`;
-      if (seen.has(key)) continue;
-      seen.add(key);
-      items.push(item);
+  try {
+    for (let page = 1; page <= pages; page++) {
+      const data = await api('GET', `library?q=${encode(libraryState.q)}&type=${encode(libraryState.type)}&page=${page}`);
+      if (request !== libraryRequest || $('library').hidden) return;
+      for (const item of data.files) {
+        const key = `${item.workspace}\0${item.path}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        items.push(item);
+      }
+      more = data.more;
+      if (!more) { loadedPages = page; break; }
     }
-    more = data.more;
-    if (!more) { loadedPages = page; break; }
+    if (request !== libraryRequest || $('library').hidden) return;
+    const top = $('library').scrollTop;
+    const focused = $('library-list').contains(document.activeElement) && document.activeElement.dataset.key;
+    libraryState.page = loadedPages;
+    libraryState.seen = seen;
+    libraryState.items = items;
+    libraryState.more = more;
+    $('library-list').replaceChildren(...items.map(libraryRow));
+    $('library-more').hidden = !more;
+    $('library-empty').hidden = items.length > 0;
+    $('library-empty').textContent = libraryState.q || libraryState.type !== 'all'
+      ? 'No files match this filter'
+      : 'No files created by agents yet';
+    $('library').scrollTop = top;
+    if (focused) [...$('library-list').querySelectorAll('.library-open')].find((button) => button.dataset.key === focused)?.focus({ preventScroll: true });
+  } finally {
+    if (request === libraryRequest) $('library-more').disabled = false; // A load that this one replaced had turned it off.
   }
-  if (request !== libraryRequest || $('library').hidden) return;
-  const top = $('library').scrollTop;
-  const focused = $('library-list').contains(document.activeElement) && document.activeElement.dataset.key;
-  libraryState.page = loadedPages;
-  libraryState.seen = seen;
-  libraryState.items = items;
-  libraryState.more = more;
-  $('library-list').replaceChildren(...items.map(libraryRow));
-  $('library-more').hidden = !more;
-  $('library-empty').hidden = items.length > 0;
-  $('library-empty').textContent = libraryState.q || libraryState.type !== 'all'
-    ? 'No files match this filter'
-    : 'No files created by agents yet';
-  $('library').scrollTop = top;
-  if (focused) [...$('library-list').querySelectorAll('.library-open')].find((button) => button.dataset.key === focused)?.focus({ preventScroll: true });
 }
 
 async function loadLibrary(reset = false) {
@@ -1923,6 +1927,7 @@ document.addEventListener('visibilitychange', guard(async () => {
   else {
     await loadChats();
     await listenFromNow();
+    if (!$('library').hidden) await refreshLibrary();
   }
 }));
 
