@@ -121,6 +121,9 @@ input:not([type=radio], [type=checkbox]), select { min-height: 36px; padding: 4p
 @media (hover: none) { #chats .icon:enabled { opacity: 1; translate: 0 0; } #chats li button:not(.icon) { padding-right: 40px; } }
 #chats .projects h2 { display: flex; align-items: center; justify-content: space-between; padding: 6px 3px 2px 12px; }
 #chats .projects .add { position: static; opacity: 1; translate: 0 0; font-size: 1.2rem; }
+#chats .projects .start { right: 38px; font-size: 1.2rem; }
+#chats .projects li:has(> .start):is(:hover, :focus-within) > button:not(.icon) { padding-right: 76px; }
+@media (hover: none) { #chats .projects li:has(> .start) > button:not(.icon) { padding-right: 76px; } }
 #chats .projects svg { width: 18px; height: 18px; }
 #chats .projects li ul { margin-left: 17px; padding-left: 6px; border-left: 1px solid var(--rule); }
 #chats .notice { padding: 14px 12px; }

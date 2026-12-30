@@ -14,6 +14,9 @@ test('parseCoordinatorTasks validates proposals and falls back to plain text whe
     { title: 'B', prompt: 'Do B', agent: 'codex' },
   ]);
 
+  const fenced = parseCoordinatorTasks('Plan:\n```protheon-tasks\n[{"title":"A","prompt":"Add ```js\\nx\\n``` to it"}]\n```\nDone.', 'claude');
+  assert.deepEqual(fenced, { text: 'Plan:\nDone.', tasks: [{ title: 'A', prompt: 'Add ```js\nx\n``` to it', agent: 'claude' }] });
+
   const badJson = 'Answer:\n```protheon-tasks\n{broken\n```';
   assert.deepEqual(parseCoordinatorTasks(badJson, 'claude'), { text: badJson, tasks: [] });
 
@@ -51,6 +54,10 @@ test('project coordinator chat proposes editable sub-tasks, stays read-only, and
   const coordId = first.body.chat.id as string;
   const allChats = (await app.request('GET', 'chats')).body.chats;
   assert.ok(allChats.some((c: any) => c.id === existing.id));
+
+  const elsewhere = (await app.request('POST', 'projects', { name: 'Other' })).body.project;
+  assert.equal((await app.request('PATCH', `chats/${coordId}`, { projectId: elsewhere.id })).status, 400);
+  assert.equal((await app.request('PATCH', `chats/${coordId}`, { projectId: null })).status, 400);
 
   // Short question answers directly without creating proposals, and runs read-only.
   await app.send(coordId, '[inspect]', { agent: 'claude' });
