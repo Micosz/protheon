@@ -714,33 +714,20 @@ run ends → pending → allowed → new run (queued)
 3. Allow one site. Done when the run after it is back to `allowedDomains: []`, and `test:sandbox` passes on a Mac.
 4. The card. Done when Enter allows nothing, a used card cannot be answered, and old answers can be read again.
 
-### Parallel sub-tasks with folder copies (#118 — approved by Mark on 2026-12-30, not built yet)
+### Parallel sub-tasks with folder copies (#118 and #119)
 
-> Each parallel sub-task works in its own isolated copy of the project folder so up to 2–3 sub-tasks can run at the same time without editing the real project folder until the user accepts their changes (#119). **Must ship together with #119.**
+> Independent coordinator sub-tasks run in isolated copies of the project folder so up to 2–3 sub-tasks can run at the same time without editing the real project folder until the user accepts their changes.
 
-- **Concurrency limit:** default `2` parallel sub-tasks per project, user-configurable `1` to `3` (`projects.max_parallel INTEGER NOT NULL DEFAULT 2 CHECK (max_parallel BETWEEN 1 AND 3)`).
-- **Copy location & isolation:** `<workspacesDir>/copies/<projectId>/<taskChatId>/` (inside `workspacesDir` with `0700`, never inside the project folder itself, never inside `dataDir` or the backup folder). Each copy passes the exact same `checkWorkspace()` / `recheckWorkspace()` and agent sandbox rules (Claude, Codex, Gemini) as a normal workspace, so an agent in one copy can neither read nor write the real project folder or another sub-task's copy.
-- **How copies are made on macOS:**
-  - Use an APFS clone (`cp -cR`). It keeps symlinks as they are, so `node_modules/.bin` works. A link that leaves the copy stays blocked by the agent's sandbox, and Protheon never follows one.
-  - Copy only while no run and no restore uses the real folder, so a copy never holds half-written files.
-  - Before cloning, check free disk space (`statfs`) and verify the real project folder passes `recheckWorkspace()`.
-  - Keep `base_snapshot`, taken from the new copy before its agent starts, so it is exactly what the agent saw. Never delete it while the copy exists, even after 30 days. With it `#119` can compute exact 3-way diffs and detect conflicts when merging back.
-- **Failure fallback:** if cloning fails (e.g. `ENOSPC`, non-APFS volume exceeding safe copy size, or I/O error), delete the partial copy directory immediately, record the reason on the task, and put the task in the normal queue. It then edits the real folder directly, with the usual restore point, and the task says so before it starts.
-- **Which tasks run in parallel:** a copy holds only accepted work, so a task that builds on another must wait until that one is accepted or discarded. The coordinator marks a task `independent` when it needs no other open task. Any other task waits, and its card says for which task.
-- **What a copy can't bring back:** snapshots skip `.git`, `node_modules`, `.venv`, `__pycache__` and files over 50 MB, so #119 can't accept changes there. It lists skipped large files, and says when packages must be installed again in the real folder.
-- **After accepting:** the copy is deleted. A follow-up to that task gets a new copy of the real folder.
-- **Lifecycle & cleanup:**
-  - The real project folder is never modified while sub-tasks run in copies.
-  - Copies are deleted once accepted/merged or discarded in `#119`, or when the sub-task chat is deleted (never while a run is active).
-  - Backups never include folder copies; after restoring a backup on another computer, a sub-task whose copy is missing is marked missing until closed or moved.
-
-| Threat | Answer |
-|---|---|
-| Agent in copy A reads/writes real folder or copy B | Copy lives in its own directory under `workspacesDir/copies/...`; each agent's sandbox confines it to that single copy |
-| Symlink inside project points outside workspace | Real workspace checks and agent sandboxes refuse reads/writes outside the copy; Protheon never follows workspace symlinks during cleanup or diffing |
-| Disk fills up on non-APFS drive or huge `node_modules` | Pre-check free space; on `ENOSPC` / copy error, remove partial copy and fall back to queue with a clear reason |
-| Orphaned copies after crash | Startup recovery leaves copies intact for inspection and deletes only `.partial` temp copy folders |
-
-**Measured on Mark's Mac (2026-12-30):** `cp -cR` of 10,000 small files (40 MB) took 1.0 second. The free space moved by -15 MB, which is noise from the rest of the Mac, so it proves nothing about the clone. `copy-bench.mjs` now reports `canClone` instead.
-
-**Still to measure, before coding:** a real project with `node_modules`, and one in Google Drive's folder, where files that are only online must be downloaded first.
+- **Schema (Migration 18):** `projects.max_parallel INTEGER NOT NULL DEFAULT 2 CHECK (max_parallel BETWEEN 1 AND 3)`, `task_proposals.independent INTEGER NOT NULL DEFAULT 0 CHECK (independent IN (0, 1))`, and on `chats`: `copy_workspace`, `copy_base_snapshot`, `copy_status` (`'copying' | 'open' | 'accepting' | 'accepted' | 'discarded' | 'fallback' | 'missing'`), `copy_reason`, `copy_independent`, `accept_snapshot`.
+- **Copy location & creation (`src/copies.ts`):** `<workspacesDir>/copies/<projectId>/<taskChatId>/` created via `<taskChatId>.partial` then renamed atomically. Copies run only while no run, restore, accept or other copy uses the real folder. On macOS, `cp -cR` runs with a 30-second timeout and a free-space pre-check (`statfs`). Both the real folder and the copy pass `recheckWorkspace()` and the normal agent sandboxes.
+- **Base snapshot & 30-day retention:** `copy_base_snapshot` is taken from the new copy (stored in the real folder's bare snapshot repo) before the agent starts. Startup cleanup protects `copy_base_snapshot` while `copy_workspace` exists and protects `accept_snapshot` while present, and deletes only `.partial` temp copy folders.
+- **Independence & waiting:** the coordinator sets `"independent": true` only when a task needs no other open task; missing or invalid marks mean `false`. Non-independent tasks wait until earlier open copy tasks in the project are accepted or discarded, and their task card lists which task(s) they wait for.
+- **Failure fallback:** if copying fails or times out, the `.partial` folder is removed, the task is marked `fallback` with the reason, a notice is emitted before it starts, and it queues normally on the real project folder.
+- **Follow-ups, quota & Stop all:** a forwarded follow-up to a task with an open copy continues in that copy (still unattended, guarded by 80% quota and `extra_usage` stop). After accept or discard, a follow-up gets a new copy. `POST /api/projects/:id/stop` and `extra_usage` stop every parallel task in the project.
+- **Deleting & backups:** `DELETE /api/chats/:id` and `DELETE /api/projects/:id` return `409 unaccepted_work` while unaccepted copy changes exist unless `?force=1` is confirmed. Backups omit copy folders and snapshots; restoring on another Mac marks open copies as `missing`.
+- **Reviewing, accepting, conflicts & undo (`#119`):**
+  - `GET /api/chats/:id/copy` compares `base`, `copy` and `real` to return `added`, `changed`, `deleted`, 3-way `conflicts` (`edit_edit`, `edit_delete`, `add_add`), `skippedLarge` (>50 MB), and `packageNotice`.
+  - `GET /api/chats/:id/copy-diff?path=...` renders line diffs using the existing diff view.
+  - `POST /api/chats/:id/accept` (`{ choices? }`) refuses while the real folder or task is busy, refuses unresolved conflicts without changing files, saves `accept_snapshot` before writing, copies files directly in Protheon (never following symlinks, re-checking every path right before writing/renaming), deletes the copy on success, and keeps `accept_snapshot` if a write fails halfway.
+  - `POST /api/chats/:id/undo-accept` restores the real folder to `accept_snapshot`.
+  - `POST /api/chats/:id/discard` deletes the copy and unblocks waiting dependent tasks; `POST /api/chats/:id/redo` discards the copy and starts a fresh run in a new copy of the latest real folder.

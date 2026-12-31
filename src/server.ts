@@ -8,7 +8,7 @@ import { agentNames, type AgentModel, type AgentName, type Agents, type AgentSta
 import { createAttachments } from './attachments.ts';
 import { createBackups } from './backup.ts';
 import { listSubtasks, type CopyStatus } from './coordinator.ts';
-import { removeFolderCopy, type CopyCommand } from './copies.ts';
+import { applyCopyChanges, inspectCopy, MergeConflictError, removeFolderCopy, type CopyCommand } from './copies.ts';
 import { openDb } from './db.ts';
 import { AppError } from './errors.ts';
 import { exportChatMarkdown, exportDisposition } from './export.ts';
@@ -22,7 +22,7 @@ import { createRunner, type RunEvent } from './runner.ts';
 import { createScheduler, nextScheduleAt, scheduleColumns, type ScheduleRow } from './schedules.ts';
 import { listSkills } from './skills.ts';
 import { createSnapshots } from './snapshot.ts';
-import { checkWorkspace, defaultForbidden, type WorkspaceRules } from './workspace.ts';
+import { checkWorkspace, defaultForbidden, recheckWorkspace, type WorkspaceRules } from './workspace.ts';
 
 export type ServerOptions = {
   dataDir: string;
@@ -818,6 +818,173 @@ export async function startServer(options: ServerOptions) {
         const { data } = await readFileInside(activeWorkspaceOf(findChat(id!)), url.searchParams.get('path'));
         const body = isUtf8(data) && !data.includes(0) ? injectPickerScript(data.toString('utf8')) : data;
         return void res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Content-Security-Policy': previewPolicy }).end(body);
+      }
+      case 'GET chats/:id/copy': {
+        const chat = findChat(id!);
+        if (!chat._copyWorkspace || !chat._copyBaseSnapshot || !['open', 'accepting'].includes(chat.copyStatus ?? '')) {
+          return reply(200, {
+            copyStatus: chat.copyStatus,
+            copyReason: chat.copyReason,
+            undoAvailable: chat.undoAvailable,
+            added: [],
+            changed: [],
+            deleted: [],
+            conflicts: [],
+            skippedLarge: [],
+            packageNotice: false,
+          });
+        }
+        if (!existsSync(chat._copyWorkspace)) {
+          db.run("UPDATE chats SET copy_status = 'missing', copy_reason = 'The copy folder of this task was not found' WHERE id = ?", chat.id);
+          return reply(200, {
+            copyStatus: 'missing',
+            copyReason: 'The copy folder of this task was not found',
+            undoAvailable: chat.undoAvailable,
+            added: [],
+            changed: [],
+            deleted: [],
+            conflicts: [],
+            skippedLarge: [],
+            packageNotice: false,
+          });
+        }
+        const info = await inspectCopy({
+          snapshots,
+          realWorkspace: chat.workspace,
+          copyWorkspace: chat._copyWorkspace,
+          baseSnapshot: chat._copyBaseSnapshot,
+        });
+        return reply(200, {
+          copyStatus: chat.copyStatus,
+          copyReason: chat.copyReason,
+          undoAvailable: chat.undoAvailable,
+          added: info.added,
+          changed: info.changed,
+          deleted: info.deleted,
+          conflicts: info.conflicts,
+          skippedLarge: info.skippedLarge,
+          packageNotice: info.packageNotice,
+        });
+      }
+      case 'GET chats/:id/copy-diff': {
+        const chat = findChat(id!);
+        const path = url.searchParams.get('path');
+        if (!path || path.startsWith('/') || path.includes('\0') || path.split('/').includes('..')) throw bad('That file path is not valid');
+        if (!chat._copyWorkspace || !chat._copyBaseSnapshot || !existsSync(chat._copyWorkspace)) {
+          throw new AppError(404, 'copy_missing', 'The copy folder of this task was not found');
+        }
+        const copyNow = await snapshots.take(chat._copyWorkspace, chat.workspace);
+        const result = await snapshots.diff(chat.workspace, chat._copyBaseSnapshot, copyNow.id, path);
+        if (!result) throw new AppError(404, 'not_found', 'This file was not changed in this copy');
+        return reply(200, result);
+      }
+      case 'POST chats/:id/accept': {
+        const chat = findChat(id!);
+        if (db.get("SELECT 1 FROM runs WHERE chat_id = ? AND status IN ('queued', 'running')", chat.id)) {
+          throw new AppError(409, 'run_active', 'Wait for this task to finish or stop it before accepting');
+        }
+        if (!chat._copyWorkspace || !chat._copyBaseSnapshot || !['open', 'accepting'].includes(chat.copyStatus ?? '')) {
+          throw new AppError(409, 'no_copy', 'This task has no open copy to accept');
+        }
+        const body = await readJson(req);
+        const choices: Record<string, 'copy' | 'real'> = {};
+        if (body.choices !== undefined) {
+          if (!body.choices || typeof body.choices !== 'object' || Array.isArray(body.choices)) throw bad('Choices must be an object');
+          for (const [key, value] of Object.entries(body.choices as Record<string, unknown>)) {
+            if (value !== 'copy' && value !== 'real') throw bad(`Invalid choice for ${key}`);
+            choices[key] = value;
+          }
+        }
+        try {
+          const result = await runner.withAcceptLock(chat.workspace, async () => {
+            let startedWriting = false;
+            try {
+              const out = await applyCopyChanges({
+                snapshots,
+                realWorkspace: chat.workspace,
+                copyWorkspace: chat._copyWorkspace!,
+                baseSnapshot: chat._copyBaseSnapshot!,
+                choices,
+                rules,
+                onBeforeWrite: (realSnapshot) => {
+                  startedWriting = true;
+                  db.run("UPDATE chats SET accept_snapshot = ?, copy_status = 'accepting', copy_reason = NULL WHERE id = ?", realSnapshot, chat.id);
+                },
+              });
+              removeFolderCopy(chat._copyWorkspace);
+              db.run(
+                "UPDATE chats SET copy_workspace = NULL, copy_base_snapshot = NULL, copy_status = 'accepted', copy_reason = NULL, updated_at = ? WHERE id = ?",
+                Date.now(), chat.id);
+              return out;
+            } catch (error) {
+              if (startedWriting) {
+                const detail = error instanceof Error ? error.message : String(error);
+                db.run(
+                  "UPDATE chats SET copy_status = 'open', copy_reason = ? WHERE id = ?",
+                  `Accept stopped halfway: ${detail}. Use Undo accept to restore the project folder.`, chat.id);
+              }
+              throw error;
+            }
+          });
+          runner.onCopySettled();
+          return reply(200, {
+            accepted: result.accepted,
+            skippedLarge: result.skippedLarge,
+            packageNotice: result.packageNotice,
+            undoAvailable: true,
+          });
+        } catch (error) {
+          if (error instanceof MergeConflictError) {
+            return reply(409, { code: error.code, error: error.message, conflicts: error.conflicts });
+          }
+          throw error;
+        }
+      }
+      case 'POST chats/:id/undo-accept': {
+        const chat = findChat(id!);
+        if (db.get("SELECT 1 FROM runs WHERE chat_id = ? AND status IN ('queued', 'running')", chat.id)) {
+          throw new AppError(409, 'run_active', 'Wait for this task to finish or stop it first');
+        }
+        if (!chat._acceptSnapshot || !await snapshots.exists(chat.workspace, chat._acceptSnapshot)) {
+          throw new AppError(404, 'not_found', 'The restore point before accept is gone');
+        }
+        await runner.withAcceptLock(chat.workspace, async () => {
+          recheckWorkspace(chat.workspace, rules);
+          const present = await snapshots.take(chat.workspace);
+          await snapshots.restore(chat.workspace, present, chat._acceptSnapshot!);
+          db.run('UPDATE chats SET accept_snapshot = NULL, updated_at = ? WHERE id = ?', Date.now(), chat.id);
+        });
+        return reply(200, { undone: true });
+      }
+      case 'POST chats/:id/discard': {
+        const chat = findChat(id!);
+        if (db.get("SELECT 1 FROM runs WHERE chat_id = ? AND status IN ('queued', 'running')", chat.id)) {
+          throw new AppError(409, 'run_active', 'Stop this task before discarding its copy');
+        }
+        if (chat._copyWorkspace) removeFolderCopy(chat._copyWorkspace);
+        db.run(
+          "UPDATE chats SET copy_workspace = NULL, copy_base_snapshot = NULL, copy_status = 'discarded', copy_reason = NULL, updated_at = ? WHERE id = ?",
+          Date.now(), chat.id);
+        runner.onCopySettled();
+        return reply(200, { discarded: true });
+      }
+      case 'POST chats/:id/redo': {
+        const chat = findChat(id!);
+        if (db.get("SELECT 1 FROM runs WHERE chat_id = ? AND status IN ('queued', 'running')", chat.id)) {
+          throw new AppError(409, 'run_active', 'Stop this task before redoing it');
+        }
+        const body = await readJson(req);
+        const lastRun = db.get<{ agent: AgentName }>("SELECT agent FROM runs WHERE chat_id = ? AND kind = 'chat' ORDER BY rowid DESC LIMIT 1", chat.id);
+        const lastUser = db.get<{ text: string }>("SELECT text FROM messages WHERE chat_id = ? AND author = 'user' AND kind = 'chat' ORDER BY seq DESC LIMIT 1", chat.id);
+        const prompt = body.prompt === undefined ? lastUser?.text : readMessage(body.prompt);
+        if (!prompt) throw bad('There is no earlier prompt to redo');
+        const agent = body.agent === undefined ? (lastRun?.agent ?? 'codex') : readAgent(body.agent);
+        if (chat._copyWorkspace) removeFolderCopy(chat._copyWorkspace);
+        db.run(
+          "UPDATE chats SET copy_workspace = NULL, copy_base_snapshot = NULL, copy_status = NULL, copy_reason = NULL, copy_independent = 1, updated_at = ? WHERE id = ?",
+          Date.now(), chat.id);
+        const runId = await runner.send(chat.id, agent, { model: null, effort: null }, { type: 'message', text: prompt, attachmentIds: [] });
+        return reply(202, { runId });
       }
       case 'GET chats/:id/export': {
         const chat = findChat(id!);

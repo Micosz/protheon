@@ -734,6 +734,7 @@ function draw() {
   drawRail();
   drawUsage();
   $('missing').hidden = !chat.workspaceMissing;
+  drawCopyReview();
   const isCoord = chat.role === 'coordinator';
   $('toggle-tasks').hidden = !isCoord;
   $('stop-project').hidden = !isCoord || !chat.projectId;
@@ -1507,6 +1508,169 @@ $('library-search').addEventListener('keydown', (event) => {
   guard(() => loadLibrary(true))();
 });
 
+let copyInfo = null;
+let copyInfoChatId = null;
+let copyChoices = {};
+
+async function loadCopyInfo(chatId) {
+  try {
+    const info = await api('GET', `chats/${chatId}/copy`);
+    if (current?.chat.id !== chatId) return;
+    copyInfo = info;
+    copyInfoChatId = chatId;
+    drawCopyReview();
+  } catch (error) {
+    if (current?.chat.id !== chatId) return;
+    copyInfo = { error: error.message };
+    copyInfoChatId = chatId;
+    drawCopyReview();
+  }
+}
+
+async function openCopyDiff(chatId, path) {
+  const result = await api('GET', `chats/${chatId}/copy-diff?path=${encode(path)}`).catch((error) => {
+    if (error.code === 'not_found' || error.code === 'copy_missing') return { missing: error.message };
+    throw error;
+  });
+  if (current?.chat.id !== chatId) return;
+  const nodes = result.missing ? [element('p', { className: 'notice', textContent: result.missing })] : diffNodes(result);
+  shown = { folder: path.split('/').slice(0, -1).join('/'), file: path, code: false, runId: null, view: 'changes', fileExists: false };
+  showPanel(path.split('/').at(-1));
+  $('panel-body').replaceChildren(...nodes);
+  $('panel-body').scrollTop = 0;
+}
+
+function drawCopyReview() {
+  const box = $('copy-review');
+  if (!current || current.chat.role !== 'task') { box.hidden = true; return; }
+  const { chat, runs } = current;
+  const busy = runs.some(active);
+  const show = Boolean(chat.copyStatus || chat.undoAvailable);
+  box.hidden = !show;
+  if (!show) return;
+  if (chat.copyStatus === 'open' && !busy && copyInfoChatId !== chat.id) {
+    void loadCopyInfo(chat.id);
+  }
+  const nodes = [];
+  if (chat.copyStatus === 'copying') {
+    nodes.push(element('p', { className: 'notice', textContent: 'Copying the project folder for this task…' }));
+  } else if (chat.copyStatus === 'fallback') {
+    nodes.push(element('p', { className: 'notice', textContent: chat.copyReason || 'Running in the real project folder.' }));
+  } else if (chat.copyStatus === 'missing') {
+    nodes.push(element('p', { className: 'notice', textContent: chat.copyReason || 'This task ran in a copy on another computer.' }));
+    const clear = element('button', { type: 'button', className: 'quiet', textContent: 'Dismiss', disabled: readOnly || busy });
+    clear.addEventListener('click', guard(async () => {
+      await api('POST', `chats/${chat.id}/discard`, {});
+      copyInfo = null; copyInfoChatId = null;
+      await openChat(chat.id);
+    }));
+    nodes.push(element('div', { className: 'copy-actions' }, clear));
+  } else if (chat.copyStatus === 'open' || chat.copyStatus === 'accepting') {
+    nodes.push(element('h3', { textContent: 'Changes in this task copy' }));
+    if (chat.copyReason) nodes.push(element('p', { className: 'notice', textContent: chat.copyReason }));
+    if (busy) {
+      nodes.push(element('p', { className: 'notice', textContent: 'Wait for this task to finish before accepting or discarding.' }));
+    } else if (copyInfo?.error) {
+      nodes.push(element('p', { className: 'notice', textContent: copyInfo.error }));
+    } else if (copyInfo && copyInfoChatId === chat.id) {
+      const groups = [
+        ['Added', copyInfo.added ?? []],
+        ['Changed', copyInfo.changed ?? []],
+        ['Deleted', copyInfo.deleted ?? []],
+      ];
+      const total = groups.reduce((n, [, list]) => n + list.length, 0);
+      if (total === 0) {
+        nodes.push(element('p', { className: 'notice', textContent: 'No file changes in this copy.' }));
+      } else {
+        const list = element('ul', { className: 'copy-files' });
+        for (const [label, items] of groups) {
+          for (const path of items) {
+            const btn = element('button', { type: 'button', className: 'copy-file-btn' },
+              element('span', { className: `copy-tag ${label.toLowerCase()}`, textContent: label }),
+              element('span', { textContent: path }));
+            btn.addEventListener('click', guard(() => openCopyDiff(chat.id, path)));
+            list.append(element('li', {}, btn));
+          }
+        }
+        nodes.push(list);
+      }
+      if (copyInfo.skippedLarge?.length) {
+        nodes.push(element('p', { className: 'notice', textContent: `Files over 50 MB can't be accepted: ${copyInfo.skippedLarge.join(', ')}` }));
+      }
+      if (copyInfo.packageNotice) {
+        nodes.push(element('p', { className: 'notice', textContent: 'Package files changed. Install packages again in the project folder.' }));
+      }
+      const conflicts = copyInfo.conflicts ?? [];
+      if (conflicts.length) {
+        nodes.push(element('p', { className: 'notice copy-warn', textContent: 'Some files changed in both the copy and the project folder. Choose a version for each file, or redo from the latest files.' }));
+        const clist = element('ul', { className: 'copy-conflicts' });
+        for (const c of conflicts) {
+          const name = `conflict-${c.path}`;
+          const keepCopy = element('input', { type: 'radio', name, value: 'copy', checked: copyChoices[c.path] === 'copy' });
+          const keepReal = element('input', { type: 'radio', name, value: 'real', checked: copyChoices[c.path] === 'real' });
+          keepCopy.addEventListener('change', () => { copyChoices[c.path] = 'copy'; drawCopyReview(); });
+          keepReal.addEventListener('change', () => { copyChoices[c.path] = 'real'; drawCopyReview(); });
+          clist.append(element('li', {},
+            element('span', { className: 'conflict-path', textContent: `${c.path} (copy: ${c.copyChange}, project: ${c.realChange})` }),
+            element('label', {}, keepCopy, ' Keep copy'),
+            element('label', {}, keepReal, ' Keep project')));
+        }
+        nodes.push(clist);
+      }
+      const unresolved = conflicts.some((c) => copyChoices[c.path] !== 'copy' && copyChoices[c.path] !== 'real');
+      const acceptBtn = element('button', { type: 'button', textContent: 'Accept', disabled: readOnly || busy || unresolved });
+      acceptBtn.addEventListener('click', guard(async () => {
+        try {
+          await api('POST', `chats/${chat.id}/accept`, { choices: copyChoices });
+          copyInfo = null; copyInfoChatId = null; copyChoices = {};
+          await openChat(chat.id);
+        } catch (error) {
+          if (error.code === 'merge_conflict') {
+            await loadCopyInfo(chat.id);
+            return;
+          }
+          throw error;
+        }
+      }));
+      const discardBtn = element('button', { type: 'button', className: 'quiet', textContent: 'Discard copy', disabled: readOnly || busy });
+      discardBtn.addEventListener('click', guard(async () => {
+        if (!confirm('Discard unaccepted changes in this copy? The project folder will not be changed.')) return;
+        await api('POST', `chats/${chat.id}/discard`, {});
+        copyInfo = null; copyInfoChatId = null; copyChoices = {};
+        await openChat(chat.id);
+      }));
+      const actions = [acceptBtn, discardBtn];
+      if (conflicts.length) {
+        const redoBtn = element('button', { type: 'button', className: 'quiet', textContent: 'Redo from latest files', disabled: readOnly || busy });
+        redoBtn.addEventListener('click', guard(async () => {
+          if (!confirm('Discard this copy and redo the task from the latest project files?')) return;
+          await api('POST', `chats/${chat.id}/redo`, {});
+          copyInfo = null; copyInfoChatId = null; copyChoices = {};
+          await openChat(chat.id);
+        }));
+        actions.push(redoBtn);
+      }
+      nodes.push(element('div', { className: 'copy-actions' }, ...actions));
+    } else {
+      nodes.push(element('p', { className: 'notice', textContent: 'Loading copy changes…' }));
+    }
+  } else if (chat.copyStatus === 'accepted') {
+    nodes.push(element('p', { className: 'notice', textContent: 'Changes accepted into the project folder.' }));
+  } else if (chat.copyStatus === 'discarded') {
+    nodes.push(element('p', { className: 'notice', textContent: 'Copy discarded.' }));
+  }
+  if (chat.undoAvailable) {
+    const undoBtn = element('button', { type: 'button', className: 'quiet', textContent: 'Undo accept', disabled: readOnly || busy });
+    undoBtn.addEventListener('click', guard(async () => {
+      await api('POST', `chats/${chat.id}/undo-accept`, {});
+      copyInfo = null; copyInfoChatId = null;
+      await openChat(chat.id);
+    }));
+    nodes.push(element('div', { className: 'copy-actions' }, undoBtn));
+  }
+  box.replaceChildren(...nodes);
+}
+
 async function openChat(id) {
   const request = ++loading;
   const data = await api('GET', `chats/${id}`);
@@ -1514,6 +1678,13 @@ async function openChat(id) {
   const changed = current?.chat.id !== id;
   const grown = !changed && data.runs.length > current.runs.length;
   current = data;
+  if (changed) {
+    copyInfo = null;
+    copyInfoChatId = null;
+    copyChoices = {};
+  } else if (data.chat.copyStatus === 'open' && !data.runs.some(active)) {
+    copyInfoChatId = null;
+  }
   if (location.hash !== `#${id}`) history.replaceState(null, '', `#${id}`);
   showPage('chat');
   if (changed) {

@@ -1,8 +1,11 @@
 import { spawn } from 'node:child_process';
-import { existsSync, mkdirSync, readdirSync, realpathSync, renameSync, rmSync, statfsSync } from 'node:fs';
-import { join } from 'node:path';
+import { randomUUID } from 'node:crypto';
+import { constants, existsSync, lstatSync, mkdirSync, readdirSync, realpathSync, renameSync, rmSync, rmdirSync, statfsSync, unlinkSync } from 'node:fs';
+import { chmod, open, rename, rm, symlink } from 'node:fs/promises';
+import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import { AppError } from './errors.ts';
 import { killTree } from './process-group.ts';
+import { NOFOLLOW_ANY, SKIP, type Snapshots } from './snapshot.ts';
 import { recheckWorkspace, type WorkspaceRules } from './workspace.ts';
 
 export const DEFAULT_COPY_TIMEOUT_MS = 30_000;
@@ -113,4 +116,235 @@ export async function createFolderCopy(options: {
     rmSync(finalDir, { recursive: true, force: true });
     throw error;
   }
+}
+
+export type CopyConflict = {
+  path: string;
+  kind: 'edit_edit' | 'edit_delete' | 'add_add';
+  copyChange: 'added' | 'changed' | 'deleted';
+  realChange: 'added' | 'changed' | 'deleted';
+};
+
+export type CopyInspection = {
+  copySnapshot: string;
+  realSnapshot: string;
+  added: string[];
+  changed: string[];
+  deleted: string[];
+  conflicts: CopyConflict[];
+  skippedLarge: string[];
+  packageNotice: boolean;
+  copyEntries: { oldMode: string; mode: string; oldOid: string; oid: string; status: string; path: string }[];
+};
+
+const PACKAGE_FILES = new Set([
+  'package.json', 'package-lock.json', 'yarn.lock', 'pnpm-lock.yaml', 'bun.lockb', 'bun.lock',
+  'requirements.txt', 'pyproject.toml', 'pipfile.lock', 'poetry.lock',
+  'cargo.toml', 'cargo.lock', 'go.mod', 'go.sum', 'gemfile.lock', 'composer.lock',
+]);
+
+const changeLabel = (status: string): 'added' | 'changed' | 'deleted' =>
+  status === 'A' ? 'added' : status === 'D' ? 'deleted' : 'changed';
+
+/** Compares base, copy and real folder to list changes, 3-way conflicts, large skipped files and package notices. */
+export async function inspectCopy(options: {
+  snapshots: Snapshots;
+  realWorkspace: string;
+  copyWorkspace: string;
+  baseSnapshot: string;
+}): Promise<CopyInspection> {
+  const { snapshots, realWorkspace, copyWorkspace, baseSnapshot } = options;
+  if (!existsSync(copyWorkspace)) throw new AppError(404, 'copy_missing', 'The copy folder of this task was not found');
+  if (!await snapshots.exists(realWorkspace, baseSnapshot)) {
+    throw new AppError(404, 'not_found', 'The base snapshot of this copy is gone');
+  }
+  const [copyNow, realNow, baseSkipped] = await Promise.all([
+    snapshots.take(copyWorkspace, realWorkspace),
+    snapshots.take(realWorkspace, realWorkspace),
+    snapshots.skippedIn(realWorkspace, baseSnapshot),
+  ]);
+  const [rawCopyEntries, rawRealEntries] = await Promise.all([
+    snapshots.compare(realWorkspace, baseSnapshot, copyNow.id),
+    snapshots.compare(realWorkspace, baseSnapshot, realNow.id),
+  ]);
+  const skippedSet = new Set([...baseSkipped, ...copyNow.skipped]);
+  const copyEntries = rawCopyEntries.filter((entry) => !skippedSet.has(entry.path));
+  const realMap = new Map(rawRealEntries.map((entry) => [entry.path, entry]));
+
+  const added: string[] = [];
+  const changed: string[] = [];
+  const deleted: string[] = [];
+  const conflicts: CopyConflict[] = [];
+
+  for (const c of copyEntries) {
+    if (c.status === 'A') added.push(c.path);
+    else if (c.status === 'D') deleted.push(c.path);
+    else changed.push(c.path);
+
+    const r = realMap.get(c.path);
+    if (!r) continue;
+    if (c.status === 'D' && r.status === 'D') continue;
+    if (c.status !== 'D' && r.status !== 'D' && c.oid === r.oid && c.mode === r.mode) continue;
+    const kind: CopyConflict['kind'] = c.status === 'A' && r.status === 'A'
+      ? 'add_add'
+      : (c.status === 'D' || r.status === 'D') ? 'edit_delete' : 'edit_edit';
+    conflicts.push({
+      path: c.path,
+      kind,
+      copyChange: changeLabel(c.status),
+      realChange: changeLabel(r.status),
+    });
+  }
+
+  const allTouched = [...added, ...changed, ...deleted];
+  const packageNotice = allTouched.some((p) => PACKAGE_FILES.has(basename(p).toLowerCase()));
+  return {
+    copySnapshot: copyNow.id,
+    realSnapshot: realNow.id,
+    added,
+    changed,
+    deleted,
+    conflicts,
+    skippedLarge: [...skippedSet].sort(),
+    packageNotice,
+    copyEntries,
+  };
+}
+
+/** Validates a relative path and walks every parent in `realWorkspace` without following symlinks. */
+function assertSafeRealTarget(realWorkspace: string, relPath: string, createParents: boolean): string {
+  if (!relPath || isAbsolute(relPath) || relPath.includes('\0')) {
+    throw new AppError(400, 'unsafe_path', `Unsafe path: ${relPath}`);
+  }
+  const parts = relPath.split('/');
+  if (parts.some((p) => !p || p === '.' || p === '..' || SKIP.has(p.toLowerCase()))) {
+    throw new AppError(400, 'unsafe_path', `Unsafe path: ${relPath}`);
+  }
+  if (realpathSync.native(realWorkspace) !== realWorkspace) {
+    throw new AppError(400, 'unsafe_path', 'The project folder now points somewhere else');
+  }
+  let cur = realWorkspace;
+  for (let i = 0; i < parts.length - 1; i++) {
+    cur = join(cur, parts[i]!);
+    const st = lstatSync(cur, { throwIfNoEntry: false });
+    if (!st) {
+      if (!createParents) return join(realWorkspace, relPath);
+      mkdirSync(cur);
+    } else if (st.isSymbolicLink() || !st.isDirectory()) {
+      throw new AppError(400, 'unsafe_path', `Refused to follow symlink or non-directory at ${parts.slice(0, i + 1).join('/')}`);
+    }
+    if (realpathSync.native(cur) !== cur) {
+      throw new AppError(400, 'unsafe_path', `Refused to follow symlink at ${parts.slice(0, i + 1).join('/')}`);
+    }
+  }
+  const full = join(cur, parts.at(-1)!);
+  const target = lstatSync(full, { throwIfNoEntry: false });
+  if (target?.isSymbolicLink()) {
+    throw new AppError(400, 'unsafe_path', `Refused to follow symlink at ${relPath}`);
+  }
+  return full;
+}
+
+export class MergeConflictError extends AppError {
+  conflicts: CopyConflict[];
+  constructor(conflicts: CopyConflict[]) {
+    super(409, 'merge_conflict', 'Some files changed in both the copy and the project folder. Choose a version for each file or redo the task');
+    this.conflicts = conflicts;
+  }
+}
+
+/**
+ * Copies accepted changes from the copy's snapshot directly into `realWorkspace`.
+ * Refuses on unresolved conflicts, never follows symlinks, checks every path right before writing,
+ * and invokes `onBeforeWrite(realSnapshot)` before mutating any file so partial failures can be undone.
+ */
+export async function applyCopyChanges(options: {
+  snapshots: Snapshots;
+  realWorkspace: string;
+  copyWorkspace: string;
+  baseSnapshot: string;
+  choices?: Record<string, 'copy' | 'real'>;
+  rules: WorkspaceRules;
+  onBeforeWrite: (realSnapshot: string) => void;
+}) {
+  const { snapshots, realWorkspace, copyWorkspace, baseSnapshot, choices = {}, rules, onBeforeWrite } = options;
+  recheckWorkspace(realWorkspace, rules);
+  recheckWorkspace(copyWorkspace, rules);
+
+  const plan = await inspectCopy({ snapshots, realWorkspace, copyWorkspace, baseSnapshot });
+  const unresolved = plan.conflicts.filter((c) => choices[c.path] !== 'copy' && choices[c.path] !== 'real');
+  if (unresolved.length) throw new MergeConflictError(plan.conflicts);
+
+  const toApply = plan.copyEntries.filter((entry) => choices[entry.path] !== 'real');
+  onBeforeWrite(plan.realSnapshot);
+
+  const applied = { added: [] as string[], changed: [] as string[], deleted: [] as string[] };
+
+  // Apply deletes first so file/folder replacements succeed cleanly.
+  for (const entry of toApply) {
+    if (entry.status !== 'D') continue;
+    const full = assertSafeRealTarget(realWorkspace, entry.path, false);
+    const st = lstatSync(full, { throwIfNoEntry: false });
+    if (st) {
+      if (st.isDirectory()) throw new AppError(409, 'unsafe_path', `Cannot delete directory at ${entry.path}`);
+      unlinkSync(full);
+      let parent = dirname(full);
+      while (parent !== realWorkspace) {
+        try { rmdirSync(parent); } catch { break; }
+        parent = dirname(parent);
+      }
+    }
+    applied.deleted.push(entry.path);
+  }
+
+  const writes = toApply.filter((entry) => entry.status !== 'D');
+  const blobs = writes.length
+    ? await snapshots.readBlobs(realWorkspace, writes.map((entry) => entry.oid))
+    : [];
+
+  for (let i = 0; i < writes.length; i++) {
+    const entry = writes[i]!;
+    const data = blobs[i]!;
+    const full = assertSafeRealTarget(realWorkspace, entry.path, true);
+    const existing = lstatSync(full, { throwIfNoEntry: false });
+    if (existing?.isDirectory()) {
+      throw new AppError(409, 'unsafe_path', `Cannot overwrite directory at ${entry.path}`);
+    }
+    const parent = dirname(full);
+    const temporary = join(parent, `.protheon-accept-${randomUUID()}`);
+    try {
+      if (entry.mode === '120000') {
+        const target = data.toString('utf8');
+        const resolved = resolve(parent, target);
+        if (isAbsolute(target) || (resolved !== realWorkspace && !resolved.startsWith(`${realWorkspace}/`))) {
+          throw new AppError(400, 'unsafe_path', `Refused to create symlink pointing outside the project folder: ${entry.path}`);
+        }
+        await symlink(target, temporary);
+      } else {
+        const file = await open(temporary, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | NOFOLLOW_ANY, 0o600);
+        try {
+          await file.writeFile(data);
+        } finally {
+          await file.close();
+        }
+        const baseMode = existing?.isFile() ? existing.mode & 0o666 : 0o644;
+        await chmod(temporary, entry.mode === '100755' ? baseMode | ((baseMode & 0o444) >> 2) : baseMode);
+      }
+      // Re-check right before renaming into place in case a symlink was swapped in.
+      assertSafeRealTarget(realWorkspace, entry.path, false);
+      await rename(temporary, full);
+    } catch (error) {
+      await rm(temporary, { force: true });
+      throw error;
+    }
+    if (entry.status === 'A') applied.added.push(entry.path);
+    else applied.changed.push(entry.path);
+  }
+
+  return {
+    accepted: applied,
+    skippedLarge: plan.skippedLarge,
+    packageNotice: plan.packageNotice,
+    acceptSnapshot: plan.realSnapshot,
+  };
 }
