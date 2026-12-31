@@ -2602,6 +2602,12 @@ document.addEventListener('keydown', (event) => {
 /* Quota, devices and settings */
 
 const span = (minutes) => (minutes % 1440 ? `${Math.round(minutes / 60)} h` : `${minutes / 1440} d`);
+const resetLabel = (time) => {
+  const date = new Date(time);
+  const now = new Date();
+  const sameDay = date.getFullYear() === now.getFullYear() && date.getMonth() === now.getMonth() && date.getDate() === now.getDate();
+  return `Resets ${date.toLocaleString('en-GB', sameDay ? { timeStyle: 'short' } : { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}`;
+};
 async function loadModels() {
   models = await api('GET', 'models');
   drawTuner();
@@ -2616,7 +2622,11 @@ async function showQuota() {
       ...windows.map(({ minutes, usedPercent, resetsAt }) => {
         const percent = Math.round(usedPercent);
         const meter = element('meter', { min: 0, max: 100, value: percent, ariaLabel: `${percent}% used` });
-        return element('p', { title: resetsAt ? `Resets ${when(resetsAt)}` : '' }, element('span', { textContent: span(minutes) }), meter, element('span', { textContent: `${percent}%` }));
+        return element('p', { title: resetsAt ? `Resets ${when(resetsAt)}` : '' },
+          element('span', { textContent: span(minutes) }),
+          meter,
+          element('span', { className: 'pct', textContent: `${percent}%` }),
+          ...(resetsAt ? [element('small', { className: 'reset', textContent: resetLabel(resetsAt) })] : []));
       }),
       ...(windows.length ? [] : [element('p', { textContent: name === 'claude' ? 'Usage shows after Claude answers' : 'Usage unknown' })]));
   }));
