@@ -2620,7 +2620,9 @@ async function loadModels() {
   drawTuner();
   if (current) draw();
 }
+let quotaReadAt = 0;
 async function showQuota() {
+  quotaReadAt = Date.now();
   quotas = await api('GET', 'quota');
   drawLimit();
   $('quota').replaceChildren(...agents.filter((item) => item.available).map(({ name }) => {
@@ -2635,7 +2637,7 @@ async function showQuota() {
           element('span', { className: 'pct', textContent: `${percent}%` }),
           ...(resetsAt ? [element('small', { className: 'reset', textContent: resetLabel(resetsAt) })] : []));
       }),
-      ...(windows.length ? [] : [element('p', { textContent: name === 'claude' ? 'Usage shows after Claude answers' : 'Usage unknown' })]));
+      ...(windows.length ? [] : [element('p', { textContent: 'Usage unknown' })]));
   }));
 }
 
@@ -2685,6 +2687,9 @@ function showLease(lease) {
   draw();
 }
 setInterval(guardQuietly(async () => { if (!document.hidden && !$('app').hidden) showLease((await api('GET', 'status')).lease); }), 15_000);
+const refreshQuota = guardQuietly(async () => { if (!document.hidden && !$('app').hidden && Date.now() - quotaReadAt > 110_000) await showQuota(); });
+setInterval(refreshQuota, 120_000); // Not faster: each read starts every agent's program for seconds.
+document.addEventListener('visibilitychange', refreshQuota);
 
 let theme = 'light';
 const dusk = matchMedia('(prefers-color-scheme: dark)');
