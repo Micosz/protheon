@@ -224,7 +224,7 @@ JSON in and out, with camelCase field names. Errors are `{"error":{"code":"...",
 | Request | Does |
 |---|---|
 | `GET /api/status` | Agents (installed, signed in, sandbox check), lease and backup state |
-| `GET /api/quota` | Quota of each agent, or null. Separate because reading it can take seconds |
+| `GET /api/quota` | Quota of each agent, or null. Separate because reading it can take seconds. The page reads it at the start, after each run, and about every 2 minutes while it is in view |
 | `GET /api/models` | The models each agent offers, each with its family, version, effort levels and whether the plan locks it. Empty when its CLI does not say |
 | `POST /api/status` | Checks the agents again, then returns the same as `GET` |
 | `GET /api/skills` | `{skills: [{name, description}]}`, read from disk each time |
@@ -465,7 +465,7 @@ claude -p --safe-mode --strict-mcp-config --setting-sources "" --output-format s
 | `result` | `usage` and completion, or failure if `is_error` |
 | `result` with `resume_target_not_found` | `session_missing` |
 
-Quota comes only with an answer, so the last windows are kept in `claude-quota.json` in the data folder and shown after a restart, until they reset.
+Quota is read with the `get_usage` control request, which sends no message to a model. The Agent SDK calls it experimental, so the last windows, from it or from an answer, are kept in `claude-quota.json` in the data folder and shown until they reset when it gives nothing.
 
 ### Gemini
 
