@@ -237,7 +237,7 @@ final class App: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDele
 
   func webViewWebContentProcessDidTerminate(_ web: WKWebView) { web.reload() }
 
-  /// The page says when it is ready, and may ask for three things only: a folder the user picks, a file or folder to link, and showing a path in Finder.
+  /// The page says when it is ready, and may ask only for a folder the user picks, a file or folder to link, showing a path in Finder, and moving or zooming the window.
   func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage,
                              replyHandler: @escaping (Any?, String?) -> Void) {
     let from = message.frameInfo.securityOrigin
@@ -255,7 +255,8 @@ final class App: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDele
       NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)]) // Shows it, never runs it.
       replyHandler("", nil)
     } else if body["do"] == "drag" {
-      if let event = NSApp.currentEvent { window.performDrag(with: event) }
+      // The message arrives late, so the user may have let go already.
+      if NSEvent.pressedMouseButtons & 1 == 1, let event = NSApp.currentEvent { window.performDrag(with: event) }
       replyHandler("", nil)
     } else if body["do"] == "zoom" {
       window.performZoom(nil)
