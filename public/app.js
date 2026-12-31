@@ -1102,7 +1102,8 @@ function drawTuner() {
   $('efforts').hidden = !levels.length;
   $('efforts').replaceChildren($('efforts').querySelector('legend'), ...['', ...levels].map((level) => option('effort', level, efforts[level] ?? 'Auto')));
   if (focused) $(focused)?.focus();
-  $('tuned').textContent = [mine.model ? modelName(mine.model) : standard ? nameOf(standard) : 'Model', efforts[mine.effort]].filter(Boolean).join(' · ');
+  const shown = (mine.model ? modelName(mine.model) : standard ? nameOf(standard) : 'Model').replace(`${names[agent]} `, ''); // The switch beside it names the agent.
+  $('tuned').textContent = [shown, efforts[mine.effort]].filter(Boolean).join(' · ');
 }
 /** Opens upward from its button, inside the window. */
 function placeTuner() {
