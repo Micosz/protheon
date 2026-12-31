@@ -43,6 +43,22 @@ if (process.argv[2] === 'heartbeat') {
       { title: 'Slow task 1', prompt: '[slow] work 1' },
       { title: 'Slow task 2', prompt: '[slow] work 2' },
     ]) + '\n```');
+  } else if (request.includes('[propose-parallel-3]')) {
+    text('Three independent tasks:\n\n```protheon-tasks\n' + JSON.stringify([
+      { title: 'Parallel 1', prompt: '[slow] [run] echo p1 > p1.txt', independent: true },
+      { title: 'Parallel 2', prompt: '[slow] [run] echo p2 > p2.txt', independent: true },
+      { title: 'Parallel 3', prompt: '[run] echo p3 > p3.txt', independent: true },
+    ]) + '\n```');
+  } else if (request.includes('[propose-dep]')) {
+    text('Independent then dependent:\n\n```protheon-tasks\n' + JSON.stringify([
+      { title: 'Base task', prompt: '[run] echo base > base.txt', independent: true },
+      { title: 'Dependent task', prompt: '[run] echo dep > dep.txt', independent: 'yes' },
+    ]) + '\n```');
+  } else if (request.includes('[propose-parallel-extra]')) {
+    text('Two parallel paid tasks:\n\n```protheon-tasks\n' + JSON.stringify([
+      { title: 'Paid copy 1', prompt: '[extra-usage] first copy', agent: 'claude', independent: true },
+      { title: 'Paid copy 2', prompt: '[slow] second copy', agent: 'claude', independent: true },
+    ]) + '\n```');
   } else if (request.includes('[extra-usage]')) {
     say({ type: 'item.completed', item: { id: 'extra_1', type: 'extra_usage', message: 'using extra usage' } });
     await sleep(300);
