@@ -30,7 +30,7 @@
   --body: -apple-system, BlinkMacSystemFont, "Segoe UI", "Sukhumvit Set", Thonburi, system-ui, sans-serif;
   --serif: Newsreader, "Noto Serif Thai", Georgia, serif;
   --code: "Google Sans Code", ui-monospace, Menlo, monospace;
-  --column: 45rem;
+  --column: clamp(42rem, 70vw, 90rem);
   --titlebar: 0px;
   --nav: 264px;
   --ease-silk: cubic-bezier(.22, 1, .36, 1);
@@ -143,6 +143,7 @@ meter::-webkit-meter-optimum-value { background: var(--ink); }
 .gemini meter::-webkit-meter-optimum-value { background: var(--gemini); }
 
 #desk { container-type: inline-size; position: relative; display: flex; flex-direction: column; flex: 1; min-width: 0; margin-left: var(--nav); }
+#desk > *, #desk::before { --column: clamp(32rem, 70cqi, 90rem); }
 #bar { position: relative; z-index: 3; display: flex; align-items: center; gap: 12px; min-height: 56px; padding: max(var(--titlebar), 8px) 16px 8px; }
 .native #bar { user-select: none; -webkit-user-select: none; }
 [data-page=chat] #bar { background: color-mix(in srgb, var(--ground) 76%, transparent); backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px); border-bottom: 1px solid color-mix(in srgb, var(--rule) 65%, transparent); }
@@ -660,7 +661,7 @@ input[type=radio], input[type=checkbox] { accent-color: var(--water); }
 .task-open span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; }
 .task-open small { color: var(--faint); font-size: 12px; }
 .task-open .task-wait, .task-open .task-reason { white-space: normal; }
-#copy-review { position: relative; z-index: 2; flex-shrink: 0; max-height: 38vh; overflow-y: auto; margin: 8px auto; max-width: 760px; width: calc(100% - 32px); padding: 12px 14px; border: 1px solid var(--rule); border-radius: 12px; background: var(--soft); display: grid; gap: 8px; }
+#copy-review { position: relative; z-index: 2; flex-shrink: 0; max-height: 38vh; overflow-y: auto; margin: 8px auto; max-width: var(--column); width: calc(100% - 32px); padding: 12px 14px; border: 1px solid var(--rule); border-radius: 12px; background: var(--soft); display: grid; gap: 8px; }
 #copy-review h3 { margin: 0; font-size: 14px; font-weight: 600; }
 #copy-review .copy-files, #copy-review .copy-conflicts { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; }
 #copy-review .copy-file-btn { width: 100%; display: flex; align-items: center; gap: 8px; text-align: left; background: var(--ground); border: 1px solid var(--rule); border-radius: 8px; padding: 5px 8px; cursor: pointer; color: inherit; font-size: 13px; }
