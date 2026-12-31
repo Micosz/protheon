@@ -6,7 +6,10 @@ import WebKit
 /** The page fills the whole window, so this strip at the top is what moves it. */
 final class DragStrip: NSView {
   override var mouseDownCanMoveWindow: Bool { true }
-  override func mouseUp(with event: NSEvent) { if event.clickCount == 2 { window?.performZoom(nil) } }
+  override func mouseDown(with event: NSEvent) {
+    if event.clickCount == 2 { window?.performZoom(nil) }
+    else { window?.performDrag(with: event) }
+  }
 }
 
 final class App: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDelegate, WKDownloadDelegate, WKScriptMessageHandlerWithReply,
@@ -250,6 +253,12 @@ final class App: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDele
       pickFolder(orFile: true) { replyHandler($0 ?? "", nil) }
     } else if body["do"] == "reveal", let path = body["path"] {
       NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)]) // Shows it, never runs it.
+      replyHandler("", nil)
+    } else if body["do"] == "drag" {
+      if let event = NSApp.currentEvent { window.performDrag(with: event) }
+      replyHandler("", nil)
+    } else if body["do"] == "zoom" {
+      window.performZoom(nil)
       replyHandler("", nil)
     } else {
       replyHandler(nil, "refused")

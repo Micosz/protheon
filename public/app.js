@@ -2020,6 +2020,17 @@ $('folder').addEventListener('click', guard(async () => {
   await chooseFolder();
 }));
 $('reveal').addEventListener('click', guard(() => native.postMessage({ do: 'reveal', path: current.chat.workspace })));
+if (native) {
+  const interactive = 'button, a, input, select, textarea, details, summary, [role=button]';
+  $('bar').addEventListener('pointerdown', (event) => {
+    if (event.button !== 0 || event.detail > 1 || event.target.closest(interactive)) return;
+    void native.postMessage({ do: 'drag' }).catch(() => {});
+  });
+  $('bar').addEventListener('dblclick', (event) => {
+    if (event.target.closest(interactive)) return;
+    void native.postMessage({ do: 'zoom' }).catch(() => {});
+  });
+}
 /** Protheon.app sends these: "open folder" or a folder dropped on its Dock icon, and a click on a notification. */
 window.addEventListener('samut-folder', guard(async ({ detail }) => {
   if (readOnly || document.querySelector('dialog[open]')) return;

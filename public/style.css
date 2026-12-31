@@ -144,6 +144,7 @@ meter::-webkit-meter-optimum-value { background: var(--ink); }
 
 #desk { container-type: inline-size; position: relative; display: flex; flex-direction: column; flex: 1; min-width: 0; margin-left: var(--nav); }
 #bar { position: relative; z-index: 3; display: flex; align-items: center; gap: 12px; min-height: 56px; padding: max(var(--titlebar), 8px) 16px 8px; }
+.native #bar { user-select: none; -webkit-user-select: none; }
 [data-page=chat] #bar { background: color-mix(in srgb, var(--ground) 76%, transparent); backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px); border-bottom: 1px solid color-mix(in srgb, var(--rule) 65%, transparent); }
 [data-page=home] #bar { pointer-events: none; }
 [data-page=home] #bar > * { pointer-events: auto; }
