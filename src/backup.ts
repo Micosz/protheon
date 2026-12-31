@@ -20,13 +20,13 @@ const invalid = (message: string) => new AppError(400, 'invalid_backup', message
 
 /** What a backup carries, in an order that satisfies foreign keys. */
 const tables = {
-  projects: 'id, name, workspace, instructions, agent, links, auto_start, memory, created_at',
-  chats: 'id, title, workspace, network, starred, project_id, role, parent_chat_id, closed_at, created_at, updated_at',
+  projects: 'id, name, workspace, instructions, agent, links, auto_start, max_parallel, memory, created_at',
+  chats: 'id, title, workspace, network, starred, project_id, role, parent_chat_id, closed_at, copy_status, copy_reason, copy_independent, created_at, updated_at',
   runs: 'id, chat_id, agent, model, effort, kind, origin, unattended, status, error_code, error_message, prompt_seq, created_at, started_at, ended_at, replaced_at',
   run_files: 'run_id, path, change',
   messages: 'chat_id, seq, run_id, author, kind, text, partial, created_at',
   attachments: 'id, chat_id, run_id, name, size, files, created_at',
-  task_proposals: 'id, chat_id, run_id, title, prompt, agent, status, reason, task_chat_id, created_at',
+  task_proposals: 'id, chat_id, run_id, title, prompt, agent, status, reason, independent, task_chat_id, created_at',
   memory_proposals: 'id, chat_id, run_id, text, status, created_at',
   memory: 'id, text, updated_at',
   schedules: 'id, name, text, agent, model, effort, workspace, project_id, network, days, minute_of_day, enabled, created_at',
@@ -110,6 +110,7 @@ export function createBackups(options: { db: Db; dataDir: string; deviceName?: s
           DELETE FROM attachments WHERE run_id IS NULL OR queued_id IS NOT NULL;
           DELETE FROM queued_messages;
           UPDATE runs SET before_snapshot = NULL, after_snapshot = NULL, pid = NULL, pid_started = NULL;
+          UPDATE chats SET copy_workspace = NULL, copy_base_snapshot = NULL, accept_snapshot = NULL;
           UPDATE runs SET status = 'failed', error_code = 'interrupted', error_message = 'This backup was made while the task was running' WHERE status IN ('queued', 'running');
           CREATE TABLE backup_info (id TEXT, parent_id TEXT, device_id TEXT, device_name TEXT, created_at INTEGER) STRICT;`);
         copy.prepare('INSERT INTO backup_info VALUES (?, ?, ?, ?, ?)').run(id, setting('lastBackup'), device.id, device.name, Date.now());
@@ -216,6 +217,8 @@ export function createBackups(options: { db: Db; dataDir: string; deviceName?: s
             const nextAt = row.enabled ? nextScheduleAt(row.days, row.minute_of_day, restoredAt) : null;
             db.run('UPDATE schedules SET next_at = ?, last_chat_id = NULL, last_problem = NULL WHERE id = ?', nextAt, row.id);
           }
+          // Backups never carry folder copies, so any open copy from another computer is marked missing.
+          db.run("UPDATE chats SET copy_workspace = NULL, copy_base_snapshot = NULL, accept_snapshot = NULL, copy_status = 'missing', copy_reason = 'This task ran in a copy on another computer' WHERE copy_status IN ('copying', 'open', 'accepting')");
         });
       } finally {
         db.run('DETACH backup');

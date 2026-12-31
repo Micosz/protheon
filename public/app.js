@@ -1619,9 +1619,25 @@ function drawTasksPanel() {
     return [element('section', { className: 'task-group' },
       element('h3', { textContent: `${label} (${items.length})` }),
       element('ul', { className: 'task-list' }, ...items.map((task) => {
+        const copyLabel = task.copyStatus === 'open' ? 'In copy'
+          : task.copyStatus === 'copying' ? 'Copying…'
+          : task.copyStatus === 'accepting' ? 'Accepting…'
+          : task.copyStatus === 'fallback' ? 'Real folder'
+          : task.copyStatus === 'missing' ? 'Copy missing'
+          : task.copyStatus === 'accepted' ? 'Accepted'
+          : task.copyStatus === 'discarded' ? 'Discarded' : '';
+        const waitingText = task.waitingFor?.length ? `Waiting for ${task.waitingFor.map((w) => w.title).join(', ')}` : '';
+        const meta = [
+          task.lastRun && (names[task.lastRun.agent] ?? task.lastRun.agent),
+          copyLabel,
+          task.filesChanged ? `${task.filesChanged} ${task.filesChanged === 1 ? 'file' : 'files'}` : '',
+          task.queuedCount ? `${task.queuedCount} queued` : '',
+        ].filter(Boolean).join(' · ');
         const open = element('button', { type: 'button', className: 'task-open' },
           element('span', { textContent: task.title }),
-          element('small', { textContent: [task.lastRun && (names[task.lastRun.agent] ?? task.lastRun.agent), task.filesChanged ? `${task.filesChanged} ${task.filesChanged === 1 ? 'file' : 'files'}` : '', task.queuedCount ? `${task.queuedCount} queued` : ''].filter(Boolean).join(' · ') }));
+          element('small', { textContent: meta }),
+          ...(waitingText ? [element('small', { className: 'task-wait', textContent: waitingText })] : []),
+          ...(task.copyReason ? [element('small', { className: 'task-reason', textContent: task.copyReason })] : []));
         open.addEventListener('click', guard(() => openChat(task.id)));
         const toggle = element('button', { type: 'button', className: 'quiet', textContent: task.closedAt ? 'Reopen' : 'Close', disabled: readOnly });
         toggle.addEventListener('click', guard(async () => {
@@ -1931,6 +1947,7 @@ function editProject(project) {
   drawLinks();
   $('project-agent').value = project?.agent ?? '';
   $('project-autostart').checked = project ? project.autoStart !== false : true;
+  $('project-max-parallel').value = String(project?.maxParallel ?? 2);
   $('project-delete').hidden = !project;
   $('project-problem').textContent = '';
   $('project-dialog').showModal();
@@ -1956,6 +1973,7 @@ $('project-dialog').addEventListener('submit', (event) => {
     const saved = await api(editing ? 'PATCH' : 'POST', editing ? `projects/${editing.id}` : 'projects', {
       name: $('project-name').value, instructions: $('project-instructions').value, memory: $('project-memory').value, agent: $('project-agent').value,
       autoStart: $('project-autostart').checked,
+      maxParallel: Number($('project-max-parallel').value),
       // A folder that Protheon made stays the project's when no other is chosen.
       workspace: folder?.path ?? (editing && ownFolder(editing.workspace) ? undefined : ''),
       repository: editing ? undefined : repository(), links: links.filter((link) => link !== folder).map(({ path }) => path),
@@ -1970,7 +1988,13 @@ $('project-dialog').addEventListener('submit', (event) => {
 $('project-delete').addEventListener('click', () => {
   if (!confirm(`Delete the project “${editing.name}” and its instructions? Its chats and the files in its folder stay.`)) return;
   void changeProject(async () => {
-    await api('DELETE', `projects/${editing.id}`);
+    try {
+      await api('DELETE', `projects/${editing.id}`);
+    } catch (error) {
+      if (error.code !== 'unaccepted_work') throw error;
+      if (!confirm(`${error.message}\n\nDelete project anyway?`)) return;
+      await api('DELETE', `projects/${editing.id}?force=1`);
+    }
     if (current) await openChat(current.chat.id);
     else await goHome();
   });
@@ -2002,7 +2026,13 @@ $('network').addEventListener('change', guard(async () => {
 }));
 async function deleteChat({ id, title, projectId }) {
   if (!confirm(`Delete “${title}” and its whole history? The files in its folder stay.`)) return;
-  await api('DELETE', `chats/${id}`);
+  try {
+    await api('DELETE', `chats/${id}`);
+  } catch (error) {
+    if (error.code !== 'unaccepted_work') throw error;
+    if (!confirm(`${error.message}\n\nDelete chat and discard its copy?`)) return;
+    await api('DELETE', `chats/${id}?force=1`);
+  }
   if (current?.chat.id === id) await goHome(projectOf({ projectId }));
   else {
     await loadChats();

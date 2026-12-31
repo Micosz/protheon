@@ -1,10 +1,11 @@
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { mkdirSync, realpathSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, realpathSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Agent, AgentName, Agents } from './agent.ts';
 import type { Attachments } from './attachments.ts';
-import { coordinatorPrompt, formatTaskReports, listSubtasks, parseCoordinatorMemory, parseCoordinatorTasks, type TaskReport } from './coordinator.ts';
+import { blockingOpenTasks, coordinatorPrompt, formatTaskReports, listSubtasks, parseCoordinatorMemory, parseCoordinatorTasks, type CopyStatus, type TaskReport } from './coordinator.ts';
+import { cleanPartialCopies, createFolderCopy, type CopyCommand } from './copies.ts';
 import type { Db } from './db.ts';
 import { AppError } from './errors.ts';
 import { buildPrompt } from './history.ts';
@@ -33,6 +34,11 @@ type Job = {
   agentName: AgentName;
   agent: Agent;
   workspace: string;
+  realWorkspace: string;
+  useCopy: boolean;
+  needsNewCopy: boolean;
+  independent: boolean;
+  chatRowid: number;
   kind: 'chat' | 'review' | 'side';
   readOnly: boolean;
   unattended: boolean;
@@ -79,12 +85,16 @@ function pickRunFiles(diff: { added: string[]; changed: string[]; deleted: strin
 export function createRunner(options: {
   db: Db;
   dataDir: string;
+  workspacesDir?: string;
   snapshots: Snapshots;
   attachments: Attachments;
   agents: Agents;
   rules: WorkspaceRules;
   stopDelayMs: number;
   timeoutMs: number;
+  copyTimeoutMs?: number;
+  minFreeBytes?: number;
+  copyCommand?: CopyCommand;
   reportBatchMs?: number;
   now?: () => number;
   canWrite?: () => boolean;
@@ -95,14 +105,23 @@ export function createRunner(options: {
   const runsDir = join(options.dataDir, 'runs');
   const jobs = new Map<string, Job>(); // In the order they were asked for.
   const restores = new Set<{ workspace: string; done: Promise<unknown> }>();
+  const copyingWorkspaces = new Set<string>();
+  const acceptingWorkspaces = new Set<string>();
   const pendingReports = new Map<string, TaskReport[]>();
   const reportTimers = new Map<string, NodeJS.Timeout>();
   const haltedProjects = new Set<string>();
   let closing = false;
 
   const readChat = (id: string) =>
-    db.get<{ title: string; workspace: string; network: number; role: 'chat' | 'coordinator' | 'task'; projectId: string | null; parentChatId: string | null }>(
-      'SELECT title, workspace, network, role, project_id AS projectId, parent_chat_id AS parentChatId FROM chats WHERE id = ?', id);
+    db.get<{
+      rowid: number; title: string; workspace: string; network: number; role: 'chat' | 'coordinator' | 'task';
+      projectId: string | null; parentChatId: string | null; copyWorkspace: string | null;
+      copyBaseSnapshot: string | null; copyStatus: CopyStatus | null; copyIndependent: number;
+    }>(
+      `SELECT rowid, title, workspace, network, role, project_id AS projectId, parent_chat_id AS parentChatId,
+              copy_workspace AS copyWorkspace, copy_base_snapshot AS copyBaseSnapshot,
+              copy_status AS copyStatus, copy_independent AS copyIndependent
+       FROM chats WHERE id = ?`, id);
   const defaultProjectAgent = (chatId: string, fallback: AgentName): AgentName =>
     db.get<{ agent: AgentName | null }>('SELECT p.agent FROM projects p JOIN chats c ON c.project_id = p.id WHERE c.id = ?', chatId)?.agent ?? fallback;
 
@@ -127,7 +146,7 @@ export function createRunner(options: {
     const { prompt_seq, kind, origin } = db.get<{ prompt_seq: number; kind: string; origin: RunOrigin }>('SELECT prompt_seq, kind, origin FROM runs WHERE id = ?', runId)!;
     const chat = readChat(chatId);
     const forwards: { proposalId: string; title: string; taskChatId: string; agent: AgentName; prompt: string }[] = [];
-    const autoCandidates: { proposalId: string; title: string; prompt: string; agent: AgentName }[] = [];
+    const autoCandidates: { proposalId: string; title: string; prompt: string; agent: AgentName; independent: boolean }[] = [];
     const autoStartEnabled = Boolean(
       chat?.role === 'coordinator' && kind === 'chat' && origin === 'user' && chat.projectId
       && db.get<{ auto_start: number }>('SELECT auto_start FROM projects WHERE id = ?', chat.projectId)?.auto_start === 1
@@ -170,12 +189,13 @@ export function createRunner(options: {
           const cappedReason = autoStartEnabled && newCount > MAX_AUTO_START
             ? `Not started automatically (limit is ${MAX_AUTO_START} tasks per message)`
             : null;
+          const independent = task.independent === true;
           db.run(
-            `INSERT INTO task_proposals (id, chat_id, run_id, title, prompt, agent, status, reason, created_at)
-             VALUES (?, ?, ?, ?, ?, ?, 'pending', ?, ?)`,
-            proposalId, chatId, runId, task.title, task.prompt, task.agent, cappedReason, now);
+            `INSERT INTO task_proposals (id, chat_id, run_id, title, prompt, agent, status, reason, independent, created_at)
+             VALUES (?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?)`,
+            proposalId, chatId, runId, task.title, task.prompt, task.agent, cappedReason, independent ? 1 : 0, now);
           if (autoStartEnabled && newCount <= MAX_AUTO_START) {
-            autoCandidates.push({ proposalId, title: task.title, prompt: task.prompt, agent: task.agent });
+            autoCandidates.push({ proposalId, title: task.title, prompt: task.prompt, agent: task.agent, independent });
           }
         }
       }
@@ -251,7 +271,7 @@ export function createRunner(options: {
     coordRunId: string,
     projectId: string,
     workspace: string,
-    items: { proposalId: string; title: string; prompt: string; agent: AgentName }[],
+    items: { proposalId: string; title: string; prompt: string; agent: AgentName; independent: boolean }[],
   ) {
     for (const item of items) {
       if (closing || haltedProjects.has(projectId) || (options.canWrite && !options.canWrite())) {
@@ -280,8 +300,8 @@ export function createRunner(options: {
         const row = db.get<{ status: string }>('SELECT status FROM task_proposals WHERE id = ?', item.proposalId);
         if (row?.status !== 'pending') return;
         db.run(
-          "INSERT INTO chats (id, title, workspace, network, project_id, role, parent_chat_id, created_at, updated_at) VALUES (?, ?, ?, 0, ?, 'task', ?, ?, ?)",
-          taskChatId, item.title, folder, projectId, coordChatId, now, now);
+          "INSERT INTO chats (id, title, workspace, network, project_id, role, parent_chat_id, copy_independent, created_at, updated_at) VALUES (?, ?, ?, 0, ?, 'task', ?, ?, ?, ?)",
+          taskChatId, item.title, folder, projectId, coordChatId, item.independent ? 1 : 0, now, now);
         db.run("UPDATE task_proposals SET status = 'started', task_chat_id = ?, reason = NULL WHERE id = ?", taskChatId, item.proposalId);
         claimed = true;
       });
@@ -354,14 +374,43 @@ export function createRunner(options: {
     });
     const readOnly = kind !== 'chat' || row.role === 'coordinator';
     const unattended = task.type === 'message' && Boolean(task.unattended);
+    const copyPlan = planCopy(row, kind);
     jobs.set(runId, {
-      runId, chatId, projectId: row.projectId, agentName, agent, kind, readOnly, unattended, role: row.role, model, effort, live: '', links: '', workspace: row.workspace, rebuilt: false, started: false, launched: false, done: Promise.withResolvers(),
+      runId, chatId, projectId: row.projectId, agentName, agent, kind, readOnly, unattended, role: row.role, model, effort,
+      live: '', links: '', workspace: copyPlan.workspace, realWorkspace: row.workspace,
+      useCopy: copyPlan.useCopy, needsNewCopy: copyPlan.needsNewCopy, independent: row.copyIndependent === 1, chatRowid: row.rowid,
+      rebuilt: false, started: false, launched: false, done: Promise.withResolvers(),
     });
     schedule();
     return runId;
   }
 
-  /** Starts every run whose folder is free. Runs that share a folder go in the order they were asked for. Side questions and coordinator chats are read-only, so they neither wait nor hold others up. */
+  function planCopy(row: NonNullable<ReturnType<typeof readChat>>, kind: 'chat' | 'review' | 'side') {
+    if (kind !== 'chat' || row.role !== 'task' || !row.projectId || !options.workspacesDir) {
+      return { useCopy: false, needsNewCopy: false, workspace: row.workspace };
+    }
+    if (row.copyStatus === 'open' && row.copyWorkspace && existsSync(row.copyWorkspace)) {
+      return { useCopy: true, needsNewCopy: false, workspace: row.copyWorkspace };
+    }
+    if (row.copyIndependent === 1 && row.copyStatus !== 'fallback' && row.copyStatus !== 'missing') {
+      return { useCopy: true, needsNewCopy: true, workspace: row.workspace };
+    }
+    return { useCopy: false, needsNewCopy: false, workspace: row.workspace };
+  }
+
+  const maxParallelOf = (projectId: string) =>
+    db.get<{ max_parallel: number }>('SELECT max_parallel FROM projects WHERE id = ?', projectId)?.max_parallel ?? 2;
+
+  const activeCopyCount = (projectId: string) =>
+    [...jobs.values()].filter((job) => job.projectId === projectId && job.useCopy && job.started).length;
+
+  const isRealFolderBusy = (realWorkspace: string) =>
+    [...restores].some((r) => overlaps(r.workspace, realWorkspace))
+    || [...copyingWorkspaces].some((w) => overlaps(w, realWorkspace))
+    || [...acceptingWorkspaces].some((w) => overlaps(w, realWorkspace))
+    || [...jobs.values()].some((j) => j.started && !j.useCopy && j.kind !== 'side' && j.role !== 'coordinator' && overlaps(j.workspace, realWorkspace));
+
+  /** Starts every run whose folder is free. Independent tasks run in parallel copies up to projects.max_parallel; dependent tasks wait for earlier open copies. */
   function schedule() {
     if (closing) return;
     const ahead: { workspace: string }[] = [...restores];
@@ -370,8 +419,29 @@ export function createRunner(options: {
         if (!job.started) void begin(job);
         continue;
       }
+      if (job.useCopy) {
+        if (!job.started) {
+          const atLimit = Boolean(job.projectId && activeCopyCount(job.projectId) >= maxParallelOf(job.projectId));
+          const realBusy = job.needsNewCopy && (
+            isRealFolderBusy(job.realWorkspace)
+            || ahead.some((other) => overlaps(other.workspace, job.realWorkspace))
+          );
+          if (!atLimit && !realBusy) {
+            if (job.needsNewCopy) copyingWorkspaces.add(job.realWorkspace);
+            void begin(job);
+          } else if (job.position !== 1) {
+            job.position = 1;
+            options.onEvent(saveEvent(job.chatId, job.runId, 'status', { status: 'queued', queuePosition: 1 }));
+          }
+        }
+        continue;
+      }
       if (!job.started) {
-        const position = ahead.filter((other) => overlaps(other.workspace, job.workspace)).length;
+        const blockedByCopy = job.role === 'task' && !job.independent && job.projectId
+          && blockingOpenTasks(db, job.projectId, job.chatRowid, job.chatId).length > 0;
+        const lockedByCopyOrAccept = [...copyingWorkspaces, ...acceptingWorkspaces].some((w) => overlaps(w, job.workspace));
+        const position = ahead.filter((other) => overlaps(other.workspace, job.workspace)).length
+          + (blockedByCopy || lockedByCopyOrAccept ? 1 : 0);
         if (!position) void begin(job);
         else if (position !== job.position) {
           job.position = position;
@@ -396,11 +466,12 @@ export function createRunner(options: {
   }
 
   /** Records what the run did to the files. The run is over by now, so a problem here must not hide its answer. */
-  async function saveChanges(run: { runId: string; chatId: string; workspace: string }) {
+  async function saveChanges(run: { runId: string; chatId: string; workspace: string; realWorkspace?: string }) {
     try {
+      const repoWorkspace = run.realWorkspace ?? run.workspace;
       const { before_snapshot: before } = db.get<{ before_snapshot: string }>('SELECT before_snapshot FROM runs WHERE id = ?', run.runId)!;
-      const after = await snapshots.take(run.workspace);
-      const diff = await snapshots.changes(run.workspace, before, after.id);
+      const after = await snapshots.take(run.workspace, repoWorkspace);
+      const diff = await snapshots.changes(repoWorkspace, before, after.id);
       const event = db.transaction(() => {
         db.run('UPDATE runs SET after_snapshot = ? WHERE id = ?', after.id, run.runId);
         storeRunFiles(run.runId, diff);
@@ -437,10 +508,10 @@ export function createRunner(options: {
   const forgetSession = ({ chatId, agentName }: Job) =>
     db.run('UPDATE agent_state SET session_id = NULL, seen_seq = 0 WHERE chat_id = ? AND agent = ?', chatId, agentName);
 
-  async function isUntouched({ runId, workspace }: Job) {
+  async function isUntouched({ runId, workspace, realWorkspace }: Job) {
     try {
       const { before_snapshot: before } = db.get<{ before_snapshot: string }>('SELECT before_snapshot FROM runs WHERE id = ?', runId)!;
-      const { added, changed, deleted } = await snapshots.changes(workspace, before, (await snapshots.take(workspace)).id);
+      const { added, changed, deleted } = await snapshots.changes(realWorkspace, before, (await snapshots.take(workspace, realWorkspace)).id);
       return !added.length && !changed.length && !deleted.length;
     } catch (error) {
       console.error(error);
@@ -598,16 +669,19 @@ export function createRunner(options: {
     });
     if (!created) return null;
     const readOnly = row.role === 'coordinator';
+    const copyPlan = planCopy(row, 'chat');
     jobs.set(runId, {
       runId, chatId, projectId: row.projectId, agentName: item.agent, agent, kind: 'chat', readOnly, unattended, role: row.role, model: item.model, effort: item.effort,
-      live: '', links: '', workspace: row.workspace, rebuilt: false, started: false, launched: false, done: Promise.withResolvers(),
+      live: '', links: '', workspace: copyPlan.workspace, realWorkspace: row.workspace,
+      useCopy: copyPlan.useCopy, needsNewCopy: copyPlan.needsNewCopy, independent: row.copyIndependent === 1, chatRowid: row.rowid,
+      rebuilt: false, started: false, launched: false, done: Promise.withResolvers(),
     });
     schedule();
     return runId;
   }
 
   async function saveBefore(job: Job) {
-    const before = await snapshots.take(job.workspace).catch((error) => {
+    const before = await snapshots.take(job.workspace, job.realWorkspace).catch((error) => {
       console.error(error);
       throw new AppError(500, 'snapshot_failed', "Protheon couldn't save a restore point, so it did not start. See Terminal for details");
     });
@@ -628,6 +702,11 @@ export function createRunner(options: {
 
   async function begin(job: Job) {
     job.started = true;
+    const heldCopyLock = job.useCopy && job.needsNewCopy;
+    const releaseCopyLock = () => {
+      if (!heldCopyLock) return;
+      if (copyingWorkspaces.delete(job.realWorkspace)) schedule();
+    };
     try {
       if (job.position) { // Things may have changed while it waited.
         options.onEvent(saveEvent(job.chatId, job.runId, 'status', { status: 'queued', queuePosition: 0 }));
@@ -636,6 +715,39 @@ export function createRunner(options: {
         const limit = job.unattended && job.role === 'task' && quotaLimitReason(await job.agent.quota().catch(() => null), AUTO_START_QUOTA_PERCENT, (options.now ?? Date.now)());
         if (limit) throw new AppError(503, 'quota_limit', limit);
       }
+      if (job.useCopy && job.needsNewCopy) {
+        try {
+          db.run("UPDATE chats SET copy_status = 'copying', copy_reason = NULL WHERE id = ?", job.chatId);
+          const copyDir = await createFolderCopy({
+            realWorkspace: job.realWorkspace,
+            workspacesDir: options.workspacesDir!,
+            projectId: job.projectId!,
+            taskChatId: job.chatId,
+            rules,
+            timeoutMs: options.copyTimeoutMs,
+            minFreeBytes: options.minFreeBytes,
+            copyCommand: options.copyCommand,
+          });
+          const base = await snapshots.take(copyDir, job.realWorkspace);
+          db.run(
+            "UPDATE chats SET copy_workspace = ?, copy_base_snapshot = ?, copy_status = 'open', copy_reason = NULL WHERE id = ?",
+            copyDir, base.id, job.chatId);
+          job.workspace = copyDir;
+          job.needsNewCopy = false;
+          releaseCopyLock();
+        } catch (error) {
+          const reason = error instanceof AppError ? error.message : 'Could not copy the project folder';
+          const notice = `${reason}. Running in the real project folder instead.`;
+          db.run("UPDATE chats SET copy_workspace = NULL, copy_base_snapshot = NULL, copy_status = 'fallback', copy_reason = ? WHERE id = ?", notice, job.chatId);
+          options.onEvent(saveEvent(job.chatId, job.runId, 'notice', { code: 'copy_fallback', message: notice }));
+          job.useCopy = false;
+          job.needsNewCopy = false;
+          job.workspace = job.realWorkspace;
+          job.started = false;
+          releaseCopyLock();
+          return;
+        }
+      }
       recheckWorkspace(job.workspace, rules);
       if (job.kind === 'chat' && !job.readOnly) await saveBefore(job);
       await saveLinks(job);
@@ -643,6 +755,7 @@ export function createRunner(options: {
       if (job.stopReason) return settle(job, { status: 'stopped' });
       launch(job);
     } catch (error) {
+      releaseCopyLock();
       if (!(error instanceof AppError)) console.error(error);
       const known = error instanceof AppError ? error : { code: 'agent_failed', message: 'The task could not start. See Terminal for details' };
       settle(job, { status: 'failed', code: known.code, message: known.message });
@@ -744,7 +857,7 @@ export function createRunner(options: {
                 'UPDATE queued_messages SET paused = 1, problem = ? WHERE unattended = 1 AND chat_id IN (SELECT id FROM chats WHERE project_id = ?)',
                 'Stopped because Claude started using paid extra usage credits', job.projectId);
               for (const other of [...jobs.values()]) {
-                if (other !== job && other.unattended && other.projectId === job.projectId && !other.started) stop(other, 'extra_usage');
+                if (other !== job && other.unattended && other.projectId === job.projectId) stop(other, 'extra_usage');
               }
             }
             stop(job, 'extra_usage');
@@ -820,12 +933,18 @@ export function createRunner(options: {
   }
 
   async function recover() {
-    const leftovers = db.all<{ id: string; chat_id: string; agent: string; pid: number | null; pid_started: string | null; started_at: number | null; workspace: string; kind: string }>(
-      `SELECT r.id, chat_id, agent, kind, pid, pid_started, started_at, workspace FROM runs r JOIN chats c ON c.id = chat_id
+    if (options.workspacesDir) cleanPartialCopies(options.workspacesDir);
+    db.run("UPDATE chats SET copy_workspace = NULL, copy_base_snapshot = NULL, copy_status = 'fallback', copy_reason = 'Protheon closed while copying the folder' WHERE copy_status = 'copying'");
+    db.run("UPDATE chats SET copy_status = 'open', copy_reason = 'Protheon closed while accepting changes. Use Undo accept to restore the project folder.' WHERE copy_status = 'accepting'");
+    const leftovers = db.all<{ id: string; chat_id: string; agent: string; pid: number | null; pid_started: string | null; started_at: number | null; workspace: string; copy_workspace: string | null; kind: string }>(
+      `SELECT r.id, chat_id, agent, kind, pid, pid_started, started_at, workspace, copy_workspace FROM runs r JOIN chats c ON c.id = chat_id
        WHERE status IN ('queued', 'running')`);
     for (const run of leftovers) if (run.pid) await stopLeftover(run.pid, run.pid_started ?? '', run.started_at!);
     for (const run of leftovers) {
-      if (run.started_at && run.kind === 'chat') await saveChanges({ runId: run.id, chatId: run.chat_id, workspace: run.workspace });
+      if (run.started_at && run.kind === 'chat') {
+        const activeDir = run.copy_workspace && existsSync(run.copy_workspace) ? run.copy_workspace : run.workspace;
+        await saveChanges({ runId: run.id, chatId: run.chat_id, workspace: activeDir, realWorkspace: run.workspace });
+      }
       finish(run.chat_id, run.id, run.agent, { status: 'failed', code: 'interrupted', message: 'Protheon was closed while this was running' });
     }
     rmSync(runsDir, { recursive: true, force: true });
@@ -833,10 +952,31 @@ export function createRunner(options: {
     db.run('UPDATE queued_messages SET paused = 1');
     db.run("DELETE FROM run_events WHERE type IN ('command', 'tool') AND created_at < ?", now - 30 * DAY);
     await backfillRunFiles();
-    await snapshots.cleanUp(now);
+    const keepIds = new Set<string>(
+      db.all<{ id: string }>(
+        `SELECT copy_base_snapshot AS id FROM chats WHERE copy_workspace IS NOT NULL AND copy_base_snapshot IS NOT NULL
+         UNION SELECT accept_snapshot AS id FROM chats WHERE accept_snapshot IS NOT NULL`,
+      ).map((row) => row.id),
+    );
+    await snapshots.cleanUp(now, keepIds);
   }
 
-  const isBusy = (workspace: string) => [...jobs.values(), ...restores].some((other) => overlaps(other.workspace, workspace));
+  const isBusy = (workspace: string) =>
+    [...jobs.values(), ...restores].some((other) => overlaps(other.workspace, workspace))
+    || [...copyingWorkspaces, ...acceptingWorkspaces].some((w) => overlaps(w, workspace));
+
+  async function withAcceptLock<T>(workspace: string, work: () => Promise<T>): Promise<T> {
+    if (closing || isRealFolderBusy(workspace)) {
+      throw new AppError(409, 'workspace_busy', 'A task or restore is using the project folder. Wait for it or stop it first');
+    }
+    acceptingWorkspaces.add(workspace);
+    try {
+      return await work();
+    } finally {
+      acceptingWorkspaces.delete(workspace);
+      schedule();
+    }
+  }
 
   /** Can the files go back to before a run, and how many other chats would lose work by it? */
   async function restorePoint(runId: string) {
@@ -892,6 +1032,9 @@ export function createRunner(options: {
     restore,
     restorePoint,
     isBusy,
+    isRealFolderBusy,
+    withAcceptLock,
+    onCopySettled: () => schedule(),
     live: (chatId: string) => [...jobs.values()].find((job) => job.chatId === chatId && job.kind !== 'side')?.live ?? '',
     isIdle: () => !jobs.size && !restores.size,
     stop(runId: string) {
