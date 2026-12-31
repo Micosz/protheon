@@ -126,7 +126,7 @@ export function createRunner(options: {
   function finish(chatId: string, runId: string, agent: string, result: Result, launched = true) {
     const { prompt_seq, kind, origin } = db.get<{ prompt_seq: number; kind: string; origin: RunOrigin }>('SELECT prompt_seq, kind, origin FROM runs WHERE id = ?', runId)!;
     const chat = readChat(chatId);
-    const forwards: { proposalId: string; taskChatId: string; agent: AgentName; prompt: string }[] = [];
+    const forwards: { proposalId: string; title: string; taskChatId: string; agent: AgentName; prompt: string }[] = [];
     const autoCandidates: { proposalId: string; title: string; prompt: string; agent: AgentName }[] = [];
     const autoStartEnabled = Boolean(
       chat?.role === 'coordinator' && kind === 'chat' && origin === 'user' && chat.projectId
@@ -161,10 +161,10 @@ export function createRunner(options: {
         if (existing) {
           db.run(
             `INSERT INTO task_proposals (id, chat_id, run_id, title, prompt, agent, status, task_chat_id, created_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-            proposalId, chatId, runId, existing.title, task.prompt, task.agent, origin === 'user' ? 'started' : 'pending', existing.id, now);
+             VALUES (?, ?, ?, ?, ?, ?, 'pending', ?, ?)`,
+            proposalId, chatId, runId, existing.title, task.prompt, task.agent, existing.id, now);
           // The answer to a report waits for the user. Its follow-up would end in a new report, and so on without end.
-          if (origin === 'user') forwards.push({ proposalId, taskChatId: existing.id, agent: task.agent, prompt: task.prompt });
+          if (origin === 'user') forwards.push({ proposalId, title: existing.title, taskChatId: existing.id, agent: task.agent, prompt: task.prompt });
         } else {
           newCount++;
           const cappedReason = autoStartEnabled && newCount > MAX_AUTO_START
@@ -195,15 +195,55 @@ export function createRunner(options: {
     rmSync(join(runsDir, runId), { recursive: true, force: true });
     events.forEach(options.onEvent);
     if (!closing && forwards.length && (!options.canWrite || options.canWrite())) {
-      for (const item of forwards) {
-        void enqueueOrSend(item.taskChatId, item.agent, { model: null, effort: null }, { text: item.prompt, attachmentIds: [], queue: true })
-          .catch(() => db.run("UPDATE task_proposals SET status = 'pending' WHERE id = ?", item.proposalId));
-      }
+      void forwardProposals(chatId, runId, chat?.projectId ?? null, forwards);
     }
     if (!closing && autoCandidates.length && chat?.projectId && (!options.canWrite || options.canWrite())) {
       void autoStartProposals(chatId, runId, chat.projectId, chat.workspace, autoCandidates);
     }
     if (kind !== 'side') options.onEnd?.({ chatId, status: result.status }); // The main task may still be working.
+  }
+
+  async function forwardProposals(
+    coordChatId: string,
+    coordRunId: string,
+    projectId: string | null,
+    items: { proposalId: string; title: string; taskChatId: string; agent: AgentName; prompt: string }[],
+  ) {
+    for (const item of items) {
+      if (closing || (projectId && haltedProjects.has(projectId)) || (options.canWrite && !options.canWrite())) {
+        if (projectId && haltedProjects.has(projectId)) {
+          db.run('UPDATE task_proposals SET reason = ? WHERE id = ?', 'Automatic start stopped for this project', item.proposalId);
+        }
+        continue;
+      }
+      const agent = agents[item.agent];
+      if (!agent) {
+        db.run('UPDATE task_proposals SET reason = ? WHERE id = ?', 'This agent is not ready yet', item.proposalId);
+        continue;
+      }
+      const quota = await agent.quota().catch(() => null);
+      const limitReason = quotaLimitReason(quota, AUTO_START_QUOTA_PERCENT, (options.now ?? Date.now)());
+      if (limitReason) {
+        db.run('UPDATE task_proposals SET reason = ? WHERE id = ?', limitReason, item.proposalId);
+        options.onEvent(saveEvent(coordChatId, coordRunId, 'notice', { code: 'auto_start_quota', message: `${item.title}: ${limitReason}` }));
+        continue;
+      }
+      if (closing || (projectId && haltedProjects.has(projectId)) || (options.canWrite && !options.canWrite())) continue;
+      let claimed = false;
+      db.transaction(() => {
+        const row = db.get<{ status: string }>('SELECT status FROM task_proposals WHERE id = ?', item.proposalId);
+        if (row?.status !== 'pending') return;
+        db.run("UPDATE task_proposals SET status = 'started', reason = NULL WHERE id = ?", item.proposalId);
+        claimed = true;
+      });
+      if (!claimed) continue;
+      try {
+        await enqueueOrSend(item.taskChatId, item.agent, { model: null, effort: null }, { text: item.prompt, attachmentIds: [], queue: true, unattended: true });
+      } catch (error) {
+        const message = error instanceof Error ? error.message : 'Could not forward follow-up automatically';
+        db.run("UPDATE task_proposals SET status = 'pending', reason = ? WHERE id = ?", message, item.proposalId);
+      }
+    }
   }
 
   async function autoStartProposals(
@@ -455,17 +495,18 @@ export function createRunner(options: {
     chatId: string,
     agentName: AgentName,
     opts: { model: string | null; effort: string | null },
-    task: { text: string; attachmentIds: unknown; replaces?: string; queue?: boolean; origin?: 'user' | 'report' },
+    task: { text: string; attachmentIds: unknown; replaces?: string; queue?: boolean; origin?: 'user' | 'report'; unattended?: boolean },
   ): Promise<{ runId?: string; queued?: { id: string; agent: AgentName; model: string | null; effort: string | null; text: string; problem: string | null; paused: boolean; createdAt: number } }> {
     const origin = task.origin ?? 'user';
+    const unattended = Boolean(task.unattended);
     if (task.replaces !== undefined || !task.queue) {
-      return { runId: await send(chatId, agentName, opts, { type: 'message', text: task.text, attachmentIds: task.attachmentIds, replaces: task.replaces, origin }) };
+      return { runId: await send(chatId, agentName, opts, { type: 'message', text: task.text, attachmentIds: task.attachmentIds, replaces: task.replaces, origin, unattended }) };
     }
     const row = readChat(chatId);
     if (!row) throw new AppError(404, 'not_found', 'This chat was not found');
     const busy = () => Boolean(db.get("SELECT 1 FROM runs WHERE chat_id = ? AND status IN ('queued', 'running') AND kind != 'side'", chatId));
     if (!busy()) {
-      return { runId: await send(chatId, agentName, opts, { type: 'message', text: task.text, attachmentIds: task.attachmentIds, origin }) };
+      return { runId: await send(chatId, agentName, opts, { type: 'message', text: task.text, attachmentIds: task.attachmentIds, origin, unattended }) };
     }
     const queuedId = randomUUID();
     const now = Date.now();
@@ -475,19 +516,19 @@ export function createRunner(options: {
       const { count } = db.get<{ count: number }>('SELECT count(*) AS count FROM queued_messages WHERE chat_id = ?', chatId)!;
       if (count >= MAX_QUEUED) throw new AppError(400, 'invalid_input', `You can queue up to ${MAX_QUEUED} messages per chat`);
       db.run(
-        'INSERT INTO queued_messages (id, chat_id, agent, model, effort, text, origin, problem, paused, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, NULL, 0, ?)',
-        queuedId, chatId, agentName, opts.model, opts.effort, task.text, origin, now);
+        'INSERT INTO queued_messages (id, chat_id, agent, model, effort, text, origin, unattended, problem, paused, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, 0, ?)',
+        queuedId, chatId, agentName, opts.model, opts.effort, task.text, origin, unattended ? 1 : 0, now);
       options.attachments.claimForQueue(chatId, task.attachmentIds, queuedId);
     });
     if (becameIdle) {
-      return { runId: await send(chatId, agentName, opts, { type: 'message', text: task.text, attachmentIds: task.attachmentIds, origin }) };
+      return { runId: await send(chatId, agentName, opts, { type: 'message', text: task.text, attachmentIds: task.attachmentIds, origin, unattended }) };
     }
     return { queued: { id: queuedId, agent: agentName, model: opts.model, effort: opts.effort, text: task.text, problem: null, paused: false, createdAt: now } };
   }
 
   async function popAndSend(chatId: string, manual: boolean): Promise<string | null> {
-    const item = db.get<{ id: string; agent: AgentName; model: string | null; effort: string | null; text: string; origin: 'user' | 'report' }>(
-      'SELECT id, agent, model, effort, text, origin FROM queued_messages WHERE chat_id = ? ORDER BY rowid LIMIT 1', chatId);
+    const item = db.get<{ id: string; agent: AgentName; model: string | null; effort: string | null; text: string; origin: 'user' | 'report'; unattended: number }>(
+      'SELECT id, agent, model, effort, text, origin, unattended FROM queued_messages WHERE chat_id = ? ORDER BY rowid LIMIT 1', chatId);
     if (!item) {
       if (manual) throw new AppError(400, 'invalid_input', 'There is no queued message to send');
       return null;
@@ -513,6 +554,22 @@ export function createRunner(options: {
     }
     const row = readChat(chatId);
     if (!row) return null;
+    const unattended = !manual && item.unattended === 1;
+    if (unattended && row.projectId && haltedProjects.has(row.projectId)) {
+      return failQueue(new AppError(503, 'project_stopped', 'Automatic start stopped for this project'));
+    }
+    if (unattended) {
+      const limitReason = quotaLimitReason(await agent.quota().catch(() => null), AUTO_START_QUOTA_PERCENT, (options.now ?? Date.now)());
+      if (limitReason) return failQueue(new AppError(503, 'quota_limit', limitReason));
+      if (closing) return null;
+      if (options.canWrite && !options.canWrite()) {
+        db.run('UPDATE queued_messages SET paused = 1 WHERE chat_id = ?', chatId);
+        return null;
+      }
+      if (row.projectId && haltedProjects.has(row.projectId)) {
+        return failQueue(new AppError(503, 'project_stopped', 'Automatic start stopped for this project'));
+      }
+    }
     try {
       recheckWorkspace(row.workspace, rules);
     } catch (error) {
@@ -529,8 +586,8 @@ export function createRunner(options: {
       }
       const now = Date.now();
       db.run(
-        "INSERT INTO runs (id, chat_id, agent, model, effort, kind, origin, status, prompt_seq, created_at) VALUES (?, ?, ?, ?, ?, 'chat', ?, 'queued', NULL, ?)",
-        runId, chatId, item.agent, item.model, item.effort, item.origin, now);
+        "INSERT INTO runs (id, chat_id, agent, model, effort, kind, origin, unattended, status, prompt_seq, created_at) VALUES (?, ?, ?, ?, ?, 'chat', ?, ?, 'queued', NULL, ?)",
+        runId, chatId, item.agent, item.model, item.effort, item.origin, unattended ? 1 : 0, now);
       db.run('UPDATE runs SET prompt_seq = ? WHERE id = ?', addMessage(chatId, runId, 'user', item.text, false, 'chat'), runId);
       options.attachments.claimFromQueue(chatId, item.id, runId);
       db.run('DELETE FROM queued_messages WHERE id = ?', item.id);
@@ -542,7 +599,7 @@ export function createRunner(options: {
     if (!created) return null;
     const readOnly = row.role === 'coordinator';
     jobs.set(runId, {
-      runId, chatId, projectId: row.projectId, agentName: item.agent, agent, kind: 'chat', readOnly, unattended: false, role: row.role, model: item.model, effort: item.effort,
+      runId, chatId, projectId: row.projectId, agentName: item.agent, agent, kind: 'chat', readOnly, unattended, role: row.role, model: item.model, effort: item.effort,
       live: '', links: '', workspace: row.workspace, rebuilt: false, started: false, launched: false, done: Promise.withResolvers(),
     });
     schedule();
@@ -683,6 +740,9 @@ export function createRunner(options: {
           if (job.unattended && isExtraUsageNotice(output)) {
             if (job.projectId) {
               haltedProjects.add(job.projectId);
+              db.run(
+                'UPDATE queued_messages SET paused = 1, problem = ? WHERE unattended = 1 AND chat_id IN (SELECT id FROM chats WHERE project_id = ?)',
+                'Stopped because Claude started using paid extra usage credits', job.projectId);
               for (const other of [...jobs.values()]) {
                 if (other !== job && other.unattended && other.projectId === job.projectId && !other.started) stop(other, 'extra_usage');
               }

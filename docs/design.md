@@ -172,6 +172,7 @@ CREATE TABLE queued_messages (
   effort TEXT,
   text TEXT NOT NULL,
   origin TEXT NOT NULL DEFAULT 'user' CHECK (origin IN ('user', 'report')),
+  unattended INTEGER NOT NULL DEFAULT 0 CHECK (unattended IN (0, 1)),
   problem TEXT,
   paused INTEGER NOT NULL DEFAULT 0 CHECK (paused IN (0, 1)),
   created_at INTEGER NOT NULL
@@ -248,7 +249,7 @@ JSON in and out, with camelCase field names. Errors are `{"error":{"code":"...",
 | `PATCH /api/projects/:id` | The same fields. A new folder is only for new chats |
 | `DELETE /api/projects/:id` | Deletes the name and the instructions. Its chats and its folder stay |
 | `POST /api/projects/:id/coordinator` | Finds or creates the project's single read-only coordinator chat (`role = 'coordinator'`) |
-| `POST /api/projects/:id/stop` | Stops all active runs in the project, pauses their queues and halts pending automatic starts and reports until the user writes to the coordinator. The 80% quota limit is checked when a task is made, and again when one that waited for the folder gets its turn |
+| `POST /api/projects/:id/stop` | Stops all active runs in the project, pauses their queues and halts pending automatic starts and reports until the user writes to the coordinator. The 80% quota limit and `extra_usage` stop apply to auto-started tasks and coordinator-forwarded follow-ups (both immediate and queued, checked again when a queued item or folder waiter gets its turn); user-typed messages remain attended |
 | `GET`, `PUT /api/projects/:id/memory` | View, edit or clear project memory (up to 8,000 characters), sent after project instructions to every chat and sub-task in that project |
 | `POST /api/memory-proposals/:id/save`, `/dismiss` | Saves (appending to project memory) or dismisses a coordinator's memory suggestion |
 | `PATCH /api/proposals/:id` | Edits a pending task proposal's `title`, `prompt` or `agent`, or marks it `dismissed` |
