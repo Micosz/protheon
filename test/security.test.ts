@@ -64,6 +64,13 @@ test('agent text is shown as text', () => {
   assert.equal(render('# หัวข้อ\n\nใช้**ตัวหนา**กับ`a*b*c`\n\n- หนึ่ง\n  1. ย่อย\n- สอง\n\n> อ้าง'),
     '(h3 หัวข้อ)(p ใช้(strong ตัวหนา)กับ(code a*b*c))(ul (li (p หนึ่ง)(ol (li (p ย่อย))))(li (p สอง)))(blockquote (p อ้าง))');
   assert.equal(render('| a | b |\n|---|---|\n| 1 | `x\\|y` |'), '(table (thead (tr (th a)(th b)))(tbody (tr (td 1)(td (code x|y)))))');
+  const calloutNodes = renderText('> [!WARNING]\n> **ระวัง** `<script>`', doc);
+  assert.equal(calloutNodes.length, 1);
+  assert.equal(calloutNodes[0].className, 'callout callout-warning');
+  assert.equal(show(calloutNodes[0]), '(blockquote (p Warning)(p (strong ระวัง) (code <script>)))');
+  const inlineCallout = renderText('> [!TIP] กด `Enter` ได้เลย', doc);
+  assert.equal(inlineCallout[0].className, 'callout callout-tip');
+  assert.equal(show(inlineCallout[0]), '(blockquote (p Tip)(p กด (code Enter) ได้เลย))');
   for (const text of ['```\nยังไม่จบ', '**', '| a |', '- ', '>', `${'*a '.repeat(20_000)}`, '['.repeat(20_000), '> '.repeat(5000)]) render(text);
   const folder = new URL('../public/', import.meta.url);
   for (const file of readdirSync(folder).filter((name) => /\.\w+$/.test(name))) {
