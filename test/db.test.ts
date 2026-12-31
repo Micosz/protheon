@@ -16,11 +16,12 @@ test('an older database keeps every row through every upgrade', () => {
   const read = () => ['chats', 'runs', 'messages', 'agent_state', 'run_events', 'attachments'].map((table) => sql.prepare(`SELECT * FROM ${table} ORDER BY rowid`).all());
   const before = read();
   migrate(sql);
-  const withoutNew = (rows: Record<string, unknown>[]) => rows.map(({ project_id: project, replaced_at: replaced, parent_chat_id: parent, queued_id: queued, closed_at: closed, files, role, origin, unattended, copy_workspace: cw, copy_base_snapshot: cbs, copy_status: cs, copy_reason: cr, copy_independent: ci, accept_snapshot: asnap, ...rest }) => {
-    assert.equal(project ?? replaced ?? parent ?? queued ?? closed ?? files ?? cw ?? cbs ?? cs ?? cr ?? asnap ?? null, null);
+  const withoutNew = (rows: Record<string, unknown>[]) => rows.map(({ project_id: project, replaced_at: replaced, parent_chat_id: parent, queued_id: queued, closed_at: closed, files, role, origin, unattended, copy_workspace: cw, copy_base_snapshot: cbs, copy_status: cs, copy_reason: cr, copy_independent: ci, accept_snapshot: asnap, accepted_snapshot: after, in_copy: inCopy, ...rest }) => {
+    assert.equal(project ?? replaced ?? parent ?? queued ?? closed ?? files ?? cw ?? cbs ?? cs ?? cr ?? asnap ?? after ?? null, null);
     if (role !== undefined) assert.equal(role, 'chat');
     if (origin !== undefined) assert.equal(origin, 'user');
     if (unattended !== undefined) assert.equal(unattended, 0);
+    if (inCopy !== undefined) assert.equal(inCopy, 0);
     if (ci !== undefined) assert.equal(ci, 0);
     return rest;
   });

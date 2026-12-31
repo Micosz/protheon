@@ -110,7 +110,7 @@ export function createBackups(options: { db: Db; dataDir: string; deviceName?: s
           DELETE FROM attachments WHERE run_id IS NULL OR queued_id IS NOT NULL;
           DELETE FROM queued_messages;
           UPDATE runs SET before_snapshot = NULL, after_snapshot = NULL, pid = NULL, pid_started = NULL;
-          UPDATE chats SET copy_workspace = NULL, copy_base_snapshot = NULL, accept_snapshot = NULL;
+          UPDATE chats SET copy_workspace = NULL, copy_base_snapshot = NULL, accept_snapshot = NULL, accepted_snapshot = NULL;
           UPDATE runs SET status = 'failed', error_code = 'interrupted', error_message = 'This backup was made while the task was running' WHERE status IN ('queued', 'running');
           CREATE TABLE backup_info (id TEXT, parent_id TEXT, device_id TEXT, device_name TEXT, created_at INTEGER) STRICT;`);
         copy.prepare('INSERT INTO backup_info VALUES (?, ?, ?, ?, ?)').run(id, setting('lastBackup'), device.id, device.name, Date.now());
@@ -218,7 +218,7 @@ export function createBackups(options: { db: Db; dataDir: string; deviceName?: s
             db.run('UPDATE schedules SET next_at = ?, last_chat_id = NULL, last_problem = NULL WHERE id = ?', nextAt, row.id);
           }
           // Backups never carry folder copies, so any open copy from another computer is marked missing.
-          db.run("UPDATE chats SET copy_workspace = NULL, copy_base_snapshot = NULL, accept_snapshot = NULL, copy_status = 'missing', copy_reason = 'This task ran in a copy on another computer' WHERE copy_status IN ('copying', 'open', 'accepting')");
+          db.run("UPDATE chats SET copy_workspace = NULL, copy_base_snapshot = NULL, accept_snapshot = NULL, accepted_snapshot = NULL, copy_status = 'missing', copy_reason = 'This task ran in a copy on another computer' WHERE copy_status IN ('copying', 'open', 'accepting')");
         });
       } finally {
         db.run('DETACH backup');

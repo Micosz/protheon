@@ -666,7 +666,7 @@ input[type=radio], input[type=checkbox] { accent-color: var(--water); }
 #copy-review .copy-tag { font-size: 11px; font-weight: 600; padding: 1px 6px; border-radius: 6px; border: 1px solid var(--rule); }
 #copy-review .copy-conflicts li { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; padding: 6px 8px; border: 1px solid var(--rule); border-radius: 8px; background: var(--ground); font-size: 13px; }
 #copy-review .conflict-path { flex: 1 1 220px; font-family: var(--mono); font-size: 12px; word-break: break-all; }
-#copy-review .copy-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+#copy-review .copy-actions { position: sticky; bottom: -12px; display: flex; flex-wrap: wrap; gap: 8px; padding: 8px 0; background: var(--soft); }
 #schedules-list li { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
 #schedules-list small { flex: 1 1 100%; color: var(--faint); }
 

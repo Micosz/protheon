@@ -189,7 +189,7 @@ test('conflicts (edit/edit, edit/delete, add/add), symlink swap refusal, large s
   // Accept without choices -> 409 merge_conflict, real folder completely unchanged.
   const blocked = await app.request('POST', `chats/${taskId}/accept`, {});
   assert.equal(blocked.status, 409);
-  assert.equal(blocked.body.code, 'merge_conflict');
+  assert.equal(blocked.body.error.code, 'merge_conflict');
   assert.equal(readFileSync(join(folder, 'edit-both.txt'), 'utf8'), 'real-edit\n');
   assert.equal(readFileSync(join(folder, 'package.json'), 'utf8'), '{"name":"demo"}\n');
 
@@ -204,8 +204,10 @@ test('conflicts (edit/edit, edit/delete, add/add), symlink swap refusal, large s
   assert.equal(symBlocked.status, 400);
   assert.equal(symBlocked.body.error.code, 'unsafe_path');
   assert.equal(readFileSync(outside, 'utf8'), 'secret\n', 'symlink target outside project must never be written');
-  // Partial accept failure kept accept_snapshot so Undo accept restores the project folder.
-  assert.equal((await app.request('POST', `chats/${taskId}/undo-accept`, {})).status, 200);
+  // It is refused before the first write, so nothing changed and there is nothing to undo.
+  assert.equal(readFileSync(join(folder, 'edit-both.txt'), 'utf8'), 'real-edit\n');
+  assert.equal(readFileSync(join(folder, 'add-both.txt'), 'utf8'), 'real-add\n');
+  assert.equal((await app.request('POST', `chats/${taskId}/undo-accept`, {})).status, 404);
   // Restore real package.json and accept with explicit choices.
   unlinkSync(join(folder, 'package.json'));
   writeFileSync(join(folder, 'package.json'), '{"name":"demo"}\n');

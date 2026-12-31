@@ -1,11 +1,11 @@
 import { spawn } from 'node:child_process';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { constants, existsSync, lstatSync, mkdirSync, readdirSync, realpathSync, renameSync, rmSync, rmdirSync, statfsSync, unlinkSync } from 'node:fs';
-import { chmod, open, rename, rm, symlink } from 'node:fs/promises';
+import { chmod, open, readFile, readlink, rename, rm, symlink } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import { AppError } from './errors.ts';
 import { killTree } from './process-group.ts';
-import { NOFOLLOW_ANY, SKIP, type Snapshots } from './snapshot.ts';
+import { NOFOLLOW_ANY, SKIP, type SnapshotResult, type Snapshots } from './snapshot.ts';
 import { recheckWorkspace, type WorkspaceRules } from './workspace.ts';
 
 export const DEFAULT_COPY_TIMEOUT_MS = 30_000;
@@ -146,68 +146,56 @@ const PACKAGE_FILES = new Set([
 const changeLabel = (status: string): 'added' | 'changed' | 'deleted' =>
   status === 'A' ? 'added' : status === 'D' ? 'deleted' : 'changed';
 
-/** Compares base, copy and real folder to list changes, 3-way conflicts, large skipped files and package notices. */
-export async function inspectCopy(options: {
-  snapshots: Snapshots;
-  realWorkspace: string;
-  copyWorkspace: string;
-  baseSnapshot: string;
-}): Promise<CopyInspection> {
-  const { snapshots, realWorkspace, copyWorkspace, baseSnapshot } = options;
-  if (!existsSync(copyWorkspace)) throw new AppError(404, 'copy_missing', 'The copy folder of this task was not found');
-  if (!await snapshots.exists(realWorkspace, baseSnapshot)) {
-    throw new AppError(404, 'not_found', 'The base snapshot of this copy is gone');
-  }
-  const [copyNow, realNow, baseSkipped] = await Promise.all([
-    snapshots.take(copyWorkspace, realWorkspace),
-    snapshots.take(realWorkspace, realWorkspace),
-    snapshots.skippedIn(realWorkspace, baseSnapshot),
-  ]);
-  const [rawCopyEntries, rawRealEntries] = await Promise.all([
-    snapshots.compare(realWorkspace, baseSnapshot, copyNow.id),
-    snapshots.compare(realWorkspace, baseSnapshot, realNow.id),
-  ]);
-  const skippedSet = new Set([...baseSkipped, ...copyNow.skipped]);
-  const copyEntries = rawCopyEntries.filter((entry) => !skippedSet.has(entry.path));
-  const realMap = new Map(rawRealEntries.map((entry) => [entry.path, entry]));
+type Compared = Pick<CopyInspection, 'conflicts' | 'copyEntries'> & { baseSkipped: string[]; realEntries: Map<string, CopyInspection['copyEntries'][number]> };
 
-  const added: string[] = [];
-  const changed: string[] = [];
-  const deleted: string[] = [];
+/** Lists what changed from `base` to `wanted`, and where the real folder changed too. */
+async function compareThree(snapshots: Snapshots, realWorkspace: string, base: string, wanted: SnapshotResult, real: string): Promise<Compared> {
+  const [baseSkipped, wantedEntries, realChanges] = await Promise.all([
+    snapshots.skippedIn(realWorkspace, base),
+    snapshots.compare(realWorkspace, base, wanted.id),
+    snapshots.compare(realWorkspace, base, real),
+  ]);
+  const skipped = new Set([...baseSkipped, ...wanted.skipped]);
+  const copyEntries = wantedEntries.filter((entry) => !skipped.has(entry.path));
+  const realEntries = new Map(realChanges.map((entry) => [entry.path, entry]));
   const conflicts: CopyConflict[] = [];
-
   for (const c of copyEntries) {
-    if (c.status === 'A') added.push(c.path);
-    else if (c.status === 'D') deleted.push(c.path);
-    else changed.push(c.path);
-
-    const r = realMap.get(c.path);
+    const r = realEntries.get(c.path);
     if (!r) continue;
     if (c.status === 'D' && r.status === 'D') continue;
     if (c.status !== 'D' && r.status !== 'D' && c.oid === r.oid && c.mode === r.mode) continue;
     const kind: CopyConflict['kind'] = c.status === 'A' && r.status === 'A'
       ? 'add_add'
       : (c.status === 'D' || r.status === 'D') ? 'edit_delete' : 'edit_edit';
-    conflicts.push({
-      path: c.path,
-      kind,
-      copyChange: changeLabel(c.status),
-      realChange: changeLabel(r.status),
-    });
+    conflicts.push({ path: c.path, kind, copyChange: changeLabel(c.status), realChange: changeLabel(r.status) });
   }
+  return { conflicts, copyEntries, baseSkipped, realEntries };
+}
 
-  const allTouched = [...added, ...changed, ...deleted];
-  const packageNotice = allTouched.some((p) => PACKAGE_FILES.has(basename(p).toLowerCase()));
+/** Compares base, copy and real folder to list changes, 3-way conflicts, large skipped files and package notices. */
+export async function inspectCopy(options: {
+  snapshots: Snapshots;
+  realWorkspace: string;
+  copyWorkspace: string;
+  baseSnapshot: string;
+}): Promise<CopyInspection & Compared> {
+  const { snapshots, realWorkspace, copyWorkspace, baseSnapshot } = options;
+  if (!existsSync(copyWorkspace)) throw new AppError(404, 'copy_missing', 'The copy folder of this task was not found');
+  if (!await snapshots.exists(realWorkspace, baseSnapshot)) {
+    throw new AppError(404, 'not_found', 'The base snapshot of this copy is gone');
+  }
+  const [copyNow, realNow] = await Promise.all([snapshots.take(copyWorkspace, realWorkspace), snapshots.take(realWorkspace)]);
+  const compared = await compareThree(snapshots, realWorkspace, baseSnapshot, copyNow, realNow.id);
+  const named = (...status: string[]) => compared.copyEntries.filter((entry) => status.includes(entry.status)).map((entry) => entry.path);
   return {
+    ...compared,
     copySnapshot: copyNow.id,
     realSnapshot: realNow.id,
-    added,
-    changed,
-    deleted,
-    conflicts,
-    skippedLarge: [...skippedSet].sort(),
-    packageNotice,
-    copyEntries,
+    added: named('A'),
+    changed: named('M', 'T'),
+    deleted: named('D'),
+    skippedLarge: [...new Set([...compared.baseSkipped, ...copyNow.skipped])].sort(),
+    packageNotice: compared.copyEntries.some(({ path }) => PACKAGE_FILES.has(basename(path).toLowerCase())),
   };
 }
 
@@ -237,12 +225,19 @@ function assertSafeRealTarget(realWorkspace: string, relPath: string, createPare
       throw new AppError(400, 'unsafe_path', `Refused to follow symlink at ${parts.slice(0, i + 1).join('/')}`);
     }
   }
-  const full = join(cur, parts.at(-1)!);
-  const target = lstatSync(full, { throwIfNoEntry: false });
-  if (target?.isSymbolicLink()) {
-    throw new AppError(400, 'unsafe_path', `Refused to follow symlink at ${relPath}`);
-  }
-  return full;
+  return join(cur, parts.at(-1)!);
+}
+
+type FileState = { oid: string; mode: string } | null;
+
+/** What is at `full` now, in the form a snapshot has it. */
+async function stateOf(full: string): Promise<FileState> {
+  const st = lstatSync(full, { throwIfNoEntry: false });
+  if (!st) return null;
+  if (!st.isFile() && !st.isSymbolicLink()) return { oid: '', mode: 'other' };
+  const data = st.isFile() ? await readFile(full) : await readlink(full, 'buffer');
+  const oid = createHash('sha1').update(`blob ${data.length}\0`).update(data).digest('hex');
+  return { oid, mode: st.isSymbolicLink() ? '120000' : st.mode & 0o111 ? '100755' : '100644' };
 }
 
 export class MergeConflictError extends AppError {
@@ -254,10 +249,80 @@ export class MergeConflictError extends AppError {
 }
 
 /**
- * Copies accepted changes from the copy's snapshot directly into `realWorkspace`.
- * Refuses on unresolved conflicts, never follows symlinks, checks every path right before writing,
- * and invokes `onBeforeWrite(realSnapshot)` before mutating any file so partial failures can be undone.
+ * Writes the chosen changes into the real folder. Everything is checked before the first write, and each file again right before its own,
+ * so a file that someone saved meanwhile is never overwritten.
  */
+async function applyChanges(snapshots: Snapshots, realWorkspace: string, compared: Compared, choices: Record<string, 'copy' | 'real'>, beforeWrite: () => void) {
+  const toApply = compared.copyEntries.filter((entry) => choices[entry.path] !== 'real');
+  const deletes = toApply.filter((entry) => entry.status === 'D');
+  const writes = toApply.filter((entry) => entry.status !== 'D');
+  const blobs = writes.length ? await snapshots.readBlobs(realWorkspace, writes.map((entry) => entry.oid)) : [];
+
+  const check = async (entry: (typeof toApply)[number], createParents: boolean) => {
+    const full = assertSafeRealTarget(realWorkspace, entry.path, createParents);
+    const real = compared.realEntries.get(entry.path);
+    const expected: FileState = real
+      ? real.status === 'D' ? null : { oid: real.oid, mode: real.mode }
+      : entry.status === 'A' ? null : { oid: entry.oldOid, mode: entry.oldMode };
+    if (real && expected?.mode === '120000') throw new AppError(400, 'unsafe_path', `Refused to replace a new link at ${entry.path}`);
+    const now = await stateOf(full);
+    if (now?.oid !== expected?.oid || now?.mode !== expected?.mode) {
+      throw new AppError(409, 'workspace_changed', `${entry.path} in the project folder has changed. Check it and try again`);
+    }
+    return full;
+  };
+
+  for (const [i, entry] of writes.entries()) {
+    if (entry.mode !== '120000') continue;
+    const target = blobs[i]!.toString('utf8');
+    const resolved = resolve(dirname(join(realWorkspace, entry.path)), target);
+    if (isAbsolute(target) || (resolved !== realWorkspace && !resolved.startsWith(`${realWorkspace}/`))) {
+      throw new AppError(400, 'unsafe_path', `Refused to create a link that leaves the project folder: ${entry.path}`);
+    }
+  }
+  // A path that a delete makes free, such as `a` before `a/b`, can only be checked after that delete. A Mac's disk does not mind letter case.
+  const freed = deletes.map((entry) => entry.path.toLowerCase());
+  const waits = (path: string) => freed.some((gone) => gone === path || gone.startsWith(`${path}/`) || path.startsWith(`${gone}/`));
+  for (const entry of deletes) await check(entry, false);
+  for (const entry of writes) if (!waits(entry.path.toLowerCase())) await check(entry, false);
+
+  beforeWrite();
+  for (const entry of deletes) {
+    const full = await check(entry, false);
+    if (!lstatSync(full, { throwIfNoEntry: false })) continue;
+    unlinkSync(full);
+    for (let parent = dirname(full); parent !== realWorkspace; parent = dirname(parent)) {
+      try { rmdirSync(parent); } catch { break; }
+    }
+  }
+  for (const [i, entry] of writes.entries()) {
+    const full = await check(entry, true);
+    const existing = lstatSync(full, { throwIfNoEntry: false });
+    const temporary = join(dirname(full), `.protheon-accept-${randomUUID()}`);
+    try {
+      if (entry.mode === '120000') await symlink(blobs[i]!, temporary);
+      else {
+        const file = await open(temporary, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | NOFOLLOW_ANY, 0o600);
+        try {
+          await file.writeFile(blobs[i]!);
+        } finally {
+          await file.close();
+        }
+        const baseMode = existing?.isFile() ? existing.mode & 0o666 : 0o644;
+        await chmod(temporary, entry.mode === '100755' ? baseMode | ((baseMode & 0o444) >> 2) : baseMode);
+      }
+      await check(entry, false);
+      await rename(temporary, full);
+    } catch (error) {
+      await rm(temporary, { force: true });
+      throw error;
+    }
+  }
+  const named = (...status: string[]) => toApply.filter((entry) => status.includes(entry.status)).map((entry) => entry.path);
+  return { added: named('A'), changed: named('M', 'T'), deleted: named('D') };
+}
+
+/** Copies accepted changes from the copy into the real folder. Calls `onBeforeWrite` with a snapshot of the real folder before the first write. */
 export async function applyCopyChanges(options: {
   snapshots: Snapshots;
   realWorkspace: string;
@@ -270,81 +335,22 @@ export async function applyCopyChanges(options: {
   const { snapshots, realWorkspace, copyWorkspace, baseSnapshot, choices = {}, rules, onBeforeWrite } = options;
   recheckWorkspace(realWorkspace, rules);
   recheckWorkspace(copyWorkspace, rules);
-
   const plan = await inspectCopy({ snapshots, realWorkspace, copyWorkspace, baseSnapshot });
-  const unresolved = plan.conflicts.filter((c) => choices[c.path] !== 'copy' && choices[c.path] !== 'real');
-  if (unresolved.length) throw new MergeConflictError(plan.conflicts);
+  if (plan.conflicts.some((c) => choices[c.path] !== 'copy' && choices[c.path] !== 'real')) throw new MergeConflictError(plan.conflicts);
+  const accepted = await applyChanges(snapshots, realWorkspace, plan, choices, () => onBeforeWrite(plan.realSnapshot));
+  return { accepted, skippedLarge: plan.skippedLarge, packageNotice: plan.packageNotice };
+}
 
-  const toApply = plan.copyEntries.filter((entry) => choices[entry.path] !== 'real');
-  onBeforeWrite(plan.realSnapshot);
-
-  const applied = { added: [] as string[], changed: [] as string[], deleted: [] as string[] };
-
-  // Apply deletes first so file/folder replacements succeed cleanly.
-  for (const entry of toApply) {
-    if (entry.status !== 'D') continue;
-    const full = assertSafeRealTarget(realWorkspace, entry.path, false);
-    const st = lstatSync(full, { throwIfNoEntry: false });
-    if (st) {
-      if (st.isDirectory()) throw new AppError(409, 'unsafe_path', `Cannot delete directory at ${entry.path}`);
-      unlinkSync(full);
-      let parent = dirname(full);
-      while (parent !== realWorkspace) {
-        try { rmdirSync(parent); } catch { break; }
-        parent = dirname(parent);
-      }
-    }
-    applied.deleted.push(entry.path);
+/** Takes back one accept. Files that nobody touched since go back, and everything else in the folder stays. */
+export async function undoAccept(options: { snapshots: Snapshots; realWorkspace: string; before: string; after: string; rules: WorkspaceRules }) {
+  const { snapshots, realWorkspace, before, after, rules } = options;
+  recheckWorkspace(realWorkspace, rules);
+  const present = await snapshots.take(realWorkspace);
+  const wanted = { id: before, skipped: await snapshots.skippedIn(realWorkspace, before) };
+  const compared = await compareThree(snapshots, realWorkspace, after, wanted, present.id);
+  if (compared.conflicts.length) {
+    const names = compared.conflicts.slice(0, 5).map((c) => c.path).join(', ') + (compared.conflicts.length > 5 ? ` and ${compared.conflicts.length - 5} more` : '');
+    throw new AppError(409, 'workspace_changed', `Nothing was undone, because these files have changed since: ${names}`);
   }
-
-  const writes = toApply.filter((entry) => entry.status !== 'D');
-  const blobs = writes.length
-    ? await snapshots.readBlobs(realWorkspace, writes.map((entry) => entry.oid))
-    : [];
-
-  for (let i = 0; i < writes.length; i++) {
-    const entry = writes[i]!;
-    const data = blobs[i]!;
-    const full = assertSafeRealTarget(realWorkspace, entry.path, true);
-    const existing = lstatSync(full, { throwIfNoEntry: false });
-    if (existing?.isDirectory()) {
-      throw new AppError(409, 'unsafe_path', `Cannot overwrite directory at ${entry.path}`);
-    }
-    const parent = dirname(full);
-    const temporary = join(parent, `.protheon-accept-${randomUUID()}`);
-    try {
-      if (entry.mode === '120000') {
-        const target = data.toString('utf8');
-        const resolved = resolve(parent, target);
-        if (isAbsolute(target) || (resolved !== realWorkspace && !resolved.startsWith(`${realWorkspace}/`))) {
-          throw new AppError(400, 'unsafe_path', `Refused to create symlink pointing outside the project folder: ${entry.path}`);
-        }
-        await symlink(target, temporary);
-      } else {
-        const file = await open(temporary, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | NOFOLLOW_ANY, 0o600);
-        try {
-          await file.writeFile(data);
-        } finally {
-          await file.close();
-        }
-        const baseMode = existing?.isFile() ? existing.mode & 0o666 : 0o644;
-        await chmod(temporary, entry.mode === '100755' ? baseMode | ((baseMode & 0o444) >> 2) : baseMode);
-      }
-      // Re-check right before renaming into place in case a symlink was swapped in.
-      assertSafeRealTarget(realWorkspace, entry.path, false);
-      await rename(temporary, full);
-    } catch (error) {
-      await rm(temporary, { force: true });
-      throw error;
-    }
-    if (entry.status === 'A') applied.added.push(entry.path);
-    else applied.changed.push(entry.path);
-  }
-
-  return {
-    accepted: applied,
-    skippedLarge: plan.skippedLarge,
-    packageNotice: plan.packageNotice,
-    acceptSnapshot: plan.realSnapshot,
-  };
+  await applyChanges(snapshots, realWorkspace, compared, {}, () => {});
 }

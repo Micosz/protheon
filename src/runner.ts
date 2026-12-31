@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import type { Agent, AgentName, Agents } from './agent.ts';
 import type { Attachments } from './attachments.ts';
 import { blockingOpenTasks, coordinatorPrompt, formatTaskReports, listSubtasks, parseCoordinatorMemory, parseCoordinatorTasks, type CopyStatus, type TaskReport } from './coordinator.ts';
-import { cleanPartialCopies, createFolderCopy, type CopyCommand } from './copies.ts';
+import { cleanPartialCopies, copyPath, createFolderCopy, removeFolderCopy, type CopyCommand } from './copies.ts';
 import type { Db } from './db.ts';
 import { AppError } from './errors.ts';
 import { buildPrompt } from './history.ts';
@@ -328,6 +328,7 @@ export function createRunner(options: {
     const row = readChat(chatId);
     if (!row) throw new AppError(404, 'not_found', 'This chat was not found');
     recheckWorkspace(row.workspace, rules);
+    if (row.copyStatus === 'accepting') throw new AppError(409, 'workspace_busy', 'The changes of this task are being accepted. Wait a moment');
     if (db.get(`SELECT 1 FROM runs WHERE chat_id = ? AND status IN ('queued', 'running') AND kind ${task.type === 'side' ? '=' : '!='} 'side'`, chatId)) {
       throw new AppError(409, 'run_active', task.type === 'side' ? 'Wait for the answer to the first side question' : 'This chat is already working');
     }
@@ -386,11 +387,12 @@ export function createRunner(options: {
   }
 
   function planCopy(row: NonNullable<ReturnType<typeof readChat>>, kind: 'chat' | 'review' | 'side') {
-    if (kind !== 'chat' || row.role !== 'task' || !row.projectId || !options.workspacesDir) {
-      return { useCopy: false, needsNewCopy: false, workspace: row.workspace };
-    }
+    // Reviews and side questions too, or they would read files without the task's work.
     if (row.copyStatus === 'open' && row.copyWorkspace && existsSync(row.copyWorkspace)) {
       return { useCopy: true, needsNewCopy: false, workspace: row.copyWorkspace };
+    }
+    if (kind !== 'chat' || row.role !== 'task' || !row.projectId || !options.workspacesDir) {
+      return { useCopy: false, needsNewCopy: false, workspace: row.workspace };
     }
     if (row.copyIndependent === 1 && row.copyStatus !== 'fallback' && row.copyStatus !== 'missing') {
       return { useCopy: true, needsNewCopy: true, workspace: row.workspace };
@@ -685,7 +687,7 @@ export function createRunner(options: {
       console.error(error);
       throw new AppError(500, 'snapshot_failed', "Protheon couldn't save a restore point, so it did not start. See Terminal for details");
     });
-    db.run('UPDATE runs SET before_snapshot = ? WHERE id = ?', before.id, job.runId);
+    db.run('UPDATE runs SET before_snapshot = ?, in_copy = ? WHERE id = ?', before.id, job.useCopy ? 1 : 0, job.runId);
     if (before.skipped.length) {
       const names = before.skipped.slice(0, 20).join(', ') + (before.skipped.length > 20 ? ` and ${before.skipped.length - 20} more` : '');
       options.onEvent(saveEvent(job.chatId, job.runId, 'notice', { code: 'snapshot_skipped', message: `Files over 50 MB can't be restored: ${names}` }));
@@ -740,11 +742,14 @@ export function createRunner(options: {
           const notice = `${reason}. Running in the real project folder instead.`;
           db.run("UPDATE chats SET copy_workspace = NULL, copy_base_snapshot = NULL, copy_status = 'fallback', copy_reason = ? WHERE id = ?", notice, job.chatId);
           options.onEvent(saveEvent(job.chatId, job.runId, 'notice', { code: 'copy_fallback', message: notice }));
+          removeFolderCopy(copyPath(options.workspacesDir!, job.projectId!, job.chatId));
           job.useCopy = false;
           job.needsNewCopy = false;
           job.workspace = job.realWorkspace;
-          job.started = false;
           releaseCopyLock();
+          if (job.stopReason) return settle(job, { status: 'stopped' });
+          job.started = false;
+          schedule();
           return;
         }
       }
@@ -955,7 +960,8 @@ export function createRunner(options: {
     const keepIds = new Set<string>(
       db.all<{ id: string }>(
         `SELECT copy_base_snapshot AS id FROM chats WHERE copy_workspace IS NOT NULL AND copy_base_snapshot IS NOT NULL
-         UNION SELECT accept_snapshot AS id FROM chats WHERE accept_snapshot IS NOT NULL`,
+         UNION SELECT accept_snapshot AS id FROM chats WHERE accept_snapshot IS NOT NULL
+         UNION SELECT accepted_snapshot AS id FROM chats WHERE accepted_snapshot IS NOT NULL`,
       ).map((row) => row.id),
     );
     await snapshots.cleanUp(now, keepIds);
@@ -980,25 +986,26 @@ export function createRunner(options: {
 
   /** Can the files go back to before a run, and how many other chats would lose work by it? */
   async function restorePoint(runId: string) {
-    const run = db.get<{ chatId: string; workspace: string; before: string | null; startedAt: number }>(
-      `SELECT chat_id AS chatId, workspace, before_snapshot AS before, coalesce(started_at, r.created_at) AS startedAt
+    const run = db.get<{ chatId: string; workspace: string; before: string | null; inCopy: number; startedAt: number }>(
+      `SELECT chat_id AS chatId, workspace, before_snapshot AS before, in_copy AS inCopy, coalesce(started_at, r.created_at) AS startedAt
        FROM runs r JOIN chats c ON c.id = chat_id WHERE r.id = ?`, runId);
     if (!run) throw new AppError(404, 'not_found', 'This task was not found');
     // A branch holds copies of old runs. They have no snapshot, and did no work of their own.
     const others = db.all<{ workspace: string }>(
       `SELECT workspace FROM chats c WHERE id != ? AND EXISTS (
-         SELECT 1 FROM runs WHERE chat_id = c.id AND kind = 'chat' AND before_snapshot IS NOT NULL AND started_at >= ?)`, run.chatId, run.startedAt);
+         SELECT 1 FROM runs WHERE chat_id = c.id AND kind = 'chat' AND before_snapshot IS NOT NULL AND in_copy = 0 AND started_at >= ?)`, run.chatId, run.startedAt);
     return {
-      available: Boolean(run.before && await snapshots.exists(run.workspace, run.before)),
+      available: Boolean(!run.inCopy && run.before && await snapshots.exists(run.workspace, run.before)),
       otherChats: others.filter((other) => overlaps(other.workspace, run.workspace)).length,
     };
   }
 
   /** Puts the files back to before a run, or back to before the last restore of it. */
   async function restore(runId: string, undo: boolean) {
-    const run = db.get<{ chatId: string; workspace: string; before: string | null }>(
-      'SELECT chat_id AS chatId, workspace, before_snapshot AS before FROM runs r JOIN chats c ON c.id = chat_id WHERE r.id = ?', runId);
+    const run = db.get<{ chatId: string; workspace: string; before: string | null; inCopy: number }>(
+      'SELECT chat_id AS chatId, workspace, before_snapshot AS before, in_copy AS inCopy FROM runs r JOIN chats c ON c.id = chat_id WHERE r.id = ?', runId);
     if (!run) throw new AppError(404, 'not_found', 'This task was not found');
+    if (run.inCopy) throw new AppError(409, 'in_copy', 'This task worked in a copy, so the project folder has nothing to restore. Discard the copy or undo the accept instead');
     const { chatId, workspace } = run;
     const last = db.get<{ payload: string }>("SELECT payload FROM run_events WHERE run_id = ? AND type = 'restore' ORDER BY id DESC", runId);
     const target: string | null = undo ? last && JSON.parse(last.payload).snapshot : run.before;

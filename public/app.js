@@ -268,7 +268,7 @@ function fileNodes(run, events) {
   const details = element('details', {},
     element('summary', { textContent: `Files: ${counts.added} added, ${counts.changed} changed, ${counts.deleted} deleted` }), list);
   details.addEventListener('toggle', guard(async () => { if (details.open && !changes.has(run.id)) fill(await loadChanges(run)); }));
-  return [cards, element('div', { className: 'files' }, details, restore, note)];
+  return [cards, element('div', { className: 'files' }, details, ...(run.inCopy ? [] : [restore, note]))]; // A copy is discarded instead.
 }
 
 const latestRun = () => current.runs.findLast((run) => !isSide(run));
@@ -534,7 +534,7 @@ function editorNode(run, text) {
   const area = element('textarea', { value: text, rows: 1, maxLength: 200_000, ariaLabel: 'Edit your message' });
   const back = element('input', { type: 'checkbox', disabled: true });
   const choice = element('label', { className: 'check' }, back, 'Also bring the folder back to before this message');
-  const reason = element('p', { className: 'notice', hidden: true, textContent: 'The restore point is gone. They are kept for 30 days' });
+  const reason = element('p', { className: 'notice', hidden: true, textContent: run.inCopy ? 'This task worked in a copy, so the project folder has nothing to bring back' : 'The restore point is gone. They are kept for 30 days' });
   const undo = element('button', { type: 'button', textContent: 'Undo restore' });
   const restored = element('div', { className: 'restored', hidden: true }, element('p', { className: 'notice', textContent: 'The folder is back to how it was before this message.' }), undo);
   const about = element('p', { className: 'notice' });
@@ -1601,6 +1601,8 @@ function drawCopyReview() {
         nodes.push(element('p', { className: 'notice', textContent: 'Package files changed. Install packages again in the project folder.' }));
       }
       const conflicts = copyInfo.conflicts ?? [];
+      const acceptBtn = element('button', { type: 'button', textContent: 'Accept' });
+      const refreshAccept = () => { acceptBtn.disabled = readOnly || busy || conflicts.some((c) => !copyChoices[c.path]); };
       if (conflicts.length) {
         nodes.push(element('p', { className: 'notice copy-warn', textContent: 'Some files changed in both the copy and the project folder. Choose a version for each file, or redo from the latest files.' }));
         const clist = element('ul', { className: 'copy-conflicts' });
@@ -1608,8 +1610,8 @@ function drawCopyReview() {
           const name = `conflict-${c.path}`;
           const keepCopy = element('input', { type: 'radio', name, value: 'copy', checked: copyChoices[c.path] === 'copy' });
           const keepReal = element('input', { type: 'radio', name, value: 'real', checked: copyChoices[c.path] === 'real' });
-          keepCopy.addEventListener('change', () => { copyChoices[c.path] = 'copy'; drawCopyReview(); });
-          keepReal.addEventListener('change', () => { copyChoices[c.path] = 'real'; drawCopyReview(); });
+          keepCopy.addEventListener('change', () => { copyChoices[c.path] = 'copy'; refreshAccept(); });
+          keepReal.addEventListener('change', () => { copyChoices[c.path] = 'real'; refreshAccept(); });
           clist.append(element('li', {},
             element('span', { className: 'conflict-path', textContent: `${c.path} (copy: ${c.copyChange}, project: ${c.realChange})` }),
             element('label', {}, keepCopy, ' Keep copy'),
@@ -1617,8 +1619,7 @@ function drawCopyReview() {
         }
         nodes.push(clist);
       }
-      const unresolved = conflicts.some((c) => copyChoices[c.path] !== 'copy' && copyChoices[c.path] !== 'real');
-      const acceptBtn = element('button', { type: 'button', textContent: 'Accept', disabled: readOnly || busy || unresolved });
+      refreshAccept();
       acceptBtn.addEventListener('click', guard(async () => {
         try {
           await api('POST', `chats/${chat.id}/accept`, { choices: copyChoices });
@@ -1657,11 +1658,12 @@ function drawCopyReview() {
   } else if (chat.copyStatus === 'accepted') {
     nodes.push(element('p', { className: 'notice', textContent: 'Changes accepted into the project folder.' }));
   } else if (chat.copyStatus === 'discarded') {
-    nodes.push(element('p', { className: 'notice', textContent: 'Copy discarded.' }));
+    nodes.push(element('p', { className: 'notice', textContent: chat.copyReason || 'Copy discarded.' }));
   }
   if (chat.undoAvailable) {
     const undoBtn = element('button', { type: 'button', className: 'quiet', textContent: 'Undo accept', disabled: readOnly || busy });
     undoBtn.addEventListener('click', guard(async () => {
+      if (!confirm('Take these changes out of the project folder again? Files that have changed since then stop the undo.')) return;
       await api('POST', `chats/${chat.id}/undo-accept`, {});
       copyInfo = null; copyInfoChatId = null;
       await openChat(chat.id);

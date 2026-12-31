@@ -8,7 +8,7 @@ import { agentNames, type AgentModel, type AgentName, type Agents, type AgentSta
 import { createAttachments } from './attachments.ts';
 import { createBackups } from './backup.ts';
 import { listSubtasks, type CopyStatus } from './coordinator.ts';
-import { applyCopyChanges, inspectCopy, MergeConflictError, removeFolderCopy, type CopyCommand } from './copies.ts';
+import { applyCopyChanges, inspectCopy, MergeConflictError, removeFolderCopy, undoAccept, type CopyCommand } from './copies.ts';
 import { openDb } from './db.ts';
 import { AppError } from './errors.ts';
 import { exportChatMarkdown, exportDisposition } from './export.ts';
@@ -225,16 +225,16 @@ export async function startServer(options: ServerOptions) {
     projectId: string | null; role: 'chat' | 'coordinator' | 'task'; parentChatId: string | null;
     closedAt: number | null; copyWorkspace: string | null; copyBaseSnapshot: string | null;
     copyStatus: CopyStatus | null; copyReason: string | null; copyIndependent: number;
-    acceptSnapshot: string | null; createdAt: number; updatedAt: number;
+    acceptSnapshot: string | null; acceptedSnapshot: string | null; createdAt: number; updatedAt: number;
   };
   const chatColumns = `id, title, workspace, network, starred, project_id AS projectId, role, parent_chat_id AS parentChatId,
     closed_at AS closedAt, copy_workspace AS copyWorkspace, copy_base_snapshot AS copyBaseSnapshot,
     copy_status AS copyStatus, copy_reason AS copyReason, copy_independent AS copyIndependent,
-    accept_snapshot AS acceptSnapshot, created_at AS createdAt, updated_at AS updatedAt`;
+    accept_snapshot AS acceptSnapshot, accepted_snapshot AS acceptedSnapshot, created_at AS createdAt, updated_at AS updatedAt`;
   const findChat = (id: string) => {
     const chat = db.get<ChatRow>(`SELECT ${chatColumns} FROM chats WHERE id = ?`, id);
     if (!chat) throw new AppError(404, 'not_found', 'This chat was not found');
-    const { copyWorkspace, copyBaseSnapshot, copyIndependent, acceptSnapshot, ...rest } = chat;
+    const { copyWorkspace, copyBaseSnapshot, copyIndependent, acceptSnapshot, acceptedSnapshot, ...rest } = chat;
     return {
       ...rest,
       network: Boolean(chat.network),
@@ -246,9 +246,10 @@ export async function startServer(options: ServerOptions) {
       _copyWorkspace: copyWorkspace,
       _copyBaseSnapshot: copyBaseSnapshot,
       _acceptSnapshot: acceptSnapshot,
+      _acceptedSnapshot: acceptedSnapshot,
     };
   };
-  const publicChat = ({ _copyWorkspace, _copyBaseSnapshot, _acceptSnapshot, ...chat }: ReturnType<typeof findChat>) => chat;
+  const publicChat = ({ _copyWorkspace, _copyBaseSnapshot, _acceptSnapshot, _acceptedSnapshot, ...chat }: ReturnType<typeof findChat>) => chat;
   const activeWorkspaceOf = (chat: ReturnType<typeof findChat>) =>
     chat._copyWorkspace && existsSync(chat._copyWorkspace) ? chat._copyWorkspace : chat.workspace;
   type ProjectRow = { id: string; name: string; workspace: string; instructions: string; agent: AgentName | null; links: string; autoStart: number; maxParallel: number; memory: string };
@@ -329,10 +330,11 @@ export async function startServer(options: ServerOptions) {
       messages: db.all<{ partial: number }>(
         `SELECT seq, run_id AS runId, author, kind, text, partial, created_at AS createdAt
          FROM messages WHERE chat_id = ? ORDER BY seq`, id).map((m) => ({ ...m, partial: Boolean(m.partial) })),
-      runs: db.all<{ id: string; before: string | null } & Record<string, unknown>>(
+      runs: db.all<{ id: string; before: string | null; inCopy: number } & Record<string, unknown>>(
         `SELECT id, agent, model, effort, kind, origin, status, error_code AS errorCode, error_message AS errorMessage,
-                before_snapshot AS before, created_at AS createdAt, started_at AS startedAt, ended_at AS endedAt, replaced_at AS replacedAt
-         FROM runs WHERE chat_id = ? ORDER BY created_at, rowid`, id).map(({ before, ...run }) => {
+                before_snapshot AS before, in_copy AS inCopy, created_at AS createdAt, started_at AS startedAt, ended_at AS endedAt, replaced_at AS replacedAt
+         FROM runs WHERE chat_id = ? ORDER BY created_at, rowid`, id).map(({ before, inCopy, ...row }) => {
+        const run = inCopy ? { ...row, inCopy: true } : row;
         const files = hasFilesEvent.has(run.id) ? undefined : counts.get(run.id);
         return files ? { ...run, files, restorable: Boolean(before) } : run;
       }),
@@ -516,7 +518,7 @@ export async function startServer(options: ServerOptions) {
                FROM runs WHERE kind != 'side' GROUP BY chat_id) ON chat_id = chats.id
              WHERE title LIKE ?1 ESCAPE '\\' OR EXISTS (SELECT 1 FROM messages WHERE chat_id = chats.id AND text LIKE ?1 ESCAPE '\\')
              ORDER BY updated_at DESC, chats.rowid DESC`, query)
-            .map(({ copyWorkspace, copyBaseSnapshot, copyIndependent, acceptSnapshot, ...chat }) => ({
+            .map(({ copyWorkspace, copyBaseSnapshot, copyIndependent, acceptSnapshot, acceptedSnapshot, ...chat }) => ({
               ...chat, network: Boolean(chat.network), starred: Boolean(chat.starred), active: Boolean(chat.active),
               independent: copyIndependent === 1, hasCopy: Boolean(copyWorkspace && existsSync(copyWorkspace)),
               undoAvailable: Boolean(acceptSnapshot), lastRun: chat.lastRun && JSON.parse(chat.lastRun),
@@ -908,20 +910,24 @@ export async function startServer(options: ServerOptions) {
                 rules,
                 onBeforeWrite: (realSnapshot) => {
                   startedWriting = true;
-                  db.run("UPDATE chats SET accept_snapshot = ?, copy_status = 'accepting', copy_reason = NULL WHERE id = ?", realSnapshot, chat.id);
+                  // After an accept that stopped halfway, the older point is the one from before any of it.
+                  const point = chat.copyReason && chat._acceptSnapshot ? chat._acceptSnapshot : realSnapshot;
+                  db.run("UPDATE chats SET accept_snapshot = ?, accepted_snapshot = NULL, copy_status = 'accepting', copy_reason = NULL WHERE id = ?", point, chat.id);
                 },
               });
-              removeFolderCopy(chat._copyWorkspace);
+              const after = await snapshots.take(chat.workspace);
               db.run(
-                "UPDATE chats SET copy_workspace = NULL, copy_base_snapshot = NULL, copy_status = 'accepted', copy_reason = NULL, updated_at = ? WHERE id = ?",
-                Date.now(), chat.id);
+                "UPDATE chats SET copy_workspace = NULL, copy_base_snapshot = NULL, copy_status = 'accepted', copy_reason = NULL, accepted_snapshot = ?, updated_at = ? WHERE id = ?",
+                after.id, Date.now(), chat.id);
+              removeFolderCopy(chat._copyWorkspace);
               return out;
             } catch (error) {
               if (startedWriting) {
                 const detail = error instanceof Error ? error.message : String(error);
+                const after = await snapshots.take(chat.workspace).catch(() => null);
                 db.run(
-                  "UPDATE chats SET copy_status = 'open', copy_reason = ? WHERE id = ?",
-                  `Accept stopped halfway: ${detail}. Use Undo accept to restore the project folder.`, chat.id);
+                  "UPDATE chats SET copy_status = 'open', accepted_snapshot = ?, copy_reason = ? WHERE id = ?",
+                  after?.id ?? null, `Accept stopped halfway: ${detail}. Use Undo accept to restore the project folder.`, chat.id);
               }
               throw error;
             }
@@ -935,7 +941,7 @@ export async function startServer(options: ServerOptions) {
           });
         } catch (error) {
           if (error instanceof MergeConflictError) {
-            return reply(409, { code: error.code, error: error.message, conflicts: error.conflicts });
+            return reply(409, { error: { code: error.code, message: error.message }, conflicts: error.conflicts });
           }
           throw error;
         }
@@ -949,10 +955,16 @@ export async function startServer(options: ServerOptions) {
           throw new AppError(404, 'not_found', 'The restore point before accept is gone');
         }
         await runner.withAcceptLock(chat.workspace, async () => {
-          recheckWorkspace(chat.workspace, rules);
-          const present = await snapshots.take(chat.workspace);
-          await snapshots.restore(chat.workspace, present, chat._acceptSnapshot!);
-          db.run('UPDATE chats SET accept_snapshot = NULL, updated_at = ? WHERE id = ?', Date.now(), chat.id);
+          if (chat._acceptedSnapshot) await undoAccept({ snapshots, realWorkspace: chat.workspace, before: chat._acceptSnapshot!, after: chat._acceptedSnapshot, rules });
+          else { // Protheon closed during the accept, so nothing tells which files it had written.
+            recheckWorkspace(chat.workspace, rules);
+            await snapshots.restore(chat.workspace, await snapshots.take(chat.workspace), chat._acceptSnapshot!);
+          }
+          db.run(
+            `UPDATE chats SET accept_snapshot = NULL, accepted_snapshot = NULL, updated_at = ?,
+               copy_reason = CASE copy_status WHEN 'accepted' THEN 'The accept was undone.' ELSE NULL END,
+               copy_status = CASE copy_status WHEN 'accepted' THEN 'discarded' ELSE copy_status END
+             WHERE id = ?`, Date.now(), chat.id);
         });
         return reply(200, { undone: true });
       }
@@ -961,6 +973,7 @@ export async function startServer(options: ServerOptions) {
         if (db.get("SELECT 1 FROM runs WHERE chat_id = ? AND status IN ('queued', 'running')", chat.id)) {
           throw new AppError(409, 'run_active', 'Stop this task before discarding its copy');
         }
+        if (chat.copyStatus === 'accepting') throw new AppError(409, 'workspace_busy', 'The changes of this task are being accepted. Wait a moment');
         if (chat._copyWorkspace) removeFolderCopy(chat._copyWorkspace);
         db.run(
           "UPDATE chats SET copy_workspace = NULL, copy_base_snapshot = NULL, copy_status = 'discarded', copy_reason = NULL, updated_at = ? WHERE id = ?",
@@ -975,15 +988,21 @@ export async function startServer(options: ServerOptions) {
         }
         const body = await readJson(req);
         const lastRun = db.get<{ agent: AgentName }>("SELECT agent FROM runs WHERE chat_id = ? AND kind = 'chat' ORDER BY rowid DESC LIMIT 1", chat.id);
-        const lastUser = db.get<{ text: string }>("SELECT text FROM messages WHERE chat_id = ? AND author = 'user' AND kind = 'chat' ORDER BY seq DESC LIMIT 1", chat.id);
-        const prompt = body.prompt === undefined ? lastUser?.text : readMessage(body.prompt);
-        if (!prompt) throw bad('There is no earlier prompt to redo');
+        // The last message alone may be a small follow-up. The agent has the whole chat.
+        const prompt = body.prompt === undefined ? 'Your changes were discarded, because the project folder has changed. Do this whole task again, starting from the files as they are now.' : readMessage(body.prompt);
         const agent = body.agent === undefined ? (lastRun?.agent ?? 'codex') : readAgent(body.agent);
-        if (chat._copyWorkspace) removeFolderCopy(chat._copyWorkspace);
-        db.run(
-          "UPDATE chats SET copy_workspace = NULL, copy_base_snapshot = NULL, copy_status = NULL, copy_reason = NULL, copy_independent = 1, updated_at = ? WHERE id = ?",
-          Date.now(), chat.id);
-        const runId = await runner.send(chat.id, agent, { model: null, effort: null }, { type: 'message', text: prompt, attachmentIds: [] });
+        if (chat.copyStatus === 'accepting') throw new AppError(409, 'workspace_busy', 'The changes of this task are being accepted. Wait a moment');
+        const setCopy = (path: string | null, base: string | null, status: string | null, reason: string | null, independent: boolean) => db.run(
+          'UPDATE chats SET copy_workspace = ?, copy_base_snapshot = ?, copy_status = ?, copy_reason = ?, copy_independent = ? WHERE id = ?',
+          path, base, status, reason, independent ? 1 : 0, chat.id);
+        setCopy(null, null, null, null, true);
+        let runId: string;
+        try {
+          runId = await runner.send(chat.id, agent, { model: null, effort: null }, { type: 'message', text: prompt, attachmentIds: [] }); // The new copy takes the place of the old one.
+        } catch (error) {
+          setCopy(chat._copyWorkspace, chat._copyBaseSnapshot, chat.copyStatus, chat.copyReason, chat.independent);
+          throw error;
+        }
         return reply(202, { runId });
       }
       case 'GET chats/:id/export': {
