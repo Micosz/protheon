@@ -496,10 +496,13 @@ article > footer small { margin-left: auto; color: var(--faint); font-size: .8re
 @starting-style { #attached li { opacity: 0; scale: .92; } }
 #attached button { min-height: 28px; padding: 0 10px; border: 0; }
 #pdf-hint { padding: 0 12px 8px; }
-.tools { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
-.space { flex: 1; }
+.tools { display: flex; align-items: center; gap: 4px 2px; }
+.tools > * { flex: none; }
+.tools > #tune { flex: 0 1 auto; min-width: 0; } /* Long names are cut short, the folder's first, so the row never breaks. */
+.tools > #folder { flex: 0 9999 auto; min-width: 5.5rem; }
+.tools > .space { flex: 1; }
 .chip { display: flex; align-items: center; gap: 6px; min-height: 32px; padding: 0 10px; border: 1px solid transparent; border-radius: 99px; color: var(--faint); font-size: .87rem; cursor: pointer; transition: background-color var(--dur-fast) var(--ease-silk), color var(--dur-fast) var(--ease-silk), border-color var(--dur-fast) var(--ease-silk), transform var(--dur-fast) var(--ease-silk); }
-.chip svg { width: 17px; height: 17px; }
+.chip svg { flex: none; width: 17px; height: 17px; }
 .chip:hover { color: var(--ink); background: var(--soft); border-color: transparent !important; }
 .chip:active { transform: scale(.97); }
 .chip span { max-width: 11rem; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
@@ -639,9 +642,9 @@ input[type=radio], input[type=checkbox] { accent-color: var(--water); }
   #edge { display: block; }
   .native #bar { padding-left: 84px; }
 }
-@container (max-width: 770px) {
-  .space { flex-basis: 100%; height: 0; }
-  .tools { padding-right: 46px; }
+@container (max-width: 900px) {
+  .tools > .space { flex-basis: 100%; height: 0; }
+  .tools { flex-wrap: wrap; padding-right: 46px; }
   .tools .round { position: absolute; right: 10px; bottom: 10px; }
   .tools:has(#stop:not([hidden]) + #send:not([hidden])) { padding-right: 92px; }
   #stop:has(+ #send:not([hidden])) { right: 56px; }
