@@ -259,6 +259,20 @@ CREATE TABLE schedules (
 ) STRICT;
 `, `
 ALTER TABLE attachments ADD COLUMN files INTEGER;
+`, `
+ALTER TABLE queued_messages ADD COLUMN unattended INTEGER NOT NULL DEFAULT 0 CHECK (unattended IN (0, 1));
+`, `
+ALTER TABLE projects ADD COLUMN max_parallel INTEGER NOT NULL DEFAULT 2 CHECK (max_parallel BETWEEN 1 AND 3);
+ALTER TABLE task_proposals ADD COLUMN independent INTEGER NOT NULL DEFAULT 0 CHECK (independent IN (0, 1));
+ALTER TABLE chats ADD COLUMN copy_workspace TEXT;
+ALTER TABLE chats ADD COLUMN copy_base_snapshot TEXT;
+ALTER TABLE chats ADD COLUMN copy_status TEXT CHECK (copy_status IN ('copying', 'open', 'accepting', 'accepted', 'discarded', 'fallback', 'missing'));
+ALTER TABLE chats ADD COLUMN copy_reason TEXT;
+ALTER TABLE chats ADD COLUMN copy_independent INTEGER NOT NULL DEFAULT 0 CHECK (copy_independent IN (0, 1));
+ALTER TABLE chats ADD COLUMN accept_snapshot TEXT;
+`, `
+ALTER TABLE chats ADD COLUMN accepted_snapshot TEXT;
+ALTER TABLE runs ADD COLUMN in_copy INTEGER NOT NULL DEFAULT 0 CHECK (in_copy IN (0, 1));
 `];
 
 function inTransaction<T>(sql: DatabaseSync, work: () => T): T {
