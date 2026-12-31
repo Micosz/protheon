@@ -54,6 +54,51 @@ else if (args[0] === 'login') process.exit(mode === 'signed-out' ? 1 : 0);
 else if (args[0] === 'models') {
   console.log(['gemini-4-neon-high\tGemini 4 Neon (High)', 'gemini-4-neon-xhigh\tGemini 4 Neon (XHigh)', 'gemini-4-neon-low\tGemini 4 Neon (Low)',
     'gemini-3.8-flash-low\tGemini 3.8 Flash (Low)', 'other-one\tOther One'].join('\n'));
+} else if (args[0] === 'usage' && args[1] === '--json') {
+  if (mode === 'quota-bad') console.log('not json');
+  else if (mode === 'quota-exhausted') {
+    print({
+      status: 'SUCCESS',
+      command: {
+        name: 'usage',
+        data: {
+          groups: [
+            {
+              name: 'Gemini Models',
+              buckets: [
+                { id: 'gemini-weekly', window: 'weekly', remaining_fraction: 0.4, reset_time: '2099-01-03T22:58:18Z' },
+                { id: 'gemini-5h', window: '5h', remaining_fraction: 0, reset_time: '2099-01-01T18:03:50Z' },
+              ],
+            },
+          ],
+        },
+      },
+    });
+  } else {
+    print({
+      status: 'SUCCESS',
+      command: {
+        name: 'usage',
+        data: {
+          groups: [
+            {
+              name: 'Gemini Models',
+              buckets: [
+                { id: 'gemini-weekly', window: 'weekly', remaining_fraction: 0.42932934, reset_time: '2027-01-03T22:58:18Z' },
+                { id: 'gemini-5h', window: '5h', remaining_fraction: 0.95527226, reset_time: '2026-12-31T18:03:50Z' },
+              ],
+            },
+            {
+              name: 'Claude and GPT models',
+              buckets: [
+                { id: '3p-weekly', window: 'weekly', remaining_fraction: 0, reset_time: '2099-01-06T17:07:11Z' },
+              ],
+            },
+          ],
+        },
+      },
+    });
+  }
 } else {
   for await (const chunk of process.stdin.setEncoding('utf8')) input += chunk;
   if (process.env.GOOGLE_GEMINI_BASE_URL) {

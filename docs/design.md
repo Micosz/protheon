@@ -486,7 +486,7 @@ The prompt goes to stdin as `{"event":"user","message":{"content":"..."}}`.
 - **Network on** moves `read_url(*)` from `deny` to `allow`. Commands still cannot reach `127.0.0.1`, where `agy` itself listens.
 - Reject a workspace with `*`, `?`, `[`, `]`, `{` or `}` in its path: a rule may read them as a pattern.
 - Never use `--dangerously-skip-permissions`.
-- **Quota** is not shown: `agy usage --json` exists, but its fields are not documented.
+- **Quota:** read from `agy usage --json` (`command.data.groups` → `"Gemini Models"` group only, converting `remaining_fraction` to `usedPercent` for each window such as `5h` and `weekly`).
 
 | `agy` line | Protheon |
 |---|---|
