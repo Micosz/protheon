@@ -930,3 +930,10 @@ input[type=radio], input[type=checkbox] { accent-color: var(--water); }
   width: min(560px, 100%);
   box-shadow: 0 0 60px var(--shade);
 }
+
+/* Temporary Calendar dialog (#161) */
+.calendar-dialog-body { display: grid; gap: 10px; }
+#calendar-form { display: grid; gap: 8px; }
+.calendar-range { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 8px 10px; border: 1px solid var(--rule); border-radius: 10px; background: var(--soft); font-size: .85rem; }
+.calendar-range input[type="date"] { padding: 4px 6px; border: 1px solid var(--rule); border-radius: 6px; background: var(--ground); color: var(--ink); font: inherit; }
+.calendar-answer { margin: 0; padding: 12px 14px; border: 1px solid var(--rule); border-radius: 10px; background: var(--soft); color: var(--ink); font: 400 .95rem/1.6 var(--sans); white-space: pre-wrap; word-break: break-word; max-height: 40vh; overflow-y: auto; }

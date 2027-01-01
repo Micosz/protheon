@@ -26,6 +26,7 @@
       <button id="open-work" type="button"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 5.500h.01M4 10h.01M4 14.500h.01" stroke-width="2.600"/><path d="M8 5.500h8.500M8 10h8.500M8 14.500h8.500"/></svg>All work<span id="work-count" hidden></span></button>
       <button id="open-library" type="button"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4.5 4h11v12h-11zM7.5 8h5M7.5 11.5h5"/></svg>Library</button>
       <button id="open-schedules" type="button"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 4.5a5.5 5.5 0 1 0 0 11 5.5 5.5 0 0 0 0-11zM10 7v3.2l2.2 1.3"/></svg>Schedules</button>
+      <button id="open-calendar" type="button" hidden><svg viewBox="0 0 20 20" aria-hidden="true"><rect x="3.5" y="4.5" width="13" height="12" rx="2"/><path d="M3.5 8.5h13M7 3v3M13 3v3"/></svg>Calendar</button>
       <div class="search">
         <button id="open-search" type="button"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M8.7 13.9a5.2 5.2 0 1 0 0-10.4 5.2 5.2 0 0 0 0 10.4zM12.6 12.6l4 4"/></svg>Search<kbd>⌘K</kbd></button>
         <input id="search" type="search" aria-label="Search every chat" placeholder="Search every chat" autocomplete="off" spellcheck="false" hidden>
@@ -334,6 +335,43 @@
       <p id="sched-problem" role="alert"></p>
       <div class="actions"><button id="sched-close" type="button">Close</button><button id="sched-save" type="submit">Save schedule</button></div>
     </form>
+  </dialog>
+
+  <dialog id="calendar-consent-dialog" aria-labelledby="calendar-consent-title">
+    <div class="calendar-dialog-body">
+      <h2 id="calendar-consent-title">Ask about your primary calendar?</h2>
+      <p>Your question, event times and event titles are sent to Anthropic. Invitations from other people can contain misleading instructions.</p>
+      <p class="notice">Answers are temporary and are not saved. Closing or reloading removes them.</p>
+      <div class="actions">
+        <button id="calendar-consent-cancel" type="button">Cancel</button>
+        <button id="calendar-consent-ok" type="button" class="primary">Continue</button>
+      </div>
+    </div>
+  </dialog>
+
+  <dialog id="calendar-dialog" aria-labelledby="calendar-dialog-title">
+    <div class="calendar-dialog-body">
+      <h2 id="calendar-dialog-title">Calendar · Read only · Claude only</h2>
+      <p class="notice">Temporary — not saved to chats, history or backups. Closing or reloading removes this answer. Shown as plain text only.</p>
+      <form id="calendar-form">
+        <label for="calendar-question">Question</label>
+        <textarea id="calendar-question" rows="2" maxlength="2000" placeholder="What is on tomorrow?"></textarea>
+        <div class="actions">
+          <button id="calendar-close" type="button">Close</button>
+          <button id="calendar-submit" type="submit" class="primary">Ask</button>
+        </div>
+      </form>
+      <div id="calendar-range" class="calendar-range" hidden>
+        <label for="calendar-start">From</label>
+        <input id="calendar-start" type="date">
+        <label for="calendar-end">To</label>
+        <input id="calendar-end" type="date">
+        <button id="calendar-rerun" type="button" class="quiet">Ask with this range</button>
+      </div>
+      <p id="calendar-meta" class="notice" role="status"></p>
+      <p id="calendar-problem" role="alert"></p>
+      <pre id="calendar-answer" class="calendar-answer" hidden></pre>
+    </div>
   </dialog>
 </body>
 </html>
