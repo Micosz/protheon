@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { constants, copyFileSync, cpSync, createWriteStream, existsSync, mkdirSync, realpathSync, rmSync } from 'node:fs';
+import { constants, copyFileSync, cpSync, createWriteStream, existsSync, mkdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { open as openFile, type FileHandle } from 'node:fs/promises';
 import type { IncomingMessage } from 'node:http';
 import { dirname, join } from 'node:path';
@@ -241,8 +241,24 @@ export function createAttachments(db: Db, dataDir: string) {
     .filter(({ path }) => existsSync(path)) // A restored chat has the names, not the files.
     .map(({ path, files }) => ({ path: realpathSync.native(path), files }));
 
+  function addBuffer(chatId: string, rawName: string, data: Buffer): Attachment {
+    const name = cleanAttachmentName(rawName, 'file');
+    if (data.length > MAX_SIZE) throw new AppError(413, 'too_large', 'This file is larger than 25 MB');
+    const id = randomUUID();
+    const folder = folderOf(chatId, id);
+    mkdirSync(folder, { recursive: true, mode: 0o700 });
+    try {
+      writeFileSync(join(folder, name), data, { flag: 'wx', mode: 0o600 });
+      db.run('INSERT INTO attachments (id, chat_id, name, size, files, created_at) VALUES (?, ?, ?, ?, NULL, ?)', id, chatId, name, data.length, Date.now());
+    } catch (error) {
+      rmSync(folder, { recursive: true, force: true });
+      throw error;
+    }
+    return { id, name, size: data.length, files: null, runId: null, queuedId: null };
+  }
+
   return {
-    add, addFolder, remove, claim, claimForQueue, claimFromQueue, removeForQueue, copy, items,
+    add, addBuffer, addFolder, remove, claim, claimForQueue, claimFromQueue, removeForQueue, copy, items,
     list: (chatId: string) => db.all<Attachment>(
       'SELECT id, name, size, files, run_id AS runId, queued_id AS queuedId FROM attachments WHERE chat_id = ? ORDER BY created_at, rowid', chatId),
     /** Real paths of the files and folders sent with a message. */

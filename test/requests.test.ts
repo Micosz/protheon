@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs';
+import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs';
 import { delimiter, join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -167,4 +167,69 @@ test('Step 1: every item under "Never offered" produces no permission card; vali
   await app.send(chat.id, 'net on', { agent: 'claude' });
   const netOn = await app.finished(chat.id);
   assert.ok(!netOn.requests.some((r: any) => r.target === 'api.example.com'));
+});
+
+test('Step 2: allowing a file attaches a copy; swapping the file or replacing it with a symlink is refused; re-answering returns 409', async (t) => {
+  const app = await startClaudeApp(t);
+  const chat = await app.createChat();
+  const docs = join(app.root, 'docs');
+  mkdirSync(docs, { recursive: true });
+  const report = join(docs, 'report.txt');
+  writeFileSync(report, 'original report content');
+
+  // 1. Allow one file -> 202 with new runId, copy attached, second answer returns 409.
+  app.denials({ denials: [{ tool_name: 'Read', tool_input: { file_path: report } }] });
+  await app.send(chat.id, 'read report', { agent: 'claude' });
+  const first = await app.finished(chat.id);
+  const req1 = first.requests[0];
+  assert.equal(req1.status, 'pending');
+
+  app.denials(null);
+  const allowed = await app.request('POST', `runs/${req1.runId}/requests`, { allow: [req1.id] });
+  assert.equal(allowed.status, 202);
+  assert.ok(allowed.body.runId);
+  const afterAllow = await app.finished(chat.id);
+  assert.equal(afterAllow.requests[0].status, 'allowed');
+  assert.ok(afterAllow.attachments.some((a: any) => a.name === 'report.txt'));
+  assert.match(afterAllow.messages.at(-1).text, /The user allowed you to read report\.txt\. A copy is attached\. Continue\./);
+
+  const secondAnswer = await app.request('POST', `runs/${req1.runId}/requests`, { allow: [] });
+  assert.equal(secondAnswer.status, 409);
+
+  // 2. Swapping the file's contents between the card and Allow is refused (409, marked expired).
+  const swapped = join(docs, 'swapped.txt');
+  writeFileSync(swapped, 'before');
+  app.denials({ denials: [{ tool_name: 'Read', tool_input: { file_path: swapped } }] });
+  await app.send(chat.id, 'read swapped', { agent: 'claude' });
+  const r2 = (await app.finished(chat.id)).requests.at(-1);
+  writeFileSync(swapped, 'after-modified-bytes');
+  const res2 = await app.request('POST', `runs/${r2.runId}/requests`, { allow: [r2.id] });
+  assert.equal(res2.status, 409);
+  assert.equal((await app.request('GET', `chats/${chat.id}`)).body.requests.at(-1).status, 'expired');
+
+  // 3. Replacing the file with a symlink between the card and Allow is refused (409, marked expired).
+  const target = join(docs, 'target.txt');
+  const decoy = join(docs, 'decoy.txt');
+  writeFileSync(target, 'same-len');
+  writeFileSync(decoy, 'diff-len');
+  app.denials({ denials: [{ tool_name: 'Read', tool_input: { file_path: target } }] });
+  await app.send(chat.id, 'read target', { agent: 'claude' });
+  const r3 = (await app.finished(chat.id)).requests.at(-1);
+  rmSync(target);
+  symlinkSync(decoy, target);
+  const res3 = await app.request('POST', `runs/${r3.runId}/requests`, { allow: [r3.id] });
+  assert.equal(res3.status, 409);
+  assert.equal((await app.request('GET', `chats/${chat.id}`)).body.requests.at(-1).status, 'expired');
+
+  // 4. Denying an item marks it denied (200) and it is never asked again in that chat.
+  const once = join(docs, 'once.txt');
+  writeFileSync(once, 'once');
+  app.denials({ denials: [{ tool_name: 'Read', tool_input: { file_path: once } }] });
+  await app.send(chat.id, 'read once', { agent: 'claude' });
+  const r4 = (await app.finished(chat.id)).requests.at(-1);
+  const denied = await app.request('POST', `runs/${r4.runId}/requests`, { allow: [] });
+  assert.equal(denied.status, 200);
+  await app.send(chat.id, 'ask once again', { agent: 'claude' });
+  const afterDeny = await app.finished(chat.id);
+  assert.equal(afterDeny.requests.filter((r: any) => r.target === once).length, 1);
 });

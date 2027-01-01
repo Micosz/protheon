@@ -20,7 +20,7 @@ import { readLinks, savedLinks } from './links.ts';
 import { findOfficeTools } from './office.ts';
 import { createOfficePreviewer, MAX_OFFICE_PREVIEW, OFFICE_PREVIEW_EXTENSIONS, officePreviewPolicy, type OfficePreviewConverter } from './office-preview.ts';
 import { injectPickerScript } from './preview-picker.ts';
-import { listChatRequests } from './requests.ts';
+import { expireStaleRequests, listChatRequests, readVerifiedApprovedFile, type FileRequestDetail } from './requests.ts';
 import { createRunner, type RunEvent } from './runner.ts';
 import { createScheduler, nextScheduleAt, scheduleColumns, type ScheduleRow } from './schedules.ts';
 import { listSkills } from './skills.ts';
@@ -1080,6 +1080,96 @@ export async function startServer(options: ServerOptions) {
         if (!run) throw new AppError(404, 'not_found', 'This task was not found');
         const agent = readAgent(body.agent);
         return reply(202, { runId: await runner.send(run.chat_id, agent, readOptions(body), { type: 'retry', runId: id! }) });
+      }
+      case 'POST runs/:id/requests': {
+        const body = await readJson(req);
+        if (!Array.isArray(body.allow) || body.allow.some((v: unknown) => typeof v !== 'string')) {
+          throw bad('Choose which items to allow');
+        }
+        const run = db.get<{ id: string; chatId: string; agent: AgentName; model: string | null; effort: string | null }>(
+          'SELECT id, chat_id AS chatId, agent, model, effort FROM runs WHERE id = ?', id!);
+        if (!run) throw new AppError(404, 'not_found', 'This task was not found');
+        const now = (options.now ?? Date.now)();
+        expireStaleRequests(db, now);
+        const rows = db.all<{ id: string; kind: 'file' | 'site'; target: string; detail: string; status: string }>(
+          'SELECT id, kind, target, detail, status FROM requests WHERE run_id = ? ORDER BY created_at, rowid', run.id);
+        if (!rows.length) throw new AppError(404, 'not_found', 'This request was not found');
+        if (rows.some((r) => r.status !== 'pending')) {
+          throw new AppError(409, 'already_answered', 'This request has already been answered or expired');
+        }
+        const byId = new Map(rows.map((r) => [r.id, r]));
+        const allowSet = new Set<string>();
+        for (const reqId of body.allow as string[]) {
+          if (!byId.has(reqId)) throw bad('That request item was not found');
+          allowSet.add(reqId);
+        }
+
+        if (allowSet.size === 0) {
+          db.run("UPDATE requests SET status = 'denied', answered_at = ? WHERE run_id = ? AND status = 'pending'", now, run.id);
+          return reply(200, { requests: listChatRequests(db, run.chatId, now).filter((r) => r.runId === run.id) });
+        }
+
+        const createdAttachments: string[] = [];
+        const allowedFiles: string[] = [];
+        const allowedIds: string[] = [];
+        const expiredIds: string[] = [];
+        const deniedIds: string[] = [];
+
+        try {
+          for (const row of rows) {
+            if (!allowSet.has(row.id)) {
+              deniedIds.push(row.id);
+              continue;
+            }
+            if (row.kind === 'file') {
+              const verified = readVerifiedApprovedFile(row.target, JSON.parse(row.detail) as FileRequestDetail, rules);
+              if (!verified) {
+                expiredIds.push(row.id);
+                continue;
+              }
+              const att = attachments.addBuffer(run.chatId, verified.name, verified.data);
+              createdAttachments.push(att.id);
+              allowedFiles.push(verified.name);
+              allowedIds.push(row.id);
+            } else {
+              // Site allowance is wired in Step 3.
+              deniedIds.push(row.id);
+            }
+          }
+
+          if (!allowedIds.length) {
+            db.transaction(() => {
+              for (const rid of expiredIds) db.run("UPDATE requests SET status = 'expired', answered_at = ? WHERE id = ?", now, rid);
+              for (const rid of deniedIds) db.run("UPDATE requests SET status = 'denied', answered_at = ? WHERE id = ?", now, rid);
+            });
+            throw new AppError(409, 'request_expired', 'The file changed before it was allowed, so nothing was shared');
+          }
+
+          db.transaction(() => {
+            for (const rid of allowedIds) db.run("UPDATE requests SET status = 'allowed', answered_at = ? WHERE id = ?", now, rid);
+            for (const rid of expiredIds) db.run("UPDATE requests SET status = 'expired', answered_at = ? WHERE id = ?", now, rid);
+            for (const rid of deniedIds) db.run("UPDATE requests SET status = 'denied', answered_at = ? WHERE id = ?", now, rid);
+          });
+
+          const prompt = `The user allowed you to read ${allowedFiles.join(', ')}. A copy is attached. Continue.`;
+          const sent = await runner.enqueueOrSend(
+            run.chatId, run.agent, { model: run.model, effort: run.effort },
+            { text: prompt, attachmentIds: createdAttachments, queue: true },
+          );
+          return reply(202, { ...sent, requests: listChatRequests(db, run.chatId, now).filter((r) => r.runId === run.id) });
+        } catch (error) {
+          for (const attId of createdAttachments) {
+            try { attachments.remove(attId); } catch {}
+          }
+          if (allowedIds.length) {
+            db.transaction(() => {
+              for (const rid of [...allowedIds, ...expiredIds, ...deniedIds]) {
+                db.run("UPDATE requests SET status = 'pending', answered_at = NULL WHERE id = ?", rid);
+              }
+            });
+          }
+          throw error;
+        }
       }
       case 'POST runs/:id/stop':
         if (!db.get('SELECT 1 FROM runs WHERE id = ?', id!)) throw new AppError(404, 'not_found', 'This task was not found');
