@@ -51,7 +51,7 @@ test('web reading limits response size and rejects binary and encoded responses'
   }
 });
 
-test('only a direct Claude chat can read an explicit link while Internet is on', async t => {
+test('a direct Claude chat reads explicit or inline HTTPS links while Internet is on', async t => {
   const seen: string[] = [];
   const app = await start(t, { readWebPage: async url => {
     seen.push(url);
@@ -61,14 +61,23 @@ test('only a direct Claude chat can read an explicit link while Internet is on',
   const text = 'Read URL: ' + page + '\nSummarize it';
   const send = (message: string, agent = 'claude') => app.send(chat.id, message, { agent });
   assert.equal((await send(text)).body.error.code, 'web_not_allowed');
-  await app.request('PATCH', `chats/${chat.id}`, { network: true });
-  assert.equal((await send(text, 'codex')).body.error.code, 'web_not_allowed');
+  // Inline link with Internet off still sends normally without fetching.
   assert.equal((await send('A link: ' + page)).status, 202);
   await app.finished(chat.id);
   assert.deepEqual(seen, []);
+  await app.request('PATCH', `chats/${chat.id}`, { network: true });
+  assert.equal((await send(text, 'codex')).body.error.code, 'web_not_allowed');
+  // Inline link with Codex still sends normally without fetching.
+  assert.equal((await send('A link: ' + page, 'codex')).status, 202);
+  await app.finished(chat.id);
+  assert.deepEqual(seen, []);
+  // Inline link with Claude + Internet on is fetched automatically (stripping trailing punctuation).
+  assert.equal((await send('อ่านเว็บนี้ให้หน่อย (' + page + ')')).status, 202);
+  await app.finished(chat.id);
+  assert.deepEqual(seen, [page]);
   assert.equal((await send(text)).status, 202);
   const result = await app.finished(chat.id);
-  assert.deepEqual(seen, [page]);
+  assert.deepEqual(seen, [page, page]);
   assert.equal(result.runs.at(-1).status, 'succeeded');
   assert.equal(result.events.find((event: any) => event.payload?.name === 'ReadWebPage').payload.target, page);
   const output = result.messages.at(-1).text;

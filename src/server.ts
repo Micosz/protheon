@@ -28,7 +28,7 @@ import { createRunner, type RunEvent } from './runner.ts';
 import { createScheduler, nextScheduleAt, scheduleColumns, type ScheduleRow } from './schedules.ts';
 import { listSkills } from './skills.ts';
 import { createSnapshots } from './snapshot.ts';
-import { webRequest, type ReadWebPage } from './web-page.ts';
+import { autoWebRequest, webRequest, type ReadWebPage } from './web-page.ts';
 import { checkWorkspace, defaultForbidden, recheckWorkspace, type WorkspaceRules } from './workspace.ts';
 
 export type ServerOptions = {
@@ -820,7 +820,8 @@ export async function startServer(options: ServerOptions) {
         const { replaces, queue } = body;
         if (replaces !== undefined && typeof replaces !== 'string') throw bad('That message is not valid');
         const agent = readAgent(body.agent);
-        const webUrl = webRequest(text);
+        const explicitWebUrl = webRequest(text);
+        const webUrl = explicitWebUrl ?? (agent === 'claude' && chat.role === 'chat' && chat.network ? autoWebRequest(text) : undefined);
         if (webUrl !== undefined) {
           const runId = await runner.send(chat.id, agent, readOptions(body),
             { type: 'message', text, attachmentIds: body.attachmentIds ?? [], replaces, webUrl });

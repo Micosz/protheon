@@ -17,7 +17,7 @@ import { isExtraUsageNotice, quotaLimitReason } from './quota-guard.ts';
 import { deniedRequestKeys, expireChatRequests, extractRequests, saveRequests, type RawDenial } from './requests.ts';
 import { useSkills } from './skills.ts';
 import type { Snapshots } from './snapshot.ts';
-import { readWebPage, webRequest, type ReadWebPage } from './web-page.ts';
+import { autoWebRequest, readWebPage, webRequest, type ReadWebPage } from './web-page.ts';
 import { overlaps, recheckWorkspace, type WorkspaceRules } from './workspace.ts';
 
 export type RunEvent = { id: number; chatId: string; runId: string; type: string; payload: unknown; createdAt: number };
@@ -371,7 +371,7 @@ export function createRunner(options: {
       promptSeq = last.prompt_seq;
       if (last.origin === 'user' && !last.unattended && row.role === 'chat') {
         const text = db.get<{ text: string }>('SELECT text FROM messages WHERE chat_id = ? AND seq = ?', chatId, promptSeq)?.text;
-        if (text) webUrl = webRequest(text);
+        if (text) webUrl = webRequest(text) ?? (agentName === 'claude' && row.network ? autoWebRequest(text) : undefined);
       }
     }
     if (webUrl !== undefined && (!webUrl || agentName !== 'claude' || row.role !== 'chat' || !row.network)) {
