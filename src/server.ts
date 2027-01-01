@@ -2,7 +2,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync } from 'node:fs';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { join } from 'node:path';
+import { extname, join } from 'node:path';
 import { isUtf8 } from 'node:buffer';
 import { agentNames, type AgentModel, type AgentName, type Agents, type AgentStatus } from './agent.ts';
 import { createAttachments } from './attachments.ts';
@@ -12,7 +12,7 @@ import { applyCopyChanges, inspectCopy, MergeConflictError, removeFolderCopy, un
 import { openDb } from './db.ts';
 import { AppError } from './errors.ts';
 import { exportChatMarkdown, exportDisposition } from './export.ts';
-import { fileExistsInside, listFiles, readFileInside } from './files.ts';
+import { fileExistsInside, listFiles, MAX_PDF, readFileInside } from './files.ts';
 import { forkChat } from './fork.ts';
 import { copyRepository, readRepository } from './github.ts';
 import { createLease } from './lease.ts';
@@ -73,6 +73,8 @@ const headers = {
 };
 /** A page made by an agent. It gets an origin of its own, so it cannot use Protheon, and no way to load or send anything. */
 const previewPolicy = "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; base-uri 'none'; form-action 'none'; frame-ancestors 'self'";
+/** A PDF viewed beside the chat inside Protheon.app. WebKit refuses PDFs in a sandboxed iframe; CSP blocks scripts and network. */
+const pdfPolicy = "default-src 'none'; frame-ancestors 'self'";
 const looks: Record<string, string[]> = { theme: ['light', 'dark', 'auto'], sidebar: ['open', 'closed'], figure: ['cloud', 'grass'] }; // The first is the default.
 const files: Record<string, [string, string]> = {
   '/': ['index.html', 'text/html; charset=utf-8'],
@@ -842,10 +844,25 @@ export async function startServer(options: ServerOptions) {
         if (type) return void res.writeHead(200, { 'Content-Type': type }).end(data);
         return reply(200, { text: isUtf8(data) && !data.includes(0) ? data.toString('utf8') : null });
       }
-      case 'GET chats/:id/preview': {
-        const { data } = await readFileInside(activeWorkspaceOf(findChat(id!)), url.searchParams.get('path'));
-        const body = isUtf8(data) && !data.includes(0) ? injectPickerScript(data.toString('utf8')) : data;
-        return void res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Content-Security-Policy': previewPolicy }).end(body);
+      case 'GET chats/:id/preview':
+      case 'HEAD chats/:id/preview': {
+        const previewPath = url.searchParams.get('path');
+        const ext = extname(previewPath ?? '').toLowerCase();
+        if (ext === '.html' || ext === '.htm') {
+          const { data } = await readFileInside(activeWorkspaceOf(findChat(id!)), previewPath);
+          const body = isUtf8(data) && !data.includes(0) ? injectPickerScript(data.toString('utf8')) : data;
+          res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Content-Security-Policy': previewPolicy });
+          return void (req.method === 'HEAD' ? res.end() : res.end(body));
+        }
+        if (ext === '.pdf') {
+          const { data } = await readFileInside(activeWorkspaceOf(findChat(id!)), previewPath, MAX_PDF);
+          if (data.length < 5 || data.subarray(0, 5).toString('latin1') !== '%PDF-') {
+            throw new AppError(415, 'unsupported_file', "This kind of file can't be shown here. Open it in Finder.");
+          }
+          res.writeHead(200, { 'Content-Type': 'application/pdf', 'Content-Security-Policy': pdfPolicy });
+          return void (req.method === 'HEAD' ? res.end() : res.end(data));
+        }
+        throw new AppError(415, 'unsupported_file', "This kind of file can't be shown here. Open it in Finder.");
       }
       case 'GET chats/:id/copy': {
         const chat = findChat(id!);
@@ -1178,7 +1195,7 @@ export async function startServer(options: ServerOptions) {
     }
     const cookies = (req.headers.cookie ?? '').split(/;\s*/);
     if (!cookies.includes(`samut_${port}=${session}`)) throw new AppError(401, 'no_session', 'Open Protheon again from Terminal');
-    if (req.method !== 'GET' && req.headers.origin !== origin) throw new AppError(403, 'bad_origin', 'The request came from another web page');
+    if (req.method !== 'GET' && req.method !== 'HEAD' && req.headers.origin !== origin) throw new AppError(403, 'bad_origin', 'The request came from another web page');
     if (!ready) throw new AppError(503, 'starting', 'Protheon is starting');
     if (!url.pathname.startsWith('/api/')) throw new AppError(404, 'not_found', 'This page was not found');
     await api(req, res, url);
