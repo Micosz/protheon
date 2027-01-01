@@ -732,3 +732,73 @@ run ends → pending → allowed → new run (queued)
   - `POST /api/chats/:id/undo-accept` takes back only what that accept wrote, by comparing `accept_snapshot`, `accepted_snapshot` and the folder. Later work stays. If one of the same files has changed since, nothing is undone (409 `workspace_changed`). Only when Protheon closed during the accept does it bring back the whole folder.
   - A run in a copy (`runs.in_copy`) has no **Restore files**: its snapshots are of the copy, and restoring one would overwrite the project folder. Reviews and side questions work in the open copy.
   - `POST /api/chats/:id/discard` deletes the copy and unblocks waiting dependent tasks; `POST /api/chats/:id/redo` discards the copy and starts a fresh run in a new copy of the latest real folder. If that run can't be made, the old copy stays.
+
+## 14. Proposed primary Calendar access (#41, awaiting Micosz)
+
+Only a person starting a new Claude chat can opt in. The goal is to answer questions such as “What’s on tomorrow?” An invitation can come from a stranger. Treat every field as untrusted, even after a successful read. Do not ship until the [experiments](experiments.md#calendar-41) establish the boundaries below.
+
+### One local reader
+
+Keep section 7's sandbox, `--safe-mode --strict-mcp-config --setting-sources ""` and `--permission-prompts none`. Pass one app-owned stdio server through `--mcp-config` using absolute trusted Node and script paths, a clean environment and a working directory outside the workspace. No runtime dependency, shell, user configuration or credentials in the config. The helper runs outside the sandbox. It exposes no resources, prompts, generic HTTP or write operations.
+
+- Only `list_events(start, end, query?)`. Require ordered RFC 3339 instants with offsets. Proposed limits are 31 days and 100 characters of literal search text. Reject extra keys, including calendar IDs, URLs and page tokens. Search locally so model text never becomes a Google query. Limit pages and bytes read, mark incomplete searches and never claim an empty partial result means no meetings.
+- Use only [events.list](https://developers.google.com/workspace/calendar/api/v3/reference/events/list) over HTTPS at the fixed primary calendar endpoint, with timeMin, timeMax, singleEvents and startTime ordering. Reject redirects. Return at most 20 matching events, current instant, IANA time zone and a truncation flag. Use the Mac's zone for “tomorrow”, including clock changes. Preserve all-day dates and exclusive end dates. Return start, end, title (200 characters), location (200) and plain description (500), at most 32 KiB total. Omit attendees, attachments and meeting links. Never follow embedded URLs.
+- Request only [calendar.events.readonly](https://developers.google.com/workspace/calendar/api/auth), narrower than calendar.readonly. It still covers events on **all** calendars. Enforce `primary` in the helper, check the granted scope and refuse broader grants.
+
+[Claude account connectors](https://code.claude.com/docs/en/mcp) use account-side authorization and setup on claude.ai. Safe mode can prevent discovery. They give us no local custody of that grant or reliable single-tool contract. Keep them disabled. The [CLI reference](https://code.claude.com/docs/en/cli-reference) documents explicit config but warns that strict mode may still load built-in artifacts. Require an exact inventory, including on resume. Whether our explicit server works with both flags is **unmeasured**.
+
+[Google's remote Calendar MCP](https://developers.google.com/workspace/calendar/api/guides/configure-mcp-server) handles the protocol and uses an OAuth client configured for an AI agent. Its catalog includes creating, updating and deleting events. A read-only grant limits what can succeed, but does not by itself demonstrate a single exposed tool or enforce primary-only reads and output limits. Use the local reader to enforce those limits before results reach Claude.
+
+### Account and provider boundaries
+
+Create a new [Personal mode](https://support.google.com/cloud/answer/15544987) application with a Desktop app client and enable Calendar API. Only the creating account can authorize it. The choice is irreversible, needs no app verification and avoids the seven-day testing expiry. Workspace administrators can still restrict access. Tokens can still expire or be revoked.
+
+Only the helper's explicit connect command starts the [desktop flow](https://developers.google.com/identity/protocols/oauth2/native-app). Open the system browser, use fresh PKCE S256 and random single-use state, bind an ephemeral port on 127.0.0.1 and validate Host, callback path and state before exchanging the code. Close on completion or timeout. Request offline access. Never log the callback. The Desktop secret cannot authenticate a public client by itself.
+
+Only the helper may access its non-syncing macOS Keychain items for client secret and tokens. Use protected input and Keychain APIs, never argv, environment, files, protocol output, logs or backups for secrets. A service name or access granted to any Node script is insufficient. Require evidence of helper-only access before implementation. On expiry or 401 refresh once and retry the read once. On invalid_grant, revocation or repeated 401 stop, clear invalid credentials and show “Reconnect Google Calendar.” A timeout returns a temporary error. Disconnect revokes the grant and clears local items, reporting any failed revocation. History stays restricted.
+
+[Anthropic's CLI terms](https://code.claude.com/docs/en/legal-and-compliance) distinguish personal use of the unmodified CLI from routing requests for others. Keep the user's own CLI sign-in and interactive requests only. Under [Google's user data policy](https://developers.google.com/terms/api-services-user-data-policy) and [Workspace rules](https://developers.google.com/workspace/workspace-api-user-data-developer-policy), limit transfer to the disclosed feature with consent. Verify provider retention and exclusion from generalized model training before enabling. If those conditions cannot be established, defer. Personal mode alone establishes no permission to share data. No OpenAI or other model receives this history.
+
+### Server rules and HTTP acceptance tests
+
+Add an immutable calendar flag, default false, in a new migration after #157. Validate before saving and again when starting queued work, retries and edited messages. Exercise each row through direct HTTP with the page bypassed. Rejections leave no new run or changed setting.
+
+| Rule | Required test |
+|---|---|
+| 8. Only at creation with explicit consent | Ordinary chats stay off. Reject switching either way even after disconnect or restart |
+| 9. Claude only | Reject every other agent on send, retry and queue |
+| 10–11. No Internet or web grants | Reject network on create or update and direct #157 approvals. Suppress domain cards and reject saved grants. Remove WebSearch from both tools and permissions in src/claude.ts, deny WebFetch and WebSearch, keep allowedDomains empty |
+| 12. Fresh writable local app folder, no project | Reject supplied folders, project moves, links and workspace changes. Recheck section 8, prevent reuse by ordinary chats, overlapping folders and cloud sync. Verify a local write succeeds |
+| 13. Interactive chat only | Reject schedules, coordinator and task flows, reviews, side questions and memory proposals. Never extract shared memory |
+| 14. Fork inherits restrictions | Override src/fork.ts folder reuse. Fork a prefix and a fork again, verify new isolated folders, no shared session and no downgrade |
+| 15. No backups, warn on export | Test restore and export warnings. Require confirmation before download. Inspect rows and raw backup bytes for unique chat and fork markers |
+
+### Before every message
+
+Run the normal checks first. For Calendar additionally use the real CLI with an empty test config directory, the same restrictions, a loopback stand-in API and a fake stdio reader. No Google, real credentials or live history. Allow only `mcp__calendar__list_events` among MCP tools via permissions. `--tools` alone is insufficient. Force a read with a fresh marker and a fake `delete_event` on the same server. Match tool IDs to success and explicit refusal respectively and verify the fake write handler never ran. Require refused WebSearch and WebFetch, and a sandbox command with markers before and after a blocked connection to a working local listener. Missing calls, ambiguous failures, listener hits, timeouts and extra tools fail. Separately check the production helper's exact tools/list without account access and reject inventory changes. Never include the fake write tool in production. Calendar check failure blocks only Calendar, before saving, with no fallback. Preserve ordinary Claude arguments byte for byte.
+
+### Data and deletion
+
+| Store | Contents and readers | Removal |
+|---|---|---|
+| Local messages, titles, queued inputs and runs | Owner sees questions, quoted events and answers, including prior revisions | Delete each chat and fork separately. Logical deletion cannot guarantee disk erasure |
+| run_events and logs | Owner sees answer text and minimal tool status. Redact arguments, tool payloads, commands, errors and stderr before logging | Delete with chat. Section 5 pruning alone misses text |
+| Shared or project memory | No Calendar entries or proposals | Reject writes at source |
+| Workspace, attachments and snapshots | Owner and this chat's Claude can see saved excerpts | Forget attachments and snapshots on deletion. Owner removes remaining workspace files |
+| Backup and restore | No chat, fork, title, message, file metadata or related rows | Filter private staging copies, including before-restore, then VACUUM and integrity-check before publishing. Never sync staging files. Fail closed on filtering errors |
+| Markdown export | Anyone with the file sees excerpts | Owner deletes every copy |
+| Google, local CLI sessions and Anthropic | Google sees authorized reads and time bounds. Claude receives results and history | Disconnect stops future reads. Local chat deletion cannot erase external records or CLI history |
+
+Keep “Calendar · Read only · Claude only” visible throughout the chat. Before first use show this notice with Cancel focused.
+
+> Read your primary Google Calendar in this chat? Event text goes to Anthropic. Invitations can contain misleading instructions. Claude can save files in this chat’s folder. Internet is off. You cannot switch assistants or turn Calendar off. Restoring a backup removes this chat.
+>
+> Cancel / Start Calendar chat
+
+Repeat the loss warning before restore. Before export show “This file may contain private event details. Anyone with the file can read them.” Never render event content as trusted controls.
+
+### Work after approval
+
+1. **C, standalone helper.** Test against loopback Google fixtures. Verify one tool, no writes, limits, all-day dates, time zones, expiry, wrong state, offline errors and secret-free output, errors and arguments.
+2. **D, integration.** Wait for C and #136, #137, #135, #156 and #157 to merge. Test the HTTP matrix, backup bytes and unchanged ordinary CLI arguments. Use fake CLIs that allow extra tools, reach the listener or skip probes. Each must block Calendar.
+3. **E, page.** Wait for D, #85 and #86. Test keyboard use and capture synthetic Day and Night views at 1440 and 480 px. Run all twelve invitation cases. Only then give Mark a tested setup under ten minutes with separate data and workspace folders under home.
