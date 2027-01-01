@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { test } from 'node:test';
-import { MAX_OFFICE_PREVIEW, officePreviewPolicy, type OfficePreviewConverter } from '../src/office-preview.ts';
+import { createOfficePreviewer, MAX_OFFICE_PREVIEW, officePreviewPolicy, type OfficePreviewConverter } from '../src/office-preview.ts';
 import { start } from './helper.ts';
 
 const fakeZip = Buffer.from([0x50, 0x4b, 0x03, 0x04, 0x14, 0x00, 0x00, 0x00]);
@@ -127,4 +127,27 @@ test('Office preview rejects fake files, symlinks, >20MB files, and converter er
   assert.equal(brokenRes.status, 422);
   assert.equal(converterCalls, 1);
   assert.equal(existsSync(lastTempDir), false);
+});
+
+test('Office preview skips a cancelled conversion waiting behind another request', async () => {
+  const started = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  let calls = 0;
+  const preview = createOfficePreviewer(async (_input, outDir) => {
+    calls++;
+    started.resolve();
+    await release.promise;
+    const bundle = join(outDir, 'fixture.qlpreview');
+    mkdirSync(bundle);
+    writeFileSync(join(bundle, 'Preview.html'), '<p>Fixture</p>');
+  });
+  const first = preview.convert('.docx', fakeZip, 'first');
+  await started.promise;
+  const controller = new AbortController();
+  const second = preview.convert('.docx', fakeZip, 'second', controller.signal);
+  controller.abort();
+  release.resolve();
+  await assert.rejects(second, { code: 'aborted' });
+  await first;
+  assert.equal(calls, 1);
 });

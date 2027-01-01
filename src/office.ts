@@ -25,13 +25,13 @@ export function officeSourcePath(): string {
  */
 export function findOfficeTools(dataDir: string): OfficeTools | null {
   const dir = join(dataDir, officeFolderName());
-  const modules = join(dir, 'node_modules');
-  try {
-    if (!existsSync(modules) || !statSync(modules).isDirectory()) return null;
-    return { dir: realpathSync.native(dir), nodePath: realpathSync.native(process.execPath) };
-  } catch {
-    return null;
+  for (const candidate of [dir, dir + '.previous']) {
+    try {
+      if (!statSync(join(candidate, 'node_modules')).isDirectory()) continue;
+      return { dir: realpathSync.native(candidate), nodePath: realpathSync.native(process.execPath) };
+    } catch {}
   }
+  return null;
 }
 
 /** Short prompt addition when Office tools are installed; empty string when absent. */
