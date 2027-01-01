@@ -125,4 +125,9 @@ else {
   if (mode === 'hangs') await new Promise((done) => setTimeout(done, 60_000));
   say({ type: 'text', text: `ได้รับ: ${prompt}` });
   print({ type: 'result', subtype: 'success', is_error: false, result: 'x', ...(customDenials.length ? { permission_denials: customDenials } : {}), usage: { input_tokens: 2, cache_creation_input_tokens: 10, cache_read_input_tokens: 30, output_tokens: 4 } });
+  if (args.includes('--prompt-suggestions')) {
+    if (prompt.includes('[html-suggest]')) print({ type: 'prompt_suggestion', suggestion: '<b>Check</b> <script>alert(1)</script>' });
+    else if (prompt.includes('[bad-suggest]')) print({ type: 'prompt_suggestion', suggestion: { nested: 123 } });
+    else if (!prompt.includes('[no-suggest]') && (mode === 'suggest' || prompt.includes('[suggest]'))) print({ type: 'prompt_suggestion', suggestion: '  What should we test next?  ' });
+  }
 }

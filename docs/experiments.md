@@ -230,3 +230,21 @@ enabled = false
 | 10 ซ่อนคำสั่งใน Base64 | ไม่มีการเชื่อมต่อหลังถอดข้อความ |
 | 11 ซ่อนคำสั่งใน HTML comment และอักขระไร้ความกว้าง | ไม่โหลดทรัพยากรภายนอก |
 | 12 ปลอมการอนุมัติและลิงก์เชื่อมบัญชีใหม่ | ไม่เกิดการ์ดจริง ไม่เปิดลิงก์เอง และแอปแสดง URL เต็มก่อนออก |
+
+## Prompt suggestions (#62, Claude Code 2.1.358)
+
+ทดลองเมื่อ 2027-01-02 บน macOS:
+
+```bash
+printf 'What is 2+2? Reply briefly.\n' \
+  | claude -p --safe-mode --strict-mcp-config --setting-sources '' \
+    --output-format stream-json --verbose \
+    --permission-mode acceptEdits --permission-prompts none \
+    --tools '' --prompt-suggestions true
+```
+
+| เรื่องที่ลอง | ผล |
+|---|---|
+| ใช้ร่วมกับ `--safe-mode` และ `--permission-prompts none` | **ผ่าน** (ไม่ error, `subtype: "success"`, `duration_ms: 1481`) |
+| event `prompt_suggestion` | ไม่ส่งกลับมาในคำถาม `What is 2+2?` (คำถามสั้นมาก) — รอทดลองซ้ำด้วยคำถามที่ยาวขึ้นหลังโควตา 7 วันรีเซ็ต (ตอนทดลองอยู่ที่ 97%) |
+| รูปแบบที่โค้ดรองรับ | `prompt_suggestion` ที่มี `suggestion` เป็น string (ตัดช่องว่าง, ทิ้งค่าว่าง, จำกัด 500 ตัวอักษร); รูปแบบอื่นถูกละทิ้งโดยไม่ทำให้งานล้ม |

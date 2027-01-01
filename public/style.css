@@ -444,6 +444,8 @@ article > footer { display: flex; flex-wrap: wrap; align-items: center; gap: 4px
 article:not(.user) > footer { margin: 18px 0 0; padding-top: 10px; border-top: 1px dashed var(--rule); }
 article:not(.user) > footer > button:first-child { margin-left: -8px; }
 article > footer small { margin-left: auto; color: var(--faint); font-size: .8rem; font-variant-numeric: tabular-nums; }
+.suggestion { justify-self: start; max-width: 100%; margin-top: 8px; padding: 6px 12px; border: 1px solid var(--rule); border-radius: 99px; background: var(--soft); color: var(--ink); font-size: .9rem; text-align: left; overflow-wrap: anywhere; transition: border-color .2s var(--ease-silk), background-color .2s var(--ease-silk); }
+.suggestion:hover { border-color: var(--water); background: var(--ground); }
 
 /* Words in the open chat */
 .pane-find { position: absolute; z-index: 3; right: 36px; top: 64px; display: flex; align-items: center; gap: 2px; padding: 5px; background: var(--ground); border: 1px solid var(--rule); border-radius: 99px; box-shadow: 0 12px 36px var(--shade); transition: opacity .28s var(--ease-silk), translate .34s var(--ease-spring), scale .34s var(--ease-spring), box-shadow .28s var(--ease-silk); }
