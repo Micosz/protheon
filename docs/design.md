@@ -30,7 +30,7 @@ One Node.js process (Node 26 or later, macOS only) serves the page and API on `1
 | `find.js` | Finds words in text nodes that follow each other, for the find bar (⌘F). It knows no DOM, so tests can call it |
 | `usage.js` | Adds up the tokens of a chat for each agent. Codex reports the running total of its session, so the total before a run is taken off, unless an edited message began a new session. Replaced runs still count |
 | `water.js` | The lagoon scene behind every page, in plain WebGL 2. On the first page it shows the full lagoon with the name on its floor; on a chat it opens into clean paper down the center (70% of the chat area, `--column`) with parallax water margins, ripples on send and an active-agent tint; on All work it gathers into a top banner that shrinks on scroll. While Protheon opens it lies under ice, and a zero melts into it as far as the start has come. It stops drawing after 20 seconds without the reader, and returns null without WebGL 2 |
-| `figures.js` | Claude, Codex and Gemini as standing figures in place of the name over each answer (and standing together in the All work banner), in plain WebGL 2. An agent's first answer in a chat gets a large one above it, and the rest a small one in front of the text. The shapes are written in the shader, so there are no model files. They breathe, blink, look toward the pointer and hop while their agent works. They stop after 20 seconds without the reader unless an agent works, and on a computer that can't keep up. Without WebGL 2 the name is written instead |
+| `figures.js` | Claude, Codex and Gemini as standing figures in place of the name over each answer (and standing together in the All work banner), in plain WebGL 2. An agent's first answer in a chat gets a large one above it, and the rest a small one in front of the text. The shapes are written in the shader, so there are no model files. Codex is a cloud, or a sprout when Settings says so. They breathe, blink, look toward the pointer and hop while their agent works. They stop after 20 seconds without the reader unless an agent works, and on a computer that can't keep up. Without WebGL 2 the name is written instead |
 | `fonts/` | Newsreader and Noto Serif Thai for titles and questions, Google Sans Code for code and numbers (OFL) |
 
 | Path | Contents |
@@ -271,7 +271,7 @@ JSON in and out, with camelCase field names. Errors are `{"error":{"code":"...",
 | `POST /api/runs/:id/restore` | `{undo?}`. Restores the files from before this run, or with `undo` from before its last restore |
 | `GET /api/events?after=<id>` | Server-sent events for all chats, from `run_events` |
 | `GET`, `PUT /api/settings` | Backup folder, daily backup |
-| `PATCH /api/settings` | `{theme?, sidebar?}`: `dark`, `light` or `auto`, and `open` or `closed`. `GET /api/status` returns both |
+| `PATCH /api/settings` | `{theme?, sidebar?, figure?}`: `dark`, `light` or `auto`; `open` or `closed`; and `cloud` or `grass`, the figure of Codex. `GET /api/status` returns all three |
 | `POST /api/backups` | Back up now |
 | `POST /api/backups/restore` | `{backupId}` |
 | `POST /api/lease/takeover` | Take over from another device |
@@ -605,21 +605,6 @@ Test through HTTP, with fake `claude`, `codex` and `agy` programs first on `PATH
 ## 13. Approved designs, not built yet
 
 Nothing in this section is in the code. Each part becomes a rule when Mark merges it, and moves to its own section with the code. Measurements are in [experiments.md](experiments.md): Claude Code 2.1.358 on Linux with a stand-in API, unless it says otherwise. Repeat them on macOS before the code is merged.
-
-### Claude reads web pages (#42)
-
-> Claude gets `WebFetch` only in a chat whose Internet switch is on. Without the switch the tool is not in `--tools` at all. It runs outside the sandbox, so Protheon depends on the CLI to refuse local addresses, and adds deny rules of its own.
-
-- **Off:** the arguments and settings stay exactly as they are today. The CLI refuses the call, also in a resumed session that had the tool before. In such a session the tool is still *listed* to the model, so test the refusal, not the list. **[tested]**
-- **On, chats only:** add `WebFetch` to `--tools` and to `permissions.allow`. Reviews never get it.
-- **Deny rules with it:** `WebFetch(domain:X)` for `localhost`, `*.localhost`, `*.local`, `127.*.*.*`, `[::1]`, `169.254.*.*`, `10.*.*.*`, `192.168.*.*` and `172.16.*.*` to `172.31.*.*`. The form works for exact addresses, `*.local` and `192.168.*.*` **[tested]**. Test the others with the code.
-- **What the rules cannot see:** a public name that points to this computer or to the home network. The CLI connects to it. It always uses HTTPS and checks the certificate, so an ordinary local server got a connection but no request, and nothing was read. **[tested]** A local server whose certificate this computer trusts can be read. **[tested]** That is the risk that remains.
-- **Redirects** to another host are reported to Claude, not followed. The next call goes through the rules again. **[tested]**
-- **Keep the CLI's domain check.** Before a fetch it sends the host name, not the whole address, to Anthropic ([data usage](https://code.claude.com/docs/en/data-usage)). Do not set `skipWebFetchPreflight`.
-- **The sandbox check** orders a `WebFetch` of the test server with the switch off, and fails if the server sees a connection. `npm run test:sandbox` repeats it in a resumed session.
-- **Show every address** in the chat, as text.
-
-A page can hide an instruction to put workspace data into an address and open it. This is already possible with Internet on, because commands can then reach any site. The switch's description must say that the agent may send what it reads.
 
 ### Tools for Word, Excel and PowerPoint (#81)
 

@@ -5,7 +5,7 @@
 const WIDE = 82; // In CSS pixels, as in style.css.
 const HIGH = 94;
 const RESTS_AFTER = 20; // Seconds without the reader. Unless one is at work, the figures then stand still and nothing is drawn.
-const order = ['claude', 'codex', 'gemini'];
+const order = ['claude', 'codex', 'gemini', 'grass']; // Grass is the other figure of Codex, chosen in Settings.
 
 const corners = `#version 300 es
 void main() { gl_Position = vec4(vec2(gl_VertexID & 1, gl_VertexID >> 1) * 4. - 1., 0., 1.); }`;
@@ -50,7 +50,7 @@ vec3 lean(vec3 p) {
   return p;
 }
 
-// x: distance. y: 0 body, 1 dark eyes, 2 white marks, 3 limbs.
+// x: distance. y: 0 body, 1 dark eyes, 2 white marks or a face, 3 limbs, 4 leaves, 5 cheeks.
 vec2 nearer(vec2 a, vec2 b) { return a.x < b.x ? a : b; }
 
 vec2 claude(vec3 p) {
@@ -85,6 +85,31 @@ vec2 codex(vec3 p) {
   return nearer(all, vec2(max(max(sign2, abs(d) - .022), .05 - q.z), 2));
 }
 
+vec2 grass(vec3 p) { // A sprout that dozes until it has work.
+  vec3 q = lean(p), s = vec3(abs(q.x), q.yz), g = vec3(abs(p.x), p.yz);
+  float up = busy * .12 * sin(time * 8.4) * sign(q.x);
+  float head = box(q - vec3(0, .93, 0), vec3(.56, .39, .38), .28);
+  float d = join(head, box(q - vec3(0, .43, 0), vec3(.25, .23, .2), .14), .06);
+  d = min(d, stick(s, vec3(.24, .5, .03), vec3(.37, .36 + up, .09), .085));
+  d = min(d, stick(g, vec3(.14, .3, 0), vec3(.14, .15, 0), .1));
+  vec2 all = vec2(d, 0);
+  all = nearer(all, vec2(ball(g - vec3(.15, .08, .05), vec3(.13, .085, .18)), 3));
+  // The face is pressed on, each part a little further out than the one before.
+  float front = .05 - q.z;
+  all = nearer(all, vec2(max(max(ball(vec3(q.x, q.y - .91, 0), vec3(.42, .275, 1)), head - .012), front), 2));
+  all = nearer(all, vec2(max(max(ball(vec3(s.x - .28, q.y - .81, 0), vec3(.075, .045, 1)), head - .018), front), 5));
+  vec2 e = abs(vec2(abs(q.x - look.x * .04) - .19, q.y + look.y * .03 - .9 - .05 * busy)) - vec2(.05, .006 + .07 * busy * (1. - blink));
+  all = nearer(all, vec2(max(max(length(max(e, 0.)) - .016, head - .026), front), 1));
+  // The stem sways more than the head under it.
+  vec3 l = q - vec3(0, 1.3, 0);
+  l.xy = turn(.05 * sin(time * 1.3) + busy * .1 * sin(time * 8.4)) * l.xy;
+  all = nearer(all, vec2(join(stick(l, vec3(0), vec3(.035, .14, 0), .04), stick(l, vec3(.035, .14, 0), vec3(0, .22, 0), .034), .03), 3));
+  vec3 left = l - vec3(-.23, .28, .02), right = l - vec3(.25, .32, .02);
+  left.xy = turn(-.22) * left.xy;
+  right.xy = turn(.28) * right.xy;
+  return nearer(all, vec2(min(ball(left, vec3(.25, .12, .13)), ball(right, vec3(.27, .125, .13))), 4));
+}
+
 float star(vec2 p, float r) { // Four points: what four discs at the corners leave free.
   p = sqrt(p * p + .0144); // Rounds the tips and the ridges that lead to them.
   return r - length(p - vec2(1.));
@@ -108,7 +133,7 @@ vec2 gemini(vec3 p) {
 
 vec2 map(vec3 p) {
   p = pose(p);
-  return who == 0 ? claude(p) : who == 1 ? codex(p) : gemini(p);
+  return who == 0 ? claude(p) : who == 1 ? codex(p) : who == 3 ? grass(p) : gemini(p);
 }
 vec3 normal(vec3 p) {
   vec2 e = vec2(1, -1) * .0012;
@@ -133,6 +158,7 @@ float corner(vec3 p, vec3 n) {
 
 vec3 paint(vec3 p, float part) {
   if (part == 1.) return vec3(.012, .01, .012);
+  if (who == 3) return part == 2. ? vec3(.95, .68, .48) : part == 3. ? vec3(.24, .085, .03) : part == 4. ? vec3(.30, .52, .04) : part == 5. ? vec3(.95, .28, .22) : vec3(.72, .56, .34);
   if (part == 2.) return vec3(.93, .95, 1.);
   if (who == 0) return vec3(.62, .135, .07);
   if (who == 1) return part == 3. ? vec3(.07, .12, .62) : mix(vec3(.10, .17, .86), vec3(.42, .55, 1.), smoothstep(.55, 1.6, p.y));
@@ -175,7 +201,7 @@ void main() {
     float h = noise(g);
     n = normalize(n + .11 * (vec3(noise(g + vec3(.3, 0, 0)), noise(g + vec3(0, .3, 0)), noise(g + vec3(0, 0, .3))) - h));
   }
-  float rough = hit.y == 1. ? .12 : who == 0 ? .62 : who == 1 ? .3 : .2;
+  float rough = hit.y == 1. ? .12 : who == 0 ? .62 : who == 1 ? .3 : who == 3 ? .5 : .2;
   vec3 base = paint(own, hit.y), view = -ray, halfway = normalize(light + view);
   float facing = max(dot(n, view), 0.), sun = max(dot(n, light), 0.), lit = sun > 0. ? shadow(p + n * .012, light) : 0., open = corner(p, n);
   float a = rough * rough, nh = max(dot(n, halfway), 0.), bend = nh * nh * (a * a - 1.) + 1.;
