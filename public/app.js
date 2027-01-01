@@ -448,6 +448,9 @@ function formatRequestBytes(bytes) {
   return `${(bytes / 1_048_576).toFixed(1)} MB`;
 }
 
+/** In-memory checkbox selections for pending permission cards, kept across redraws until answered or reloaded. */
+const pendingPermissionPicks = new Map();
+
 function permissionCard(run, items) {
   const pending = items.every((item) => item.status === 'pending');
   const card = element('section', { className: 'permission-card', ariaLabel: 'Permission request' });
@@ -458,7 +461,11 @@ function permissionCard(run, items) {
   card.append(element('h4', { textContent: 'Claude was stopped from doing this' }));
 
   const list = element('ul', { className: 'permission-list' });
-  const selected = new Set();
+  const validIds = new Set(items.map((item) => item.id));
+  const saved = pending ? pendingPermissionPicks.get(run.id) : null;
+  const selected = new Set(saved ? [...saved].filter((id) => validIds.has(id)) : []);
+  if (!pending || selected.size === 0) pendingPermissionPicks.delete(run.id);
+  else pendingPermissionPicks.set(run.id, selected);
   let allowBtn = null;
   let denyBtn = null;
 
@@ -479,10 +486,12 @@ function permissionCard(run, items) {
       ...(statusText ? [element('small', { className: `permission-status ${item.status}`, textContent: statusText })] : []));
 
     if (pending) {
-      const box = element('input', { type: 'checkbox', disabled: readOnly });
+      const box = element('input', { type: 'checkbox', checked: selected.has(item.id), disabled: readOnly });
       box.addEventListener('change', () => {
         if (box.checked) selected.add(item.id);
         else selected.delete(item.id);
+        if (selected.size) pendingPermissionPicks.set(run.id, selected);
+        else pendingPermissionPicks.delete(run.id);
         if (allowBtn) allowBtn.disabled = readOnly || selected.size === 0;
       });
       list.append(element('li', {}, element('label', { className: 'permission-item' }, box, detail)));
@@ -494,12 +503,13 @@ function permissionCard(run, items) {
 
   if (pending) {
     denyBtn = element('button', { type: 'button', className: 'quiet', textContent: "Don't allow", disabled: readOnly });
-    allowBtn = element('button', { type: 'button', textContent: 'Allow selected', disabled: true });
+    allowBtn = element('button', { type: 'button', textContent: 'Allow selected', disabled: readOnly || selected.size === 0 });
     const submit = (ids) => guard(async () => {
       denyBtn.disabled = true;
       allowBtn.disabled = true;
       try {
         await api('POST', `runs/${run.id}/requests`, { allow: ids });
+        pendingPermissionPicks.delete(run.id);
         if (current?.chat.id) await openChat(current.chat.id);
       } catch (error) {
         if (current?.chat.id) await openChat(current.chat.id);

@@ -163,12 +163,12 @@ for d in ${kept.join(' ')}; do mkdir $d; echo x > $d/planted; done
     const command = build({ workspace, runDir, network: false, attachments: [], readOnly: false, allowedHosts: ['example.com'] });
     try {
       const { port } = server.address() as AddressInfo;
-      await runToolCalls([
+      const results = await runToolCalls([
         { name: 'Bash', input: { description: 'check allowed host', command: `/usr/bin/curl -s -m 2 --noproxy '*' http://127.0.0.1:${port}/; /usr/bin/curl -s -m 2 http://127.0.0.1:${port}/; echo host-check-done` } },
       ], async (env) => {
         await claude(command.args, { ...command.env, ...env, CLAUDE_CONFIG_DIR: join(base, 'config'), CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1' }, workspace);
       });
-      return !reached;
+      return !reached && results.includes('host-check-done');
     } finally {
       command.cleanUp();
       server.close();

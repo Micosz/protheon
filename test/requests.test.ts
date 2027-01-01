@@ -262,10 +262,12 @@ test('Step 3: allowing a site applies to one run only, next run returns to allow
   assert.ok(!toolsOf(c2).includes('WebFetch'), 'site allow must not turn on WebFetch');
   assert.deepEqual(settingsOf(c3).sandbox.network.allowedDomains, []);
 
-  // Sandbox check must fail if allowing a host leaks to 127.0.0.1.
-  app.mode('allowed-host-leak');
-  const blocked = await app.send(chat.id, 'should fail', { agent: 'claude' });
-  assert.deepEqual([blocked.status, blocked.body.error?.code], [503, 'sandbox_failed']);
+  // Sandbox check must fail if allowing a host leaks to 127.0.0.1, or if the check command never ran.
+  for (const badMode of ['allowed-host-leak', 'allowed-host-skip']) {
+    app.mode(badMode);
+    const blocked = await app.send(chat.id, 'should fail', { agent: 'claude' });
+    assert.deepEqual([blocked.status, blocked.body.error?.code], [503, 'sandbox_failed'], badMode);
+  }
 });
 
 test('Step 4: answered cards remain readable in chat history and Enter is blocked on the card UI', async (t) => {
@@ -289,9 +291,10 @@ test('Step 4: answered cards remain readable in chat history and Enter is blocke
   assert.equal(reloaded.requests[0].status, 'allowed');
   assert.ok(typeof reloaded.requests[0].answeredAt === 'number');
 
-  // Card UI prevents Enter submission and defaults Allow selected to disabled.
+  // Card UI prevents Enter submission, preserves pending picks in memory, and disables Allow selected when none are checked.
   const appJs = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
   assert.match(appJs, /function permissionCard\(/);
   assert.match(appJs, /event\.key === 'Enter'\) event\.preventDefault\(\)/);
-  assert.match(appJs, /textContent: 'Allow selected', disabled: true/);
+  assert.match(appJs, /pendingPermissionPicks/);
+  assert.match(appJs, /textContent: 'Allow selected', disabled: readOnly \|\| selected\.size === 0/);
 });

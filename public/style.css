@@ -760,9 +760,9 @@ input[type=radio], input[type=checkbox] { accent-color: var(--water); }
 .permission-card {
   margin: 14px 0 8px;
   padding: 14px 16px;
-  border: 1px solid var(--line);
-  border-radius: var(--radius);
-  background: var(--surface);
+  border: 1px solid var(--rule);
+  border-radius: 12px;
+  background: var(--soft);
 }
 .permission-card h4 {
   margin: 0 0 10px;
@@ -795,15 +795,15 @@ input[type=radio], input[type=checkbox] { accent-color: var(--water); }
   word-break: break-all;
 }
 .permission-item-body small {
-  color: var(--muted);
+  color: var(--faint);
   font-size: 0.82rem;
 }
-.permission-status.allowed { color: var(--ok, #1b7f4b); }
-.permission-status.denied, .permission-status.expired { color: var(--muted); }
+.permission-status.allowed { color: var(--tip); }
+.permission-status.denied, .permission-status.expired { color: var(--faint); }
 .permission-actions {
   margin-top: 12px;
   padding-top: 10px;
-  border-top: 1px solid var(--line);
+  border-top: 1px solid var(--rule);
   display: flex;
   align-items: center;
   justify-content: space-between;

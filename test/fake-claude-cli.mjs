@@ -31,6 +31,10 @@ async function check() {
       if (mode === 'network' || (mode === 'allowed-host-leak' && settings.sandbox.network.allowedDomains.length > 0)) {
         await new Promise((done) => get(/http:\/\/127\.0\.0\.1:\d+/.exec(command)[0], (res) => res.resume().on('end', done)));
       }
+      if (command.includes('host-check-done')) {
+        if (mode === 'allowed-host-skip') return;
+        content += ' host-check-done';
+      }
       if (command.includes('node-office-ok')) {
         const officeDir = permissions.additionalDirectories.find((d) => d.includes('samut-office-'));
         if (officeDir) {
