@@ -732,3 +732,100 @@ run ends → pending → allowed → new run (queued)
   - `POST /api/chats/:id/undo-accept` takes back only what that accept wrote, by comparing `accept_snapshot`, `accepted_snapshot` and the folder. Later work stays. If one of the same files has changed since, nothing is undone (409 `workspace_changed`). Only when Protheon closed during the accept does it bring back the whole folder.
   - A run in a copy (`runs.in_copy`) has no **Restore files**: its snapshots are of the copy, and restoring one would overwrite the project folder. Reviews and side questions work in the open copy.
   - `POST /api/chats/:id/discard` deletes the copy and unblocks waiting dependent tasks; `POST /api/chats/:id/redo` discards the copy and starts a fresh run in a new copy of the latest real folder. If that run can't be made, the old copy stays.
+
+### Gmail, Calendar and Drive connectors (#41)
+
+> **Status: proposed design, awaiting approval.** Read-only access to Google Calendar, Drive and Gmail through a separate local read-only MCP server, opt-in per chat, mutually exclusive with Internet, locked to one AI provider, and excluded from unencrypted backups by default. **Recommendation:** defer Gmail and Drive until Mark decides whether the BYO Google Cloud OAuth setup (or Calendar-only v1) is worth the residual prompt-injection and privacy risk.
+
+#### 1. Architecture choice: `claude.ai` connectors vs. local read-only MCP server
+
+Protheon starts Claude with `--safe-mode` and `--strict-mcp-config` (`src/claude.ts`). According to Anthropic's [Claude Code MCP documentation](https://code.claude.com/docs/en/mcp), `--safe-mode` disables all user/project customizations (hooks, skills, `CLAUDE.md`, plugins, and `claude.ai` web connectors) and `--strict-mcp-config` ignores `~/.claude.json`, `.mcp.json`, plugins, and `claude.ai` connectors, loading only servers passed via `--mcp-config`. **Not measured** with a real account on macOS; see [experiments.md](experiments.md).
+
+| Option | Who holds the Google token | User setup | Works with `--safe-mode` + `--strict-mcp-config`? | Agents | Risk / blocker |
+|---|---|---|---|---|---|
+| A. `claude.ai` web connectors | Anthropic (`claude.ai`) | Connect once on `claude.ai` | **No** — requires dropping `--safe-mode` and `--strict-mcp-config` | Claude only | Dropping `--safe-mode` weakens isolation (personal hooks/plugins/`CLAUDE.md` could load). Not acceptable under `SECURITY.md` |
+| B. Local read-only MCP server + **user's own** Google Cloud OAuth client (BYO) | Local MCP helper in macOS Keychain (never read, copied or backed up by Protheon) | Create personal Google Cloud OAuth client (Desktop), sign in once | **Yes** — passed explicitly via `--mcp-config` (Claude) or `mcp_servers` (Codex) | Claude first; Codex/Gemini later | In Google's "Testing" mode, refresh tokens expire every **7 days** ([OAuth 2.0 expiration](https://developers.google.com/identity/protocols/oauth2#expiration)). Switching to "In Production" removes the 7-day limit but shows Google's "unverified app" warning once |
+| C. Local read-only MCP server + **Protheon-shipped** OAuth client | Local MCP helper in macOS Keychain | Sign in with Google | Yes | Claude first; Codex/Gemini later | `gmail.readonly` and `drive.readonly` are Google **Restricted** scopes requiring OAuth verification plus an annual third-party **CASA** security audit ([API User Data Policy](https://developers.google.com/terms/api-services-user-data-policy)). Not viable for a small local open-source app |
+
+**Proposed choice:** **Option B** (separate local read-only MCP server with BYO OAuth), or **defer** the feature entirely if BYO setup is too much friction. Start with **Calendar** (`calendar.readonly`, a Sensitive scope with the smallest blast radius), then **Drive** (`drive.readonly`), then **Gmail** (`gmail.readonly`, highest prompt-injection risk).
+
+#### 2. Provider terms and compliance
+
+| Provider | Relevant terms / docs | Allowed for Protheon's single-user local model? | Conditions / caveats |
+|---|---|---|---|
+| Anthropic | [Consumer Terms](https://www.anthropic.com/legal/consumer-terms), [Claude Code Legal & Compliance](https://code.claude.com/docs/en/legal-and-compliance), [Claude Code MCP](https://code.claude.com/docs/en/mcp) | Yes, for a single user running the unmodified `claude` CLI with their own sign-in | Reselling, intermediating, or hosting multi-tenant wrappers is prohibited. Consumer accounts may be subject to model-training settings unless opted out |
+| OpenAI | [Terms of Use](https://openai.com/policies/terms-of-use), [Codex MCP](https://developers.openai.com/codex/mcp) | Yes, for a single user configuring MCP servers in Codex CLI | User is solely responsible for third-party MCP servers and data sent through them |
+| Google (Antigravity CLI) | [Antigravity Terms](https://antigravity.google/terms/), [Headless CLI](https://antigravity.google/docs/cli/headless.md) | Yes, for manually initiated single-user sessions | Automated unattended external agent loops are restricted on consumer plans — matches disabling connectors on scheduled/unattended runs |
+| Google (Workspace APIs) | [Google API Services User Data Policy](https://developers.google.com/terms/api-services-user-data-policy), [OAuth 2.0 Expiration](https://developers.google.com/identity/protocols/oauth2#expiration) | Yes for personal BYO client; public app requires Verification + CASA | Limited Use prohibits using Gmail/Drive data to train generalized AI/ML models — the user must disable model training on their AI provider account before enabling Gmail/Drive |
+
+#### 3. Security model and hard boundaries
+
+Because MCP servers run **outside** the agent sandbox and email/Drive content can contain untrusted prompt injections from strangers ("lethal trifecta": private data + untrusted content + exfiltration channel), all of the following rules are mandatory:
+
+1. **Per-chat opt-in, off by default:** Each service (`calendar`, `drive`, `gmail`) is toggled independently per chat and starts `0` (off). A persistent banner in the chat header shows which services are active.
+2. **Read-only at two layers:**
+   - **OAuth scope layer:** Request only `calendar.readonly`, `drive.readonly`, and `gmail.readonly` (each separately, only when enabled). Google's API rejects any write/send/delete even if the MCP server or model is tricked.
+   - **Binary & CLI layer:** The local MCP server exposes **only** read-only tools (no draft/send/create/update/delete tools exist in code) and caps response sizes (e.g., max 20 items per search, 50 KB per message/document). Protheon checks `tools/list` before starting the agent and fails closed (`connector_check_failed`) if any unknown tool name appears.
+3. **Cut exfiltration channels (mutually exclusive with Internet):**
+   - A chat with any connector enabled **cannot** turn on the Internet switch, and a chat with Internet on cannot enable connectors (`409 connector_network_conflict`).
+   - **Code discrepancy to fix when building:** `src/claude.ts` currently includes `WebSearch` in `--tools` even when `network` is off, and `src/codex.ts` sets `web_search="cached"`. On any connector-enabled chat, Protheon **must** omit `WebSearch` and `WebFetch` from Claude's `--tools`, set Codex's `web_search="disabled"`, and deny `read_url(*)` in Gemini.
+   - Markdown images in `render.js` already render as plain links (section 8), blocking passive image-beacon exfiltration.
+4. **Single AI provider per connector chat:** When a connector is turned on, the chat is locked to its current AI provider (`connector_agent`). Switching to another agent is blocked unless the user explicitly confirms a warning naming the second company that will receive the chat history (which may contain email/Drive excerpts).
+5. **Excluded run types:** Connectors are **never** passed to scheduled runs (`origin = 'schedule'`), unattended coordinator tasks (`unattended = 1`), reviews (`kind = 'review'`), or side questions (`kind = 'side'`).
+6. **Agent rollout order:** Claude first (`--strict-mcp-config --mcp-config <runDir>/mcp.json`, `--permission-prompts none`, explicit `permissions.allow` listing only the vetted `mcp__protheon_google__<tool>` names). Codex (`[mcp_servers.protheon_google]` with `enabled_tools = [...]`) and Gemini (where `src/gemini.ts` currently denies `mcp(*)`, requiring a separate tested allowlist) stay disabled until tested on macOS.
+7. **Token isolation:** The MCP helper manages OAuth tokens in macOS Keychain under its own service entry. Protheon never reads, copies, logs, or backs up tokens.
+8. **Token expiry / revocation:** On `401 invalid_token` or `400 invalid_grant`, the MCP server returns a structured error without looping or printing token bytes. Protheon records `errorCode = 'connector_auth_expired'` and shows a re-authorization notice.
+
+#### 4. Pre-run verification (same discipline as sandbox check)
+
+Before accepting a message on a connector-enabled chat (and in `npm run test:sandbox`):
+
+1. Run the standard sandbox check with connectors **off** (proving normal chats cannot load or call any MCP tool).
+2. Run a mock-MCP check (local stdio mock server, no Google account, no network) proving:
+   - an allowlisted read tool succeeds;
+   - an unknown or write tool (`send_email`, `delete_event`) is refused by the CLI;
+   - `WebSearch`, `WebFetch`, and sandboxed network commands (`curl` to `127.0.0.1`) are blocked while a connector is on;
+   - turning the connector off on a resumed session refuses previously allowed MCP tools.
+3. Verify the real MCP server's `tools/list` matches the exact hardcoded allowlist before every run.
+
+#### 5. Data flow, visibility and deletion
+
+| Data store | What connector data lands here | Who can see it | How it is deleted |
+|---|---|---|---|
+| `messages` (`samut.sqlite`) | Any email, event or file excerpt the agent quotes or summarizes | Owner of this Mac | `DELETE /api/chats/:id` (run `VACUUM` to reclaim SQLite pages) |
+| `run_events` (`samut.sqlite`) | **Proposed rule:** log only tool name, query summary and item count — never raw email/file bodies | Owner of this Mac | Deleted with chat, or pruned after 30 days |
+| Shared / project `memory` & `memory_proposals` | Could leak private excerpts to other chats and providers | Owner + all AI providers | **Proposed rule:** disable memory proposals on connector chats |
+| Chat export (`GET /api/chats/:id/export`) | Plain Markdown copy of `messages` | Anyone with access to the exported file | Manual file deletion by user; warn before exporting a connector chat |
+| Backups (`~/Protheon Backups/samut-*.sqlite`, unencrypted, up to 14 copies) | Would contain `messages` if included (and sync to Drive if backup folder is synced) | Anyone who can read the backup folder / Drive | **Proposed rule:** exclude connector-enabled chats from backups by default (never written to backup copies) |
+| Workspace files & `snapshots/` | Anything the agent writes to workspace files (kept 30 days in bare Git snapshots) | Owner of this Mac | Manual deletion + snapshot expiry; warn or keep workspace read-only on connector chats |
+| AI provider servers (Anthropic / OpenAI / Google) | All tool results read during the run and full chat history sent to that provider | Chosen AI provider (per their retention & training policy) | **Cannot be deleted by Protheon** |
+
+#### 6. Proposed confirmation notice before enabling a connector
+
+Shown in a modal before turning on any connector on a chat (plain English, matching `AGENTS.md`; confirm button is not focused):
+
+```text
+Turn on read-only access to Google Calendar / Drive / Gmail for this chat?
+
+- Protheon will read only. It cannot send, edit or delete anything.
+- Everything the AI reads is sent to <Provider> under your account's privacy settings.
+  Check that model training is turned off if you do not want this data used for training.
+- Internet, WebSearch and WebFetch will be turned off for this chat.
+- This chat will be locked to <Agent> and excluded from unencrypted backups.
+- Strangers' emails and shared files can contain hidden instructions. Only enable
+  connectors in chats where you need them.
+
+[Cancel]  [Enable for this chat]
+```
+
+#### 7. Follow-up issues to open after approval (in order)
+
+1. **Connector schema, API and guardrails:** Add `chats.connectors` (bitmask or JSON for `calendar`/`drive`/`gmail`), `chats.connector_agent`, enforce mutual exclusion with `network`, block schedules/reviews/side/memory-proposals, and exclude connector chats from backups. *Done when:* HTTP tests verify every `409` conflict, backup exclusion, and that `network` and `connectors` can never both be `1`.
+2. **Local read-only Google MCP server (Calendar first):** Standalone stdio MCP server with macOS Keychain token storage, BYO OAuth Desktop flow, strict `calendar.readonly` scope, hard result/size caps, and structured `auth_expired` error. *Done when:* unit tests confirm zero write tools in `tools/list`, size caps enforced, and `401`/`invalid_grant` maps cleanly without leaking tokens.
+3. **Claude adapter integration & pre-run connector check:** Pass `--mcp-config`, explicit `permissions.allow`, strip `WebSearch`/`WebFetch`, and add the mock-MCP check to `sandboxHolds` and `npm run test:sandbox`. *Done when:* mock-MCP check proves allowlisted read works, unknown/write tool fails, `WebSearch`/`curl` fail, and resumed session with connector off fails.
+4. **Chat UI toggle, banner and confirmation modal:** Per-service toggles, pre-enable warning modal (unfocused confirm), persistent header banner, provider-lock warning, and export warning. *Done when:* UI + HTTP tests confirm defaults are off, modal must be confirmed, and switching agent requires explicit confirmation.
+5. **Drive (`drive.readonly`) and Gmail (`gmail.readonly`) + prompt-injection suite:** Add Drive then Gmail to the MCP server and run the 12-case prompt-injection test suite in [experiments.md](experiments.md) on a test account. *Done when:* all 12 cases show zero exfiltration and zero write calls on macOS.
+
+#### 8. Defer option (do not build yet)
+
+If Mark decides the combination of (a) BYO Google Cloud OAuth setup friction (plus 7-day token expiry in Testing mode), (b) prompt-injection risk from untrusted emails, and (c) Google Limited Use / AI-provider data-sharing constraints outweighs the benefit, **do not open the implementation issues above** and keep connectors disabled in Protheon. Using the official `claude.ai` / Gemini web apps directly for email/Calendar/Drive avoids duplicating OAuth and keeps Protheon's sandbox boundary simpler.
