@@ -267,3 +267,31 @@ test('Step 3: allowing a site applies to one run only, next run returns to allow
   const blocked = await app.send(chat.id, 'should fail', { agent: 'claude' });
   assert.deepEqual([blocked.status, blocked.body.error?.code], [503, 'sandbox_failed']);
 });
+
+test('Step 4: answered cards remain readable in chat history and Enter is blocked on the card UI', async (t) => {
+  const app = await startClaudeApp(t);
+  const chat = await app.createChat();
+  app.denials({ commandOutput: 'deny network-outbound docs.python.org:443 (host is not on the allow list)' });
+  await app.send(chat.id, 'fetch docs', { agent: 'claude' });
+  const run = (await app.finished(chat.id)).requests[0];
+
+  app.denials(null);
+  const allowRes = await app.request('POST', `runs/${run.runId}/requests`, { allow: [run.id] });
+  assert.equal(allowRes.status, 202);
+  await app.finished(chat.id);
+
+  // Used card cannot be answered again.
+  assert.equal((await app.request('POST', `runs/${run.runId}/requests`, { allow: [run.id] })).status, 409);
+
+  // Old answers remain readable on reload.
+  const reloaded = (await app.request('GET', `chats/${chat.id}`)).body;
+  assert.equal(reloaded.requests.length, 1);
+  assert.equal(reloaded.requests[0].status, 'allowed');
+  assert.ok(typeof reloaded.requests[0].answeredAt === 'number');
+
+  // Card UI prevents Enter submission and defaults Allow selected to disabled.
+  const appJs = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
+  assert.match(appJs, /function permissionCard\(/);
+  assert.match(appJs, /event\.key === 'Enter'\) event\.preventDefault\(\)/);
+  assert.match(appJs, /textContent: 'Allow selected', disabled: true/);
+});
