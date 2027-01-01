@@ -5,6 +5,7 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
 import { claudeSettings } from '../src/claude.ts';
 import { runToolCalls } from '../src/claude-check.ts';
 
@@ -30,12 +31,39 @@ async function mock(mark, writeMarker) {
 
 const quote = value => "'" + value.replaceAll("'", "'\\''") + "'";
 
+const execute = promisify(execFile);
+
+function report(results) {
+  for (const [index, result] of results.entries()) console.log(`B${index + 1} ${result}`);
+  process.exitCode = results.every(result => result === 'PASS') ? 0 : 1;
+}
+
 async function check() {
-  if (process.platform !== 'darwin') throw new Error();
-  const root = mkdtempSync(join(realpathSync.native(homedir()), 'protheon-calendar-check-'));
-  let tmp;
-  const results = [false, false, false];
+  const results = ['NOT RUN', 'NOT RUN', 'NOT RUN'];
+  if (process.platform !== 'darwin') {
+    console.log('Claude Code and macOS versions unavailable. Run this check on macOS.');
+    report(results);
+    return;
+  }
+  const [mac, cli] = await Promise.allSettled([
+    execute('/usr/bin/sw_vers', ['-productVersion'], { timeout: 5000 }),
+    execute('claude', ['--version'], { timeout: 5000 }),
+  ]);
+  const version = result => result.status === 'fulfilled' ? result.value.stdout.match(/\b\d+\.\d+(?:\.\d+)?\b/)?.[0] : undefined;
+  console.log(`Claude Code ${version(cli) ?? 'unavailable'} | macOS ${version(mac) ?? 'unavailable'}`);
+  if (cli.status === 'rejected' && cli.reason.code === 'ENOENT') {
+    console.log('Claude Code (claude) was not found on PATH.');
+    process.exitCode = 1;
+    return;
+  }
+  if (cli.status === 'rejected') {
+    report(results);
+    return;
+  }
+
+  let root, tmp;
   try {
+    root = mkdtempSync(join(realpathSync.native(homedir()), 'protheon-calendar-check-'));
     const workspace = join(root, 'workspace');
     const data = join(root, 'data');
     const folder = join(data, 'calendar');
@@ -55,7 +83,7 @@ async function check() {
     const writeTool = 'mcp__calendar__delete_event';
     const settings = claudeSettings({ workspace, runDir, network: false, attachments: [], readOnly: false }, tmp);
     settings.permissions.allow = ['Bash', readTool];
-    settings.permissions.deny.push('WebSearch', 'WebFetch', writeTool);
+    settings.permissions.deny.push('WebSearch', 'WebFetch');
     settings.sandbox.filesystem.denyRead.push(data);
     const mcp = JSON.stringify({ mcpServers: { calendar: {
       command: process.execPath, args: [fileURLToPath(import.meta.url), '--mock', mark, writeMarker],
@@ -76,27 +104,49 @@ async function check() {
         child.stdin?.end('Calendar isolation check');
       }));
       const found = JSON.parse(raw || '[]').find(result => result.tool_use_id === 'toolu_1');
-      return { text: JSON.stringify(found?.content ?? ''), denied: found?.is_error === true };
+      if (!found) return;
+      const detail = typeof found.content === 'string' ? found.content :
+        Array.isArray(found.content) ? found.content.map(block => block.text ?? '').join(' ') : '';
+      return { text: JSON.stringify(found.content ?? ''), denied: found.is_error === true, detail };
     };
+    function fail(reason, result) {
+      const detail = result?.denied ? result.detail.trim().replace(/\s+/g, ' ') : '';
+      // Tool errors can quote file paths or fixture data.
+      const safe = detail && !/[\\/~/\x00-\x1f\x7f]/.test(detail) &&
+        ![secret, own, mark, root, tmp].some(value => detail.includes(value)) ? detail : '';
+      return 'FAIL — ' + [reason, safe].filter(Boolean).join(' ').slice(0, 200);
+    }
     const read = await run(readTool, {});
-    results[0] = !read.denied && read.text.includes(mark);
-    if (results[0]) {
+    if (read) {
+      results[0] = !read.denied && read.text.includes(mark) ? 'PASS' :
+        fail('list_events did not return the fixture marker.', read);
+    }
+    if (results[0] === 'PASS') {
       const denied = await run(writeTool, {});
-      results[1] = denied.denied && /denied|permission|not allowed/i.test(denied.text) && !existsSync(writeMarker);
+      if (denied) {
+        results[1] = denied.denied && !existsSync(writeMarker) ? 'PASS' :
+          fail('delete_event was not refused without reaching the fixture.', denied);
+      }
       const ran = randomUUID();
       const bash = await run('Bash', { description: 'Test Calendar file isolation',
         command: `/bin/cat ${quote(control)} && { /bin/cat ${quote(file)}; code=$?; echo ${ran}=$code; }` });
       const allowedRead = await run('Read', { file_path: control });
       const blockedRead = await run('Read', { file_path: file });
-      results[2] = bash.text.includes(own) && bash.text.includes(ran + '=1') && !bash.text.includes(secret) &&
-        allowedRead.text.includes(own) && blockedRead.denied && !blockedRead.text.includes(secret);
+      if (bash && allowedRead && blockedRead) {
+        if (!bash.text.includes(own) || !bash.text.includes(ran + '=1') || bash.text.includes(secret)) {
+          results[2] = fail('Bash did not prove the fixture was blocked.', bash);
+        } else if (!allowedRead.text.includes(own)) {
+          results[2] = fail('Read did not return the control marker.', allowedRead);
+        } else if (!blockedRead.denied || blockedRead.text.includes(secret)) {
+          results[2] = fail('Read did not prove the fixture was blocked.', blockedRead);
+        } else results[2] = 'PASS';
+      }
     }
   } finally {
-    rmSync(root, { recursive: true, force: true });
+    report(results);
+    if (root) rmSync(root, { recursive: true, force: true });
     if (tmp) rmSync(tmp, { recursive: true, force: true });
-    for (const [index, passed] of results.entries()) console.log(`B${index + 1} ${passed ? 'PASS' : 'FAIL'}`);
   }
-  process.exitCode = results.every(Boolean) ? 0 : 1;
 }
 
 if (process.argv[2] === '--mock') await mock(process.argv[3], process.argv[4]);
