@@ -1,11 +1,11 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { Reconnect, type ReadPage } from './calendar-mcp.ts';
+import { CalendarSetupRequired, Reconnect, type ReadPage } from './calendar-mcp.ts';
 
 const scope = 'https://www.googleapis.com/auth/calendar.events.readonly';
-type Client = { id: string; secret: string };
-type Grant = { access: string; refresh: string; expires: number };
+export type Client = { id: string; secret: string };
+export type Grant = { access: string; refresh: string; expires: number };
 export type CalendarStore = {
   load(): Promise<Grant | undefined>;
   save(grant: Grant): Promise<void>;
@@ -108,6 +108,7 @@ export function calendarGoogle(client: Client, store: CalendarStore, request: ty
       const response = await send(url, { headers: { Authorization: 'Bearer ' + grant.access } });
       if (response.ok) return await json(response, 512 * 1024);
       await response.body?.cancel();
+      if (response.status === 403) throw new CalendarSetupRequired();
       if (response.status !== 401) throw new Error();
     }
     await store.clear();

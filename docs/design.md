@@ -515,7 +515,7 @@ For Codex, run `codex sandbox -c ... -- COMMAND` with the same `CODEX_HOME` and 
 
 ### Calendar reader prototype (#159)
 
-This is separate from the app and the Claude adapter. The stdio entry point in `src/calendar-mcp.ts` advertises only `list_events` and fails closed on reads. It accepts no credentials. There is no live connection or sign-in command yet. Do not wire it to a chat until the helper alone can access its non-syncing Keychain items and the checks in #158 have passed.
+This is separate from the app and the Claude adapter. Run `node src/calendar-cli.ts connect DATA_DIR CLIENT_ID` from a terminal and enter the client secret at the hidden stdin prompt. Use `node src/calendar-cli.ts disconnect DATA_DIR` to revoke access and delete the local credentials. The `serve DATA_DIR` command advertises only `list_events`. Credentials stay in `calendar/credentials.json` under the data directory. The macOS account owner and other programs running as that user outside the sandbox can read this file. Keep it out of backups. B1–B3 must pass before #160, and B4–B5 before using a real account.
 
 `test/calendar.test.ts` wires the reader to `src/calendar-google.ts` with a test-only in-memory grant and loopback HTTP transport. It tests desktop PKCE and state, primary-only reads, one refresh, revocation and disconnect. Search stays local. Read at most four pages of 50 events and 512 KiB each, return at most 20 matches in 32 KiB of JSON, and flag incomplete results. All-day end dates are exclusive.
 

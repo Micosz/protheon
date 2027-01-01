@@ -30,6 +30,7 @@ function failure(text: string) {
 }
 
 export class Reconnect extends Error {}
+export class CalendarSetupRequired extends Error {}
 
 async function listEvents(args: Record<string, unknown>, read: ReadPage) {
   const start = instant(args.start);
@@ -52,7 +53,20 @@ async function listEvents(args: Record<string, unknown>, read: ReadPage) {
     const { items = [], nextPageToken } = await read(params);
     if (!Array.isArray(items) || (nextPageToken !== undefined && typeof nextPageToken !== 'string')) throw new Error();
     for (const item of items) {
-      const fields = [item.summary ?? '', item.location ?? '', (item.description ?? '').replace(/<[^<>]*>/g, ' ')];
+      const from = item?.start?.date ?? item?.start?.dateTime;
+      const to = item?.end?.date ?? item?.end?.dateTime;
+      const allDay = item?.start?.date !== undefined;
+      const dateOnly = /^\d{4}-\d{2}-\d{2}$/;
+      const begin = allDay && typeof from === 'string' && dateOnly.test(from) ? instant(from + 'T00:00:00Z') : instant(from);
+      const finish = allDay && typeof to === 'string' && dateOnly.test(to) ? instant(to + 'T00:00:00Z') : instant(to);
+      const fields = [item?.summary ?? '', item?.location ?? '', item?.description ?? ''];
+      if (!(begin <= finish) || allDay !== (item?.end?.date !== undefined) ||
+          (allDay && (typeof from !== 'string' || typeof to !== 'string' || !dateOnly.test(from) || !dateOnly.test(to))) ||
+          fields.some(field => typeof field !== 'string')) {
+        result.truncated = true;
+        continue;
+      }
+      fields[2] = fields[2]!.replace(/<[^<>]*>/g, ' ');
       if (search && !fields.some(field => field.toLowerCase().includes(search))) continue;
       const [title, location, description] = fields.map((field, i) => {
         const chars = [...field];
@@ -60,12 +74,7 @@ async function listEvents(args: Record<string, unknown>, read: ReadPage) {
         if (chars.length > limit) result.truncated = true;
         return chars.slice(0, limit).join('');
       });
-      const from = item.start.date ?? item.start.dateTime;
-      const to = item.end.date ?? item.end.dateTime;
-      if (typeof from !== 'string' || typeof to !== 'string') throw new Error();
-      const dates = item.start.date ? [from + 'T00:00:00Z', to + 'T00:00:00Z'] : [from, to];
-      if (!(instant(dates[0]) < instant(dates[1]))) throw new Error();
-      events.push({ start: from, end: to, allDay: !!item.start.date, title, location, description });
+      events.push({ start: from, end: to, allDay, title, location, description });
       if (events.length > 20 || Buffer.byteLength(JSON.stringify(result)) > 32768) {
         events.pop();
         result.truncated = true;
@@ -101,12 +110,11 @@ export async function calendarMcp(input: NodeJS.ReadableStream, write: (line: st
     else if (method === 'tools/list') reply({ tools: [tool] });
     else if (method === 'tools/call' && params?.name === tool.name && params.arguments && typeof params.arguments === 'object') {
       try { reply(await listEvents(params.arguments, read)); } catch (error) {
-        reply(failure(error instanceof Reconnect ? 'Reconnect Google Calendar.' : 'Calendar unavailable. Try again later.'));
+        const message = error instanceof Reconnect ? 'Reconnect Google Calendar.' :
+          error instanceof CalendarSetupRequired ? 'Check Google Calendar setup and make sure the Calendar API is enabled.' :
+            'Calendar unavailable. Try again later.';
+        reply(failure(message));
       }
     } else reject(method === 'tools/call' ? -32602 : -32601, 'Unsupported request');
   }
-}
-
-if (import.meta.main) {
-  await calendarMcp(process.stdin, line => process.stdout.write(line + '\n'), async () => { throw new Error(); });
 }
