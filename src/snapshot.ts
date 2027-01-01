@@ -196,8 +196,8 @@ export function createSnapshots(folder: string, maxFileSize = 50 * 1024 * 1024) 
     return { files, links, skipped };
   }
 
-  async function take(workspace: string): Promise<SnapshotResult> {
-    const repo = repoOf(workspace);
+  async function take(workspace: string, repoWorkspace = workspace): Promise<SnapshotResult> {
+    const repo = repoOf(repoWorkspace);
     inPlace(workspace);
     await mkdir(folder, { recursive: true, mode: 0o700 });
     if (!await stat(join(repo, 'HEAD')).catch(() => null)) await git(repo, ['init', '-q', '--bare']);
@@ -382,14 +382,17 @@ export function createSnapshots(folder: string, maxFileSize = 50 * 1024 * 1024) 
     }
   }
 
-  /** Deletes snapshots older than 30 days, but keeps the newest one of each workspace. */
-  async function cleanUp(now = Date.now()) {
+  /** Deletes snapshots older than 30 days, but keeps the newest one of each workspace and any IDs in `keep`. */
+  async function cleanUp(now = Date.now(), keep?: ReadonlySet<string>) {
     for (const name of await readdir(folder).catch(() => [])) {
       const repo = join(folder, name);
       try {
         const refs = (await git(repo, ['for-each-ref', '--sort=-committerdate', '--format=%(refname) %(committerdate:unix)', 'refs/snapshots']))
           .split('\n').filter(Boolean).map((line) => line.split(' '));
-        const old = refs.slice(1).filter(([, time]) => Number(time) * 1000 < now - 30 * DAY);
+        const old = refs.slice(1).filter(([refName, time]) => {
+          const id = refName!.replace(/^refs\/snapshots\//, '');
+          return !keep?.has(id) && Number(time) * 1000 < now - 30 * DAY;
+        });
         if (!old.length) continue;
         await git(repo, ['update-ref', '--stdin'], old.map(([name]) => `delete ${name}\n`).join(''));
         await git(repo, ['gc', '--quiet', '--prune=now']);
@@ -400,7 +403,7 @@ export function createSnapshots(folder: string, maxFileSize = 50 * 1024 * 1024) 
   }
 
   return {
-    take, changes, diff, restore, cleanUp, exists,
+    take, changes, compare, skippedIn, readBlobs: (workspace: string, oids: string[]) => readBlobs(repoOf(workspace), oids), diff, restore, cleanUp, exists,
     /** At once, so a new run cannot start using it halfway through. */
     forget: (workspace: string) => rmSync(repoOf(workspace), { recursive: true, force: true }),
   };

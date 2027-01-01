@@ -269,7 +269,7 @@ function fileNodes(run, events) {
   const details = element('details', {},
     element('summary', { textContent: `Files: ${counts.added} added, ${counts.changed} changed, ${counts.deleted} deleted` }), list);
   details.addEventListener('toggle', guard(async () => { if (details.open && !changes.has(run.id)) fill(await loadChanges(run)); }));
-  return [cards, element('div', { className: 'files' }, details, restore, note)];
+  return [cards, element('div', { className: 'files' }, details, ...(run.inCopy ? [] : [restore, note]))]; // A copy is discarded instead.
 }
 
 const latestRun = () => current.runs.findLast((run) => !isSide(run));
@@ -535,7 +535,7 @@ function editorNode(run, text) {
   const area = element('textarea', { value: text, rows: 1, maxLength: 200_000, ariaLabel: 'Edit your message' });
   const back = element('input', { type: 'checkbox', disabled: true });
   const choice = element('label', { className: 'check' }, back, 'Also bring the folder back to before this message');
-  const reason = element('p', { className: 'notice', hidden: true, textContent: 'The restore point is gone. They are kept for 30 days' });
+  const reason = element('p', { className: 'notice', hidden: true, textContent: run.inCopy ? 'This task worked in a copy, so the project folder has nothing to bring back' : 'The restore point is gone. They are kept for 30 days' });
   const undo = element('button', { type: 'button', textContent: 'Undo restore' });
   const restored = element('div', { className: 'restored', hidden: true }, element('p', { className: 'notice', textContent: 'The folder is back to how it was before this message.' }), undo);
   const about = element('p', { className: 'notice' });
@@ -735,6 +735,7 @@ function draw() {
   drawRail();
   drawUsage();
   $('missing').hidden = !chat.workspaceMissing;
+  drawCopyReview();
   const isCoord = chat.role === 'coordinator';
   $('toggle-tasks').hidden = !isCoord;
   $('stop-project').hidden = !isCoord || !chat.projectId;
@@ -1102,7 +1103,8 @@ function drawTuner() {
   $('efforts').hidden = !levels.length;
   $('efforts').replaceChildren($('efforts').querySelector('legend'), ...['', ...levels].map((level) => option('effort', level, efforts[level] ?? 'Auto')));
   if (focused) $(focused)?.focus();
-  $('tuned').textContent = [mine.model ? modelName(mine.model) : standard ? nameOf(standard) : 'Model', efforts[mine.effort]].filter(Boolean).join(' · ');
+  const shown = (mine.model ? modelName(mine.model) : standard ? nameOf(standard) : 'Model').replace(`${names[agent]} `, ''); // The switch beside it names the agent.
+  $('tuned').textContent = [shown, efforts[mine.effort]].filter(Boolean).join(' · ');
 }
 /** Opens upward from its button, inside the window. */
 function placeTuner() {
@@ -1508,6 +1510,171 @@ $('library-search').addEventListener('keydown', (event) => {
   guard(() => loadLibrary(true))();
 });
 
+let copyInfo = null;
+let copyInfoChatId = null;
+let copyChoices = {};
+
+async function loadCopyInfo(chatId) {
+  try {
+    const info = await api('GET', `chats/${chatId}/copy`);
+    if (current?.chat.id !== chatId) return;
+    copyInfo = info;
+    copyInfoChatId = chatId;
+    drawCopyReview();
+  } catch (error) {
+    if (current?.chat.id !== chatId) return;
+    copyInfo = { error: error.message };
+    copyInfoChatId = chatId;
+    drawCopyReview();
+  }
+}
+
+async function openCopyDiff(chatId, path) {
+  const result = await api('GET', `chats/${chatId}/copy-diff?path=${encode(path)}`).catch((error) => {
+    if (error.code === 'not_found' || error.code === 'copy_missing') return { missing: error.message };
+    throw error;
+  });
+  if (current?.chat.id !== chatId) return;
+  const nodes = result.missing ? [element('p', { className: 'notice', textContent: result.missing })] : diffNodes(result);
+  shown = { folder: path.split('/').slice(0, -1).join('/'), file: path, code: false, runId: null, view: 'changes', fileExists: false };
+  showPanel(path.split('/').at(-1));
+  $('panel-body').replaceChildren(...nodes);
+  $('panel-body').scrollTop = 0;
+}
+
+function drawCopyReview() {
+  const box = $('copy-review');
+  if (!current || current.chat.role !== 'task') { box.hidden = true; return; }
+  const { chat, runs } = current;
+  const busy = runs.some(active);
+  const show = Boolean(chat.copyStatus || chat.undoAvailable);
+  box.hidden = !show;
+  if (!show) return;
+  if (chat.copyStatus === 'open' && !busy && copyInfoChatId !== chat.id) {
+    void loadCopyInfo(chat.id);
+  }
+  const nodes = [];
+  if (chat.copyStatus === 'copying') {
+    nodes.push(element('p', { className: 'notice', textContent: 'Copying the project folder for this task…' }));
+  } else if (chat.copyStatus === 'fallback') {
+    nodes.push(element('p', { className: 'notice', textContent: chat.copyReason || 'Running in the real project folder.' }));
+  } else if (chat.copyStatus === 'missing') {
+    nodes.push(element('p', { className: 'notice', textContent: chat.copyReason || 'This task ran in a copy on another computer.' }));
+    const clear = element('button', { type: 'button', className: 'quiet', textContent: 'Dismiss', disabled: readOnly || busy });
+    clear.addEventListener('click', guard(async () => {
+      await api('POST', `chats/${chat.id}/discard`, {});
+      copyInfo = null; copyInfoChatId = null;
+      await openChat(chat.id);
+    }));
+    nodes.push(element('div', { className: 'copy-actions' }, clear));
+  } else if (chat.copyStatus === 'open' || chat.copyStatus === 'accepting') {
+    nodes.push(element('h3', { textContent: 'Changes in this task copy' }));
+    if (chat.copyReason) nodes.push(element('p', { className: 'notice', textContent: chat.copyReason }));
+    if (busy) {
+      nodes.push(element('p', { className: 'notice', textContent: 'Wait for this task to finish before accepting or discarding.' }));
+    } else if (copyInfo?.error) {
+      nodes.push(element('p', { className: 'notice', textContent: copyInfo.error }));
+    } else if (copyInfo && copyInfoChatId === chat.id) {
+      const groups = [
+        ['Added', copyInfo.added ?? []],
+        ['Changed', copyInfo.changed ?? []],
+        ['Deleted', copyInfo.deleted ?? []],
+      ];
+      const total = groups.reduce((n, [, list]) => n + list.length, 0);
+      if (total === 0) {
+        nodes.push(element('p', { className: 'notice', textContent: 'No file changes in this copy.' }));
+      } else {
+        const list = element('ul', { className: 'copy-files' });
+        for (const [label, items] of groups) {
+          for (const path of items) {
+            const btn = element('button', { type: 'button', className: 'copy-file-btn' },
+              element('span', { className: `copy-tag ${label.toLowerCase()}`, textContent: label }),
+              element('span', { textContent: path }));
+            btn.addEventListener('click', guard(() => openCopyDiff(chat.id, path)));
+            list.append(element('li', {}, btn));
+          }
+        }
+        nodes.push(list);
+      }
+      if (copyInfo.skippedLarge?.length) {
+        nodes.push(element('p', { className: 'notice', textContent: `Files over 50 MB can't be accepted: ${copyInfo.skippedLarge.join(', ')}` }));
+      }
+      if (copyInfo.packageNotice) {
+        nodes.push(element('p', { className: 'notice', textContent: 'Package files changed. Install packages again in the project folder.' }));
+      }
+      const conflicts = copyInfo.conflicts ?? [];
+      const acceptBtn = element('button', { type: 'button', textContent: 'Accept' });
+      const refreshAccept = () => { acceptBtn.disabled = readOnly || busy || conflicts.some((c) => !copyChoices[c.path]); };
+      if (conflicts.length) {
+        nodes.push(element('p', { className: 'notice copy-warn', textContent: 'Some files changed in both the copy and the project folder. Choose a version for each file, or redo from the latest files.' }));
+        const clist = element('ul', { className: 'copy-conflicts' });
+        for (const c of conflicts) {
+          const name = `conflict-${c.path}`;
+          const keepCopy = element('input', { type: 'radio', name, value: 'copy', checked: copyChoices[c.path] === 'copy' });
+          const keepReal = element('input', { type: 'radio', name, value: 'real', checked: copyChoices[c.path] === 'real' });
+          keepCopy.addEventListener('change', () => { copyChoices[c.path] = 'copy'; refreshAccept(); });
+          keepReal.addEventListener('change', () => { copyChoices[c.path] = 'real'; refreshAccept(); });
+          clist.append(element('li', {},
+            element('span', { className: 'conflict-path', textContent: `${c.path} (copy: ${c.copyChange}, project: ${c.realChange})` }),
+            element('label', {}, keepCopy, ' Keep copy'),
+            element('label', {}, keepReal, ' Keep project')));
+        }
+        nodes.push(clist);
+      }
+      refreshAccept();
+      acceptBtn.addEventListener('click', guard(async () => {
+        try {
+          await api('POST', `chats/${chat.id}/accept`, { choices: copyChoices });
+          copyInfo = null; copyInfoChatId = null; copyChoices = {};
+          await openChat(chat.id);
+        } catch (error) {
+          if (error.code === 'merge_conflict') {
+            await loadCopyInfo(chat.id);
+            return;
+          }
+          throw error;
+        }
+      }));
+      const discardBtn = element('button', { type: 'button', className: 'quiet', textContent: 'Discard copy', disabled: readOnly || busy });
+      discardBtn.addEventListener('click', guard(async () => {
+        if (!confirm('Discard unaccepted changes in this copy? The project folder will not be changed.')) return;
+        await api('POST', `chats/${chat.id}/discard`, {});
+        copyInfo = null; copyInfoChatId = null; copyChoices = {};
+        await openChat(chat.id);
+      }));
+      const actions = [acceptBtn, discardBtn];
+      if (conflicts.length) {
+        const redoBtn = element('button', { type: 'button', className: 'quiet', textContent: 'Redo from latest files', disabled: readOnly || busy });
+        redoBtn.addEventListener('click', guard(async () => {
+          if (!confirm('Discard this copy and redo the task from the latest project files?')) return;
+          await api('POST', `chats/${chat.id}/redo`, {});
+          copyInfo = null; copyInfoChatId = null; copyChoices = {};
+          await openChat(chat.id);
+        }));
+        actions.push(redoBtn);
+      }
+      nodes.push(element('div', { className: 'copy-actions' }, ...actions));
+    } else {
+      nodes.push(element('p', { className: 'notice', textContent: 'Loading copy changes…' }));
+    }
+  } else if (chat.copyStatus === 'accepted') {
+    nodes.push(element('p', { className: 'notice', textContent: 'Changes accepted into the project folder.' }));
+  } else if (chat.copyStatus === 'discarded') {
+    nodes.push(element('p', { className: 'notice', textContent: chat.copyReason || 'Copy discarded.' }));
+  }
+  if (chat.undoAvailable) {
+    const undoBtn = element('button', { type: 'button', className: 'quiet', textContent: 'Undo accept', disabled: readOnly || busy });
+    undoBtn.addEventListener('click', guard(async () => {
+      if (!confirm('Take these changes out of the project folder again? Files that have changed since then stop the undo.')) return;
+      await api('POST', `chats/${chat.id}/undo-accept`, {});
+      copyInfo = null; copyInfoChatId = null;
+      await openChat(chat.id);
+    }));
+    nodes.push(element('div', { className: 'copy-actions' }, undoBtn));
+  }
+  box.replaceChildren(...nodes);
+}
+
 async function openChat(id) {
   const request = ++loading;
   const data = await api('GET', `chats/${id}`);
@@ -1515,6 +1682,13 @@ async function openChat(id) {
   const changed = current?.chat.id !== id;
   const grown = !changed && data.runs.length > current.runs.length;
   current = data;
+  if (changed) {
+    copyInfo = null;
+    copyInfoChatId = null;
+    copyChoices = {};
+  } else if (data.chat.copyStatus === 'open' && !data.runs.some(active)) {
+    copyInfoChatId = null;
+  }
   if (location.hash !== `#${id}`) history.replaceState(null, '', `#${id}`);
   showPage('chat');
   if (changed) {
@@ -1620,9 +1794,25 @@ function drawTasksPanel() {
     return [element('section', { className: 'task-group' },
       element('h3', { textContent: `${label} (${items.length})` }),
       element('ul', { className: 'task-list' }, ...items.map((task) => {
+        const copyLabel = task.copyStatus === 'open' ? 'In copy'
+          : task.copyStatus === 'copying' ? 'Copying…'
+          : task.copyStatus === 'accepting' ? 'Accepting…'
+          : task.copyStatus === 'fallback' ? 'Real folder'
+          : task.copyStatus === 'missing' ? 'Copy missing'
+          : task.copyStatus === 'accepted' ? 'Accepted'
+          : task.copyStatus === 'discarded' ? 'Discarded' : '';
+        const waitingText = task.waitingFor?.length ? `Waiting for ${task.waitingFor.map((w) => w.title).join(', ')}` : '';
+        const meta = [
+          task.lastRun && (names[task.lastRun.agent] ?? task.lastRun.agent),
+          copyLabel,
+          task.filesChanged ? `${task.filesChanged} ${task.filesChanged === 1 ? 'file' : 'files'}` : '',
+          task.queuedCount ? `${task.queuedCount} queued` : '',
+        ].filter(Boolean).join(' · ');
         const open = element('button', { type: 'button', className: 'task-open' },
           element('span', { textContent: task.title }),
-          element('small', { textContent: [task.lastRun && (names[task.lastRun.agent] ?? task.lastRun.agent), task.filesChanged ? `${task.filesChanged} ${task.filesChanged === 1 ? 'file' : 'files'}` : '', task.queuedCount ? `${task.queuedCount} queued` : ''].filter(Boolean).join(' · ') }));
+          element('small', { textContent: meta }),
+          ...(waitingText ? [element('small', { className: 'task-wait', textContent: waitingText })] : []),
+          ...(task.copyReason ? [element('small', { className: 'task-reason', textContent: task.copyReason })] : []));
         open.addEventListener('click', guard(() => openChat(task.id)));
         const toggle = element('button', { type: 'button', className: 'quiet', textContent: task.closedAt ? 'Reopen' : 'Close', disabled: readOnly });
         toggle.addEventListener('click', guard(async () => {
@@ -1832,6 +2022,13 @@ $('folder').addEventListener('click', guard(async () => {
   await chooseFolder();
 }));
 $('reveal').addEventListener('click', guard(() => native.postMessage({ do: 'reveal', path: current.chat.workspace })));
+if (native) {
+  const interactive = 'button, a, input, select, textarea, details, summary, [role=button]';
+  $('bar').addEventListener('mousedown', (event) => {
+    if (event.button !== 0 || event.detail > 2 || event.target.closest(interactive)) return;
+    void native.postMessage({ do: event.detail === 2 ? 'zoom' : 'drag' }).catch(() => {});
+  });
+}
 /** Protheon.app sends these: "open folder" or a folder dropped on its Dock icon, and a click on a notification. */
 window.addEventListener('samut-folder', guard(async ({ detail }) => {
   if (readOnly || document.querySelector('dialog[open]')) return;
@@ -1932,6 +2129,7 @@ function editProject(project) {
   drawLinks();
   $('project-agent').value = project?.agent ?? '';
   $('project-autostart').checked = project ? project.autoStart !== false : true;
+  $('project-max-parallel').value = String(project?.maxParallel ?? 2);
   $('project-delete').hidden = !project;
   $('project-problem').textContent = '';
   $('project-dialog').showModal();
@@ -1957,6 +2155,7 @@ $('project-dialog').addEventListener('submit', (event) => {
     const saved = await api(editing ? 'PATCH' : 'POST', editing ? `projects/${editing.id}` : 'projects', {
       name: $('project-name').value, instructions: $('project-instructions').value, memory: $('project-memory').value, agent: $('project-agent').value,
       autoStart: $('project-autostart').checked,
+      maxParallel: Number($('project-max-parallel').value),
       // A folder that Protheon made stays the project's when no other is chosen.
       workspace: folder?.path ?? (editing && ownFolder(editing.workspace) ? undefined : ''),
       repository: editing ? undefined : repository(), links: links.filter((link) => link !== folder).map(({ path }) => path),
@@ -1971,7 +2170,13 @@ $('project-dialog').addEventListener('submit', (event) => {
 $('project-delete').addEventListener('click', () => {
   if (!confirm(`Delete the project “${editing.name}” and its instructions? Its chats and the files in its folder stay.`)) return;
   void changeProject(async () => {
-    await api('DELETE', `projects/${editing.id}`);
+    try {
+      await api('DELETE', `projects/${editing.id}`);
+    } catch (error) {
+      if (error.code !== 'unaccepted_work') throw error;
+      if (!confirm(`${error.message}\n\nDelete project anyway?`)) return;
+      await api('DELETE', `projects/${editing.id}?force=1`);
+    }
     if (current) await openChat(current.chat.id);
     else await goHome();
   });
@@ -2003,7 +2208,13 @@ $('network').addEventListener('change', guard(async () => {
 }));
 async function deleteChat({ id, title, projectId }) {
   if (!confirm(`Delete “${title}” and its whole history? The files in its folder stay.`)) return;
-  await api('DELETE', `chats/${id}`);
+  try {
+    await api('DELETE', `chats/${id}`);
+  } catch (error) {
+    if (error.code !== 'unaccepted_work') throw error;
+    if (!confirm(`${error.message}\n\nDelete chat and discard its copy?`)) return;
+    await api('DELETE', `chats/${id}?force=1`);
+  }
   if (current?.chat.id === id) await goHome(projectOf({ projectId }));
   else {
     await loadChats();
@@ -2400,12 +2611,20 @@ document.addEventListener('keydown', (event) => {
 /* Quota, devices and settings */
 
 const span = (minutes) => (minutes % 1440 ? `${Math.round(minutes / 60)} h` : `${minutes / 1440} d`);
+const resetLabel = (time) => {
+  const date = new Date(time);
+  const now = new Date();
+  const sameDay = date.getFullYear() === now.getFullYear() && date.getMonth() === now.getMonth() && date.getDate() === now.getDate();
+  return `Resets ${date.toLocaleString('en-GB', sameDay ? { timeStyle: 'short' } : { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}`;
+};
 async function loadModels() {
   models = await api('GET', 'models');
   drawTuner();
   if (current) draw();
 }
+let quotaReadAt = 0;
 async function showQuota() {
+  quotaReadAt = Date.now();
   quotas = await api('GET', 'quota');
   drawLimit();
   $('quota').replaceChildren(...agents.filter((item) => item.available).map(({ name }) => {
@@ -2414,9 +2633,13 @@ async function showQuota() {
       ...windows.map(({ minutes, usedPercent, resetsAt }) => {
         const percent = Math.round(usedPercent);
         const meter = element('meter', { min: 0, max: 100, value: percent, ariaLabel: `${percent}% used` });
-        return element('p', { title: resetsAt ? `Resets ${when(resetsAt)}` : '' }, element('span', { textContent: span(minutes) }), meter, element('span', { textContent: `${percent}%` }));
+        return element('p', { title: resetsAt ? `Resets ${when(resetsAt)}` : '' },
+          element('span', { textContent: span(minutes) }),
+          meter,
+          element('span', { className: 'pct', textContent: `${percent}%` }),
+          ...(resetsAt ? [element('small', { className: 'reset', textContent: resetLabel(resetsAt) })] : []));
       }),
-      ...(windows.length ? [] : [element('p', { textContent: name === 'claude' ? 'Usage shows after Claude answers' : 'Usage unknown' })]));
+      ...(windows.length ? [] : [element('p', { textContent: 'Usage unknown' })]));
   }));
 }
 
@@ -2466,6 +2689,9 @@ function showLease(lease) {
   draw();
 }
 setInterval(guardQuietly(async () => { if (!document.hidden && !$('app').hidden) showLease((await api('GET', 'status')).lease); }), 15_000);
+const refreshQuota = guardQuietly(async () => { if (!document.hidden && !$('app').hidden && Date.now() - quotaReadAt > 110_000) await showQuota(); });
+setInterval(refreshQuota, 120_000); // Not faster: each read starts every agent's program for seconds.
+document.addEventListener('visibilitychange', refreshQuota);
 
 let theme = 'light';
 const dusk = matchMedia('(prefers-color-scheme: dark)');

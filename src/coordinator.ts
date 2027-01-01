@@ -1,7 +1,8 @@
 import { agentNames, type AgentName } from './agent.ts';
 import type { Db } from './db.ts';
 
-export type ProposedTask = { title: string; prompt: string; agent: AgentName; taskChatId?: string };
+export type ProposedTask = { title: string; prompt: string; agent: AgentName; taskChatId?: string; independent?: boolean };
+export type CopyStatus = 'copying' | 'open' | 'accepting' | 'accepted' | 'discarded' | 'fallback' | 'missing';
 export type TaskGroup = 'waiting' | 'ready' | 'working' | 'queued' | 'closed';
 export type TaskSummaryRef = { id: string; title: string; group: TaskGroup };
 export type TaskReport = {
@@ -25,7 +26,8 @@ export function coordinatorPrompt(defaultAgent: AgentName, tasks: TaskSummaryRef
   return `\n\nYou are the coordinator for this project. You have read-only access to the project folder and cannot edit files directly.
 If the user asks a simple question, answer directly without proposing tasks.
 If the user asks for changes or multi-part work, explain briefly and end your reply with a fenced block labeled \`\`\`protheon-tasks containing a JSON array of tasks:
-[{"title": "Short task title", "prompt": "Complete instructions for the worker", "agent": "${defaultAgent}"}]
+[{"title": "Short task title", "prompt": "Complete instructions for the worker", "agent": "${defaultAgent}", "independent": true}]
+Set "independent": true only when a task does not depend on any other open task and can run in parallel in its own copy of the project folder. Omit it or set false when a task builds on another open task.
 Use "${defaultAgent}" as the default agent unless the user named another agent (claude, codex or gemini).
 If a message starts with "[Sub-task report]", summarize what was done, which files changed, and any decision needed from the user in one concise message without proposing duplicate tasks.
 If an important lasting project decision was agreed on, you may suggest saving it to project memory with a fenced block labeled \`\`\`protheon-memory containing a JSON array of short strings: ["Use English in the UI"].${existing}`;
@@ -61,7 +63,9 @@ export function parseCoordinatorTasks(text: string, defaultAgent: AgentName): { 
       if (typeof record.agent !== 'string' || !agentNames.includes(record.agent as AgentName)) return { text, tasks: [] };
       agent = record.agent as AgentName;
     }
-    tasks.push({ title, prompt, agent, ...(taskChatId ? { taskChatId } : {}) });
+    // Missing or invalid independent mark always means not independent.
+    const independent = record.independent === true;
+    tasks.push({ title, prompt, agent, ...(taskChatId ? { taskChatId } : {}), ...(independent ? { independent: true } : {}) });
   }
   const prose = `${text.slice(0, match.index).trimEnd()}${text.slice(match.index + match[0].length)}`.trim();
   return { text: prose || 'Proposed tasks below.', tasks };
@@ -133,13 +137,37 @@ export type SubtaskSummary = {
   group: TaskGroup;
   queuedCount: number;
   filesChanged: number;
+  copyStatus: CopyStatus | null;
+  copyReason: string | null;
+  independent: boolean;
+  waitingFor: { id: string; title: string }[];
+  undoAvailable: boolean;
   lastRun: { id: string; agent: string; status: string; createdAt: number; endedAt: number | null } | null;
 };
 
+/** Returns earlier open sub-tasks in the same project that a non-independent task must wait for. */
+export function blockingOpenTasks(db: Db, projectId: string, beforeRowid: number | null, excludeChatId?: string): { id: string; title: string }[] {
+  const rows = db.all<{ id: string; title: string }>(
+    `SELECT c.id, c.title FROM chats c
+     WHERE c.project_id = ? AND c.role = 'task' AND c.closed_at IS NULL
+       ${excludeChatId ? 'AND c.id != ?' : ''}
+       ${beforeRowid !== null ? 'AND c.rowid < ?' : ''}
+       AND c.copy_status IN ('copying', 'open', 'accepting')
+     ORDER BY c.rowid`,
+    ...[projectId, ...(excludeChatId ? [excludeChatId] : []), ...(beforeRowid !== null ? [beforeRowid] : [])]);
+  return rows;
+}
+
 /** Returns all sub-tasks of a coordinator chat with their current side-panel group. */
 export function listSubtasks(db: Db, coordinatorChatId: string): SubtaskSummary[] {
-  const rows = db.all<{ id: string; title: string; closedAt: number | null }>(
-    'SELECT id, title, closed_at AS closedAt FROM chats WHERE parent_chat_id = ? ORDER BY created_at DESC, rowid DESC',
+  const rows = db.all<{
+    rowid: number; id: string; title: string; projectId: string | null; closedAt: number | null;
+    copyStatus: CopyStatus | null; copyReason: string | null; copyIndependent: number; acceptSnapshot: string | null;
+  }>(
+    `SELECT rowid, id, title, project_id AS projectId, closed_at AS closedAt,
+            copy_status AS copyStatus, copy_reason AS copyReason,
+            copy_independent AS copyIndependent, accept_snapshot AS acceptSnapshot
+     FROM chats WHERE parent_chat_id = ? ORDER BY created_at DESC, rowid DESC`,
     coordinatorChatId);
   return rows.map((row) => {
     const lastRun = db.get<{ id: string; agent: string; status: string; createdAt: number; endedAt: number | null }>(
@@ -153,7 +181,15 @@ export function listSubtasks(db: Db, coordinatorChatId: string): SubtaskSummary[
     const filesChanged = lastRun
       ? db.get<{ c: number }>('SELECT count(*) AS c FROM run_files WHERE run_id = ?', lastRun.id)?.c ?? 0
       : 0;
+    const independent = row.copyIndependent === 1;
+    const waitingFor = !independent && row.projectId && row.closedAt === null && lastRun?.status === 'queued'
+      ? blockingOpenTasks(db, row.projectId, row.rowid, row.id)
+      : [];
     const group = classifyTask({ closedAt: row.closedAt, lastRunStatus: lastRun?.status ?? null, lastAnswer, queuedCount });
-    return { id: row.id, title: row.title, closedAt: row.closedAt, group, queuedCount, filesChanged, lastRun };
+    return {
+      id: row.id, title: row.title, closedAt: row.closedAt, group, queuedCount, filesChanged,
+      copyStatus: row.copyStatus, copyReason: row.copyReason, independent, waitingFor,
+      undoAvailable: Boolean(row.acceptSnapshot), lastRun,
+    };
   });
 }

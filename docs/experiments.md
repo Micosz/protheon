@@ -159,3 +159,15 @@ enabled = false
 - [ ] ส่งอะไรให้ Anthropic ตอนตรวจชื่อเว็บ อ้างจากเอกสารเท่านั้น
 - [ ] เปิดไฟล์ใน Word, Excel, PowerPoint หรือแอปของ Apple
 - [ ] เครื่องมือ Office กับ Codex และ Gemini และ Node.js ที่ลงด้วย nvm
+
+## ทำสำเนาโฟลเดอร์สำหรับงานคู่ขนาน (#118)
+
+วัดบน macOS 27.3 (APFS, `/System/Volumes/Data`), Node.js v26.12.0 ด้วย `node experiments/copy-bench.mjs` เมื่อ 2026-12-31:
+
+| โฟลเดอร์ที่ลอง | วิธี (`cp -cR` / `cp -R`) | `canClone` | เวลา (ms) | ขนาดต้นฉบับ (KB) | พื้นที่เพิ่มจริง (KB) |
+|---|---|---|---|---|---|
+| ชุดจำลอง 10,000 ไฟล์ (`node_modules` ใน `/tmp`) | `cp -cR` | `false` (`ENOSYS` จาก `copyFileSync` + `COPYFILE_FICLONE_FORCE`) | 1,000 | 40,004 | 676 |
+| โปรเจกต์จริงบนดิสก์เครื่องที่มี `node_modules` (`~/.gemini/config`) | `cp -cR` | `false` (`ENOSYS` จาก `copyFileSync` + `COPYFILE_FICLONE_FORCE`) | 85 | 10,912 | 356 |
+| โปรเจกต์จริงใน Google Drive ที่มี `node_modules` (`samut`) | `cp -cR` | `false` (`ENOSYS` จาก `copyFileSync` + `COPYFILE_FICLONE_FORCE`) | 352 | 58,084 | 788 |
+
+หมายเหตุ: `canClone` เป็น `false` เพราะ `fs.copyFileSync(..., constants.COPYFILE_FICLONE_FORCE)` ใน Node.js v26.12.0 บน macOS คืน `ENOSYS: function not implemented` ทั้งที่ระบบไฟล์เป็น APFS และ `libc.clonefile()` กับ `cp -c` สำเร็จ (`rc: 0`) ทั้งจาก `/tmp` และจากโฟลเดอร์ใน Google Drive ที่ซิงก์ไฟล์ลงเครื่องแล้ว
