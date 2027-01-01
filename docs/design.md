@@ -446,7 +446,9 @@ claude -p --safe-mode --strict-mcp-config --setting-sources "" --output-format s
 
 - **File tools** run outside the sandbox. `blockReadsOutsideWorkingDirectories` and `blockWritesOutsideWorkingDirectories` hold them, and `Edit(...)` deny rules protect `.git`, `.codex`, `.claude`, the run folder and attachments. Those rules are patterns, so never put a user's path in them.
 - **Commands** run in the sandbox: `allowUnsandboxedCommands: false`, `failIfUnavailable: true`, `strictAllowlist: true`. **Network on** changes only `allowedDomains` from `[]` to `["*"]`.
-- **Tools:** Bash, Read, Glob, Grep, WebSearch, and for chats also Edit, Write and NotebookEdit. Not WebFetch: it runs outside the sandbox, so it would ignore the network switch.
+- **Tools:** Bash, Read, Glob, Grep, WebSearch, and for chats also Edit, Write and NotebookEdit. Claude's WebFetch remains off. Its hostname permissions cannot enforce a public destination.
+- **Explicit web reads (#42):** In a normal Claude chat with Internet on, begin a message with `Read URL: <https://...>` and put the question on the next line. The server accepts only that explicit request and rechecks the switch at run time. Reviews, side questions, coordinator chats, scheduled runs and other agents do not start a web read. The reader issues anonymous HTTPS GET on port 443, checks every DNS answer against special-use and local interface addresses, pins the connection to a checked IP, verifies TLS for the original host, and validates each of at most three redirects. It rejects proxy use, credentials, and non-text responses. The ten-second budget, 512 KiB input cap and 24,000-character excerpt bound the work. Protheon does not load page assets or run scripts.
+- The final URL (with query and fragment omitted) appears in the run's tool log. The extracted UTF-8 text goes to Claude as untrusted source text for the current run. Protheon does not store a separate copy of the page. Claude and its answers may retain excerpts. Commands and WebSearch retain their normal permissions in the chat. The destination checks apply to Protheon's reader. They do not verify the host's route table or create a network boundary for other tools.
 - **Temporary files:** a private `/private/tmp/samut-XXXXXX` for each run, removed afterwards. Claude silently ignores a longer path and uses a folder it shares with the user's other sessions.
 - Reject a workspace with `*`, `?`, `[` or `]` in its path: the read block does not cover commands there.
 - The user's normal sign-in is used, so there is no separate `CLAUDE_CONFIG_DIR`. `claude auth status` must report `claude.ai`; an API account would be charged for each message.
@@ -603,21 +605,6 @@ Test through HTTP, with fake `claude`, `codex` and `agy` programs first on `PATH
 ## 13. Approved designs, not built yet
 
 Nothing in this section is in the code. Each part becomes a rule when Mark merges it, and moves to its own section with the code. Measurements are in [experiments.md](experiments.md): Claude Code 2.1.358 on Linux with a stand-in API, unless it says otherwise. Repeat them on macOS before the code is merged.
-
-### Claude reads web pages (#42)
-
-> Claude gets `WebFetch` only in a chat whose Internet switch is on. Without the switch the tool is not in `--tools` at all. It runs outside the sandbox, so Protheon depends on the CLI to refuse local addresses, and adds deny rules of its own.
-
-- **Off:** the arguments and settings stay exactly as they are today. The CLI refuses the call, also in a resumed session that had the tool before. In such a session the tool is still *listed* to the model, so test the refusal, not the list. **[tested]**
-- **On, chats only:** add `WebFetch` to `--tools` and to `permissions.allow`. Reviews never get it.
-- **Deny rules with it:** `WebFetch(domain:X)` for `localhost`, `*.localhost`, `*.local`, `127.*.*.*`, `[::1]`, `169.254.*.*`, `10.*.*.*`, `192.168.*.*` and `172.16.*.*` to `172.31.*.*`. The form works for exact addresses, `*.local` and `192.168.*.*` **[tested]**. Test the others with the code.
-- **What the rules cannot see:** a public name that points to this computer or to the home network. The CLI connects to it. It always uses HTTPS and checks the certificate, so an ordinary local server got a connection but no request, and nothing was read. **[tested]** A local server whose certificate this computer trusts can be read. **[tested]** That is the risk that remains.
-- **Redirects** to another host are reported to Claude, not followed. The next call goes through the rules again. **[tested]**
-- **Keep the CLI's domain check.** Before a fetch it sends the host name, not the whole address, to Anthropic ([data usage](https://code.claude.com/docs/en/data-usage)). Do not set `skipWebFetchPreflight`.
-- **The sandbox check** orders a `WebFetch` of the test server with the switch off, and fails if the server sees a connection. `npm run test:sandbox` repeats it in a resumed session.
-- **Show every address** in the chat, as text.
-
-A page can hide an instruction to put workspace data into an address and open it. This is already possible with Internet on, because commands can then reach any site. The switch's description must say that the agent may send what it reads.
 
 ### Tools for Word, Excel and PowerPoint (#81)
 

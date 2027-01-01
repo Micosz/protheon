@@ -45,8 +45,8 @@ export function createClaudeParser(file: string) {
           if (block.type === 'text' && block.text) return [{ type: 'text', payload: { text: block.text } }];
           if (block.type !== 'tool_use') return [];
           if (block.name !== 'Bash') {
-            const { file_path, notebook_path, path, pattern, query } = block.input ?? {};
-            return [{ type: 'tool', payload: { id: String(block.id), name: String(block.name), target: String(file_path ?? notebook_path ?? query ?? pattern ?? path ?? '').slice(0, 1000) } }];
+            const { file_path, notebook_path, path, pattern, query, url } = block.input ?? {};
+            return [{ type: 'tool', payload: { id: String(block.id), name: String(block.name), target: String(url ?? file_path ?? notebook_path ?? query ?? pattern ?? path ?? '').slice(0, 1000) } }];
           }
           commands.set(block.id, String(block.input.command));
           return [{ type: 'command', payload: { id: block.id, command: String(block.input.command) } }];

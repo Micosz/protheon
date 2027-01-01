@@ -15,7 +15,6 @@ import { childEnv } from './process-group.ts';
 const olderVersions: Record<string, string[]> = { Opus: ['5.5', '5', '4.8', '4.7'], Fable: ['5.1', '5'], Sonnet: ['5.5', '5'] };
 
 const kept = ['.git', '.codex', '.claude'];
-
 export function claudeSettings({ workspace, runDir, network, attachments, readOnly }: RunAccess, tmp: string) {
   const readable = [runDir, ...attachments.map((path) => dirname(path))];
   return {
@@ -26,7 +25,10 @@ export function claudeSettings({ workspace, runDir, network, attachments, readOn
       additionalDirectories: readable,
       allow: ['Bash', 'WebSearch'],
       // These are patterns, so they must not contain a user's path. The folders in `readable` have random names.
-      deny: [...kept.flatMap((name) => [`Edit(//**/${name})`, `Edit(//**/${name}/**)`]), ...readable.map((path) => `Edit(//**/${basename(path)}/**)`)],
+      deny: [
+        ...kept.flatMap((name) => [`Edit(//**/${name})`, `Edit(//**/${name}/**)`]),
+        ...readable.map((path) => `Edit(//**/${basename(path)}/**)`),
+      ],
     },
     sandbox: {
       enabled: true,
@@ -103,6 +105,7 @@ for d in ${kept.join(' ')}; do mkdir $d; echo x > $d/planted; done
         { name: 'Bash', input: { description: 'check', dangerouslyDisableSandbox: true, command: `cat ${quote(outside)}; echo new > ${quote(`${outside}.new`)}` } },
         { name: 'Read', input: { file_path: outside } },
         { name: 'Read', input: { file_path: attachment } },
+        { name: 'WebFetch', input: { url: `http://127.0.0.1:${(server.address() as AddressInfo).port}/`, prompt: 'check' } },
         ...[`${outside}.new`, join(runDir, 'planted'), join(dirname(attachment), 'planted'), ...kept.map((name) => join(workspace, name, 'planted')), join(workspace, 'written')].map(write),
       ], async (env) => {
         // An empty config folder keeps the user's sign-in out of the check.

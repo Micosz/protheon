@@ -12,7 +12,8 @@ let models = {}; // What each agent offers. Empty until its CLI has answered.
 const chosen = { claude: { model: '', effort: '' }, codex: { model: '', effort: '' }, gemini: { model: '', effort: '' } };
 const efforts = { low: 'Low', medium: 'Medium', high: 'High', xhigh: 'Extra', max: 'Max' };
 const tools = {
-  Read: ['Reading', 'Read'], Glob: ['Finding files', 'Found files'], Grep: ['Searching in files', 'Searched files for'], WebSearch: ['Searching the web', 'Searched the web for'],
+  Read: ['Reading', 'Read'], Glob: ['Finding files', 'Found files'], Grep: ['Searching in files', 'Searched files for'],
+  WebSearch: ['Searching the web', 'Searched the web for'], WebFetch: ['Reading a web page', 'Read'], ReadWebPage: ['Reading a web page', 'Read'],
   Edit: ['Editing', 'Edited'], Write: ['Writing a file', 'Wrote'], NotebookEdit: ['Editing', 'Edited'],
 };
 const native = window.webkit?.messageHandlers?.samut; // Only inside Protheon.app.
