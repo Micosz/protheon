@@ -20,6 +20,7 @@ import { readLinks, savedLinks } from './links.ts';
 import { findOfficeTools } from './office.ts';
 import { createOfficePreviewer, MAX_OFFICE_PREVIEW, OFFICE_PREVIEW_EXTENSIONS, officePreviewPolicy, type OfficePreviewConverter } from './office-preview.ts';
 import { injectPickerScript } from './preview-picker.ts';
+import { listChatRequests } from './requests.ts';
 import { createRunner, type RunEvent } from './runner.ts';
 import { createScheduler, nextScheduleAt, scheduleColumns, type ScheduleRow } from './schedules.ts';
 import { listSkills } from './skills.ts';
@@ -372,6 +373,7 @@ export async function startServer(options: ServerOptions) {
       memoryProposals: db.all<{ id: string; runId: string; text: string; status: 'pending' | 'saved' | 'dismissed'; createdAt: number }>(
         'SELECT id, run_id AS runId, text, status, created_at AS createdAt FROM memory_proposals WHERE chat_id = ? ORDER BY rowid', id),
       tasks: chat.role === 'coordinator' ? listSubtasks(db, id) : [],
+      requests: listChatRequests(db, id, (options.now ?? Date.now)()),
       events,
       live: runner.live(id),
       latestEventId: db.get<{ seq: number }>("SELECT seq FROM sqlite_sequence WHERE name = 'run_events'")?.seq ?? 0,
@@ -387,7 +389,7 @@ export async function startServer(options: ServerOptions) {
 
     const always = ['POST status', 'PUT settings', 'PATCH settings', 'POST lease/:id', 'POST runs/:id/stop', 'POST projects/:id/stop'];
     const choosing = lease.state().state === 'choose' && route === 'POST backups/:id';
-    if (req.method !== 'GET' && !always.includes(route) && !choosing) lease.assertWritable();
+    if (req.method !== 'GET' && req.method !== 'HEAD' && !always.includes(route) && !choosing) lease.assertWritable();
 
     switch (route) {
       case 'GET status':

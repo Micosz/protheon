@@ -74,7 +74,13 @@ export function createClaudeParser(file: string) {
         if (line.startup_failure_reason === 'resume_target_not_found') return []; // Saying nothing means a missing session.
         if (line.is_error || line.subtype !== 'success') return [{ type: 'failed', message: String(line.result || line.errors?.join('\n') || '') }];
         const { input_tokens = 0, cache_creation_input_tokens = 0, cache_read_input_tokens = 0, output_tokens = 0 } = line.usage ?? {};
+        const denials = Array.isArray(line.permission_denials)
+          ? line.permission_denials
+            .filter((d: any) => typeof d?.tool_name === 'string')
+            .map((d: any) => ({ toolName: String(d.tool_name), filePath: typeof d.tool_input?.file_path === 'string' ? d.tool_input.file_path : undefined }))
+          : [];
         return [
+          ...(denials.length ? [{ type: 'denials' as const, denials }] : []),
           { type: 'usage', payload: { inputTokens: input_tokens + cache_creation_input_tokens + cache_read_input_tokens, cachedInputTokens: cache_read_input_tokens, outputTokens: output_tokens } },
           { type: 'completed' },
         ];

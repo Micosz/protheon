@@ -101,8 +101,16 @@ else {
     process.exit(1);
   }
   limits('allowed', 0.35, mode === 'extra-usage');
+  let customDenials = [];
+  let customCmdOutput = 'Exit code 3\nno such file';
+  const denialsPath = join(folder, 'denials.json');
+  if (existsSync(denialsPath)) {
+    const spec = JSON.parse(readFileSync(denialsPath, 'utf8'));
+    if (Array.isArray(spec.denials)) customDenials = spec.denials;
+    if (typeof spec.commandOutput === 'string') customCmdOutput = spec.commandOutput;
+  }
   say({ type: 'tool_use', id: 't1', name: 'Bash', input: { command: 'cat missing' } });
-  print({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 't1', is_error: true, content: 'Exit code 3\nno such file' }] } });
+  print({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 't1', is_error: true, content: customCmdOutput }] } });
   say({ type: 'tool_use', id: 't2', name: 'Read', input: { file_path: 'notes.txt' } });
   if (args[args.indexOf('--tools') + 1]?.includes('WebFetch')) {
     say({ type: 'tool_use', id: 't3', name: 'WebFetch', input: { url: 'https://example.com/docs', prompt: 'summarize' } });
@@ -110,5 +118,5 @@ else {
   for (const text of ['ได้', 'รับ']) print({ type: 'stream_event', event: { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text } } });
   if (mode === 'hangs') await new Promise((done) => setTimeout(done, 60_000));
   say({ type: 'text', text: `ได้รับ: ${prompt}` });
-  print({ type: 'result', subtype: 'success', is_error: false, result: 'x', usage: { input_tokens: 2, cache_creation_input_tokens: 10, cache_read_input_tokens: 30, output_tokens: 4 } });
+  print({ type: 'result', subtype: 'success', is_error: false, result: 'x', ...(customDenials.length ? { permission_denials: customDenials } : {}), usage: { input_tokens: 2, cache_creation_input_tokens: 10, cache_read_input_tokens: 30, output_tokens: 4 } });
 }

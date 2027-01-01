@@ -13,6 +13,7 @@ import { copyLinks } from './links.ts';
 import { findOfficeTools, officePrompt } from './office.ts';
 import { childEnv, killTree, signalGroup, startTime, stopLeftover } from './process-group.ts';
 import { isExtraUsageNotice, quotaLimitReason } from './quota-guard.ts';
+import { deniedRequestKeys, expireChatRequests, extractRequests, saveRequests, type RawDenial } from './requests.ts';
 import { useSkills } from './skills.ts';
 import type { Snapshots } from './snapshot.ts';
 import { overlaps, recheckWorkspace, type WorkspaceRules } from './workspace.ts';
@@ -24,6 +25,8 @@ type Result = {
   code?: string;
   message?: string;
   sessionId?: string | null;
+  denials?: RawDenial[];
+  commandOutputs?: string[];
 };
 type RunOrigin = 'user' | 'report' | 'schedule';
 type Task = { type: 'message'; text: string; attachmentIds: unknown; replaces?: string; origin?: RunOrigin; unattended?: boolean } | { type: 'retry'; runId: string } | { type: 'review' } | { type: 'side'; text: string };
@@ -167,7 +170,18 @@ export function createRunner(options: {
       const parsed = { text: parsedMemory.text, tasks: parsedTasks.tasks, memories: parsedMemory.memories };
       const text = parsed.text;
       const seen = text ? addMessage(chatId, runId, agent, text, !ok, kind) : prompt_seq;
-      const now = Date.now();
+      const now = (options.now ?? Date.now)();
+      if (agent === 'claude' && kind === 'chat' && chat && chat.role !== 'coordinator' && (result.denials?.length || result.commandOutputs?.length)) {
+        const candidates = extractRequests({
+          denials: result.denials ?? [],
+          commandOutputs: result.commandOutputs ?? [],
+          workspace: chat.copyWorkspace ?? chat.workspace,
+          network: Boolean(chat.network),
+          rules,
+          previouslyDenied: deniedRequestKeys(db, chatId),
+        });
+        if (candidates.length) saveRequests(db, runId, candidates, now);
+      }
       for (const item of parsed.memories) {
         db.run(
           "INSERT INTO memory_proposals (id, chat_id, run_id, text, status, created_at) VALUES (?, ?, ?, ?, 'pending', ?)",
@@ -361,7 +375,8 @@ export function createRunner(options: {
     const runId = randomUUID();
     const kind = task.type === 'review' || task.type === 'side' ? task.type : 'chat';
     db.transaction(() => {
-      const now = Date.now();
+      const now = (options.now ?? Date.now)();
+      if (task.type === 'message') expireChatRequests(db, chatId, now);
       if (replaced) {
         db.run('UPDATE runs SET replaced_at = ? WHERE chat_id = ? AND rowid >= ? AND replaced_at IS NULL', now, chatId, replaced.rowid);
         db.run('UPDATE agent_state SET session_id = NULL, seen_seq = 0 WHERE chat_id = ?', chatId); // Every session has read the old message.
@@ -659,7 +674,8 @@ export function createRunner(options: {
         if (manual) throw new AppError(409, 'run_active', 'This chat is already working');
         return;
       }
-      const now = Date.now();
+      const now = (options.now ?? Date.now)();
+      expireChatRequests(db, chatId, now);
       db.run(
         "INSERT INTO runs (id, chat_id, agent, model, effort, kind, origin, unattended, status, prompt_seq, created_at) VALUES (?, ?, ?, ?, ?, 'chat', ?, ?, 'queued', NULL, ?)",
         runId, chatId, item.agent, item.model, item.effort, item.origin, unattended ? 1 : 0, now);
@@ -829,6 +845,8 @@ export function createRunner(options: {
     let heard = false;
     let stderr = '';
     let ended = false;
+    const denials: RawDenial[] = [];
+    const commandOutputs: string[] = [];
     const timers: NodeJS.Timeout[] = [];
 
     job.interrupt = () => {
@@ -853,12 +871,14 @@ export function createRunner(options: {
         if (output.type === 'session') sessionId = output.sessionId;
         else if (output.type === 'completed') completed = true;
         else if (output.type === 'failed') failure = output.message;
+        else if (output.type === 'denials') denials.push(...output.denials);
         else if (output.type === 'delta') {
           // The page has one live text for each chat, and it belongs to the main task.
           if (job.kind !== 'side') options.onEvent({ id: 0, chatId, runId, type: 'delta', payload: { at: job.live.length, text: output.text }, createdAt: Date.now() });
           job.live += output.text;
         } else {
           if (output.type === 'text') job.live = '';
+          if (output.type === 'command' && typeof output.payload.output === 'string') commandOutputs.push(output.payload.output);
           options.onEvent(saveEvent(chatId, runId, output.type, output.payload));
           if (job.unattended && isExtraUsageNotice(output)) {
             if (job.projectId) {
@@ -903,7 +923,7 @@ export function createRunner(options: {
       else if (resumed && !heard && exitCode !== 0) void complete(job, { status: 'failed', code: 'session_missing', message: "The agent couldn't open its earlier session. Send the message again to start a new one" });
       else if (failure !== undefined || exitCode !== 0) void complete(job, { status: 'failed', code: 'agent_failed', message: failure || stderr.trim().split('\n').at(-1) || 'The agent stopped before it finished' });
       else if (!completed) void complete(job, { status: 'failed', code: 'bad_output', message: "Protheon couldn't read the agent's answer" });
-      else void complete(job, { status: 'succeeded', sessionId });
+      else void complete(job, { status: 'succeeded', sessionId, denials, commandOutputs });
     };
     child.on('error', (error) => {
       console.error(`[${agentName}]`, error.message);
