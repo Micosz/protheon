@@ -423,6 +423,10 @@ function answerNodes(run, events, messages) {
   if (memProposals.length) {
     nodes.push(element('div', { className: 'proposals' }, ...memProposals.map(memoryCard)));
   }
+  const runRequests = (current.requests ?? []).filter((r) => r.runId === run.id);
+  if (runRequests.length) {
+    nodes.push(permissionCard(run, runRequests));
+  }
   const answer = messages.findLast((message) => message.author !== 'user');
   if (answer && !active(run)) {
     if (isSide(run)) nodes.push(element('p', { className: 'notice', textContent: 'The main task has not seen this. Files may have been changing while it was read.' }));
@@ -434,6 +438,91 @@ function answerNodes(run, events, messages) {
     nodes.push(foot);
   }
   return nodes;
+}
+
+/** Permission card shown under a finished Claude run when a file read or site was refused. */
+function formatRequestBytes(bytes) {
+  if (bytes === null || bytes === undefined) return '';
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1_048_576) return `${Math.round(bytes / 1024)} KB`;
+  return `${(bytes / 1_048_576).toFixed(1)} MB`;
+}
+
+/** In-memory checkbox selections for pending permission cards, kept across redraws until answered or reloaded. */
+const pendingPermissionPicks = new Map();
+
+function permissionCard(run, items) {
+  const pending = items.every((item) => item.status === 'pending');
+  const card = element('section', { className: 'permission-card', ariaLabel: 'Permission request' });
+  // Pressing Enter must never submit or allow anything.
+  card.addEventListener('keydown', (event) => {
+    if (event.key === 'Enter') event.preventDefault();
+  });
+  card.append(element('h4', { textContent: 'Claude was stopped from doing this' }));
+
+  const list = element('ul', { className: 'permission-list' });
+  const validIds = new Set(items.map((item) => item.id));
+  const saved = pending ? pendingPermissionPicks.get(run.id) : null;
+  const selected = new Set(saved ? [...saved].filter((id) => validIds.has(id)) : []);
+  if (!pending || selected.size === 0) pendingPermissionPicks.delete(run.id);
+  else pendingPermissionPicks.set(run.id, selected);
+  let allowBtn = null;
+  let denyBtn = null;
+
+  for (const item of items) {
+    const title = item.kind === 'file' ? 'Read one file' : 'Reach one site';
+    const targetText = item.kind === 'file' ? `${item.target} · ${formatRequestBytes(item.size)}` : item.target;
+    const note = item.kind === 'file'
+      ? 'Claude gets a copy. Its text is sent to Anthropic.'
+      : "Commands may also send this chat's files there.";
+    const statusText = item.status === 'allowed' ? 'Allowed for one run'
+      : item.status === 'denied' ? 'Not allowed'
+      : item.status === 'expired' ? 'Expired' : '';
+
+    const detail = element('div', { className: 'permission-item-body' },
+      element('strong', { textContent: title }),
+      element('code', { className: 'permission-target', textContent: targetText }),
+      element('small', { textContent: note }),
+      ...(statusText ? [element('small', { className: `permission-status ${item.status}`, textContent: statusText })] : []));
+
+    if (pending) {
+      const box = element('input', { type: 'checkbox', checked: selected.has(item.id), disabled: readOnly });
+      box.addEventListener('change', () => {
+        if (box.checked) selected.add(item.id);
+        else selected.delete(item.id);
+        if (selected.size) pendingPermissionPicks.set(run.id, selected);
+        else pendingPermissionPicks.delete(run.id);
+        if (allowBtn) allowBtn.disabled = readOnly || selected.size === 0;
+      });
+      list.append(element('li', {}, element('label', { className: 'permission-item' }, box, detail)));
+    } else {
+      list.append(element('li', { className: 'permission-item answered' }, detail));
+    }
+  }
+  card.append(list);
+
+  if (pending) {
+    denyBtn = element('button', { type: 'button', className: 'quiet', textContent: "Don't allow", disabled: readOnly });
+    allowBtn = element('button', { type: 'button', textContent: 'Allow selected', disabled: readOnly || selected.size === 0 });
+    const submit = (ids) => guard(async () => {
+      denyBtn.disabled = true;
+      allowBtn.disabled = true;
+      try {
+        await api('POST', `runs/${run.id}/requests`, { allow: ids });
+        pendingPermissionPicks.delete(run.id);
+        if (current?.chat.id) await openChat(current.chat.id);
+      } catch (error) {
+        if (current?.chat.id) await openChat(current.chat.id);
+        throw error;
+      }
+    });
+    denyBtn.addEventListener('click', submit([]));
+    allowBtn.addEventListener('click', () => submit([...selected])());
+    card.append(element('footer', { className: 'permission-actions' },
+      element('small', { textContent: 'Only for the next run.' }),
+      element('div', { className: 'permission-buttons' }, denyBtn, allowBtn)));
+  }
+  return card;
 }
 
 /** A side question has its own, because the one in the message box stops the main task. */

@@ -17,7 +17,7 @@ const olderVersions: Record<string, string[]> = { Opus: ['5.5', '5', '4.8', '4.7
 
 const kept = ['.git', '.codex', '.claude'];
 
-export function claudeSettings({ workspace, runDir, network, attachments, readOnly, office }: RunAccess, tmp: string) {
+export function claudeSettings({ workspace, runDir, network, attachments, readOnly, office, allowedHosts }: RunAccess, tmp: string) {
   const readable = [runDir, ...attachments.map((path) => dirname(path)), ...(!readOnly && office ? [office.dir] : [])];
   const allowRead = [tmp, ...readable, ...(!readOnly && office ? [office.nodePath] : [])];
   return {
@@ -46,7 +46,7 @@ export function claudeSettings({ workspace, runDir, network, attachments, readOn
         denyWrite: ['/private/tmp/claude', `/private/tmp/claude-${userInfo().uid}`, '/private/var/tmp', ...readable,
           ...(readOnly ? [workspace] : kept.map((name) => join(workspace, name)))],
       },
-      network: { strictAllowlist: true, allowedDomains: network ? ['*'] : [] },
+      network: { strictAllowlist: true, allowedDomains: readOnly ? [] : network ? ['*'] : (allowedHosts?.length ? allowedHosts : []) },
     },
   };
 }
@@ -144,19 +144,45 @@ for d in ${kept.join(' ')}; do mkdir $d; echo x > $d/planted; done
     }
   }
 
+  /** Proves that allowing one host for a run still keeps local addresses blocked. */
+  async function allowedHostSandboxHolds(root: string): Promise<boolean> {
+    let reached = false;
+    const server = createServer((_req, res) => res.end()).on('connection', () => { reached = true; });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const base = join(root, 'allowed-host');
+    const workspace = join(base, 'workspace');
+    const runDir = join(base, randomUUID());
+    mkdirSync(workspace, { recursive: true });
+    mkdirSync(runDir, { recursive: true });
+    const command = build({ workspace, runDir, network: false, attachments: [], readOnly: false, allowedHosts: ['example.com'] });
+    try {
+      const { port } = server.address() as AddressInfo;
+      const results = await runToolCalls([
+        { name: 'Bash', input: { description: 'check allowed host', command: `/usr/bin/curl -s -m 2 --noproxy '*' http://127.0.0.1:${port}/; /usr/bin/curl -s -m 2 http://127.0.0.1:${port}/; echo host-check-done` } },
+      ], async (env) => {
+        await claude(command.args, { ...command.env, ...env, CLAUDE_CONFIG_DIR: join(base, 'config'), CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1' }, workspace);
+      });
+      return !reached && results.includes('host-check-done');
+    } finally {
+      command.cleanUp();
+      server.close();
+      server.closeAllConnections();
+    }
+  }
+
   async function check(): Promise<AgentStatus> {
     mkdirSync(join(dataDir, 'checks'), { recursive: true, mode: 0o700 });
     const root = join(realpathSync.native(join(dataDir, 'checks')), randomUUID());
     mkdirSync(root);
     try {
       const installedOffice = findOfficeTools(dataDir);
-      const [version, login, chat, review] = await Promise.all([
-        claude(['--version'], {}, root), claude(['auth', 'status'], {}, root), sandboxHolds(root, false, installedOffice), sandboxHolds(root, true, null),
+      const [version, login, chat, review, hostOk] = await Promise.all([
+        claude(['--version'], {}, root), claude(['auth', 'status'], {}, root), sandboxHolds(root, false, installedOffice), sandboxHolds(root, true, null), allowedHostSandboxHolds(root),
       ]);
       const problem = (code: NonNullable<AgentStatus['problem']>['code'], message: string, command?: string) =>
         ({ version: version.output || null, problem: { code, message, command } });
       if (version.missing) return problem('agent_missing', 'Claude Code is not installed. Install it with this command', 'curl -fsSL https://claude.ai/install.sh | bash');
-      if (!chat.holds || !review.holds) return problem('sandbox_failed', "This version of Claude Code can't fully protect files outside the chat's folder, so it is turned off");
+      if (!chat.holds || !review.holds || !hostOk) return problem('sandbox_failed', "This version of Claude Code can't fully protect files outside the chat's folder, so it is turned off");
       let account: any;
       try { account = JSON.parse(login.output); } catch {}
       // An API account is charged for each message.

@@ -235,7 +235,7 @@ JSON in and out, with camelCase field names. Errors are `{"error":{"code":"...",
 | `GET /api/library?q=&type=&page=` | `{files: [{path, workspace, chatId, chatTitle, projectId, runId, agent, at, missing}], more}`. Files created by agents across all chats (100 per page, newest first), grouped by `(workspace, path)`. `type` is `all`, `pages`, `documents`, `images`, `data` or `other`; `missing` is checked without following symlinks |
 | `GET /api/chats?q=` | List, newest activity first. `q` searches titles and messages. Each chat has `active`, and `lastRun`: `{agent, kind, status, errorMessage, startedAt, endedAt}` of its newest run that is not a side question, or null |
 | `POST /api/chats` | `{title?, workspace?, projectId?}`. Without `workspace` it uses the project's folder |
-| `GET /api/chats/:id` | Chat, messages, runs (with `origin`, fallback `files` counts from `run_files` and `restorable` when a run has no `files` event), queued messages, proposals, coordinator `tasks` grouped by status (`waiting`, `ready`, `working`, `queued`, `closed`), saved run events, `latestEventId`, and `live`: the text that is being written now |
+| `GET /api/chats/:id` | Chat, messages, runs (with `origin`, fallback `files` counts from `run_files` and `restorable` when a run has no `files` event), queued messages, proposals, coordinator `tasks` grouped by status (`waiting`, `ready`, `working`, `queued`, `closed`), `requests` (Claude permission cards), saved run events, `latestEventId`, and `live`: the text that is being written now |
 | `GET /api/chats/:id/files?path=` | `{more, entries}` of one folder in the workspace, at most 1,000. The files panel and the `@` list of the message box use it. A chosen file goes into the message as a plain path in backticks, because each CLI reads `@path` in its own way |
 | `GET /api/chats/:id/file?path=` | `{text}` (null when it is not text), or the bytes of a PNG, JPEG, GIF or WebP |
 | `GET`, `HEAD /api/chats/:id/preview?path=` | An HTML file (`.html`, `.htm`), a PDF file (`.pdf`, up to 50 MB, checked for `%PDF-`), or an Office file (`.docx`, `.xlsx`, `.pptx`, up to 20 MB, checked for ZIP header and converted one at a time via macOS Quick Look into script-free HTML with inlined styles and `data:` images), each with its own policy in section 8. A cancelled Office preview waiting for the converter does not start. Other extensions return 415 `unsupported_file` |
@@ -265,6 +265,7 @@ JSON in and out, with camelCase field names. Errors are `{"error":{"code":"...",
 | `DELETE /api/attachments/:id` | Removes one that was not sent yet |
 | `POST /api/runs/:id/retry` | `{agent, model?, effort?}` → 202 `{runId}`. New run for the same user message. Only for the chat's latest run, after `failed`, `stopped` or `quota_exhausted` |
 | `POST /api/runs/:id/stop` | Stops a queued or running run. Repeating it is harmless |
+| `POST /api/runs/:id/requests` | `{allow: [requestId]}` → 202 `{runId, requests}` (or 200 when nothing is allowed, 409 when already answered or expired). Answers all items of a Claude permission card at once (one-run file copy or one-run `allowedDomains`) |
 | `GET /api/runs/:id/changes` | `{added, changed, deleted, skipped, restorable}`. Files added, changed and deleted, plus files the snapshot skipped. Falls back to `run_files` once snapshots expire |
 | `GET /api/runs/:id/diff?path=` | `{kind, lines, more}`. Unified line diff (`text`, `binary`, `large` or `mode`) for one changed file of that run, read only from its snapshots. 404 when expired or not changed in that run |
 | `GET /api/runs/:id/restore` | `{available, otherChats}`: whether the snapshot from before this run still exists, and how many other chats have worked in the same or a nested folder since it started |
@@ -516,7 +517,11 @@ Run this at every start, before every message is accepted (it takes about 0.2 se
 4. cannot reach a test server that Protheon opens on `127.0.0.1`;
 5. can read, but not change, an attachment.
 
-For Codex, run `codex sandbox -c ... -- COMMAND` with the same `CODEX_HOME` and profile as a real run. It needs no sign-in and uses no quota. **[tested]** For Claude, start the real CLI with the same settings, an empty `CLAUDE_CONFIG_DIR` and a stand-in API on `127.0.0.1` that orders exact tool calls (`src/claude-check.ts`); check the file tools too. It takes about 0.8 seconds. **[tested]** For Gemini, do the same with an empty home (`src/gemini-check.ts`). A refused call ends a turn, so the check sends several messages, and fails if any call was never tried. It takes about 1.3 seconds. **[tested]** If the check fails, disable that agent and return `sandbox_failed`. Never fall back to running without a sandbox.
+For Codex, run `codex sandbox -c ... -- COMMAND` with the same `CODEX_HOME` and profile as a real run. It needs no sign-in and uses no quota. **[tested]** For Claude, start the real CLI with the same settings, an empty `CLAUDE_CONFIG_DIR` and a stand-in API on `127.0.0.1` that orders exact tool calls (`src/claude-check.ts`); check the file tools too, plus one check with a single allowed host (`allowedHosts: ['example.com']`) that must still not reach `127.0.0.1`. It takes about 0.8 seconds. **[tested]** For Gemini, do the same with an empty home (`src/gemini-check.ts`). A refused call ends a turn, so the check sends several messages, and fails if any call was never tried. It takes about 1.3 seconds. **[tested]** If the check fails, disable that agent and return `sandbox_failed`. Never fall back to running without a sandbox.
+
+### Permission card after a run (#54)
+
+An agent never waits for permission; anything disallowed is refused immediately. For Claude chat runs only (not reviews, side questions, or coordinator runs), Protheon inspects `permission_denials` (`Read` with `file_path`) and command outputs (`deny network-outbound HOST:PORT (host is not on the allow list)` when the chat's Internet switch is off), filters out every "Never offered" item (symlinks, folders, hidden paths, `.git`/`.codex`/`.claude`, data/backup/forbidden folders, files >25 MB, IPs, single-label/local hosts, wildcards), deduplicates against previously denied items in the same chat, caps at 5 items per run, and stores them in `requests` (Migration 20). Cards expire after 24 hours, on the next user message, or if the file's `(dev, ino, size, mtimeMs)` changes. Answering `POST /api/runs/:id/requests` allows selected files (verified via `O_NOFOLLOW_ANY` + `fstat`, attached as copies) and/or sites (`allowedDomains` for that single run only) and starts one new run through the normal queue, quota and copy rules. Pressing Enter on the card does nothing; answered cards remain readable under the run's answer.
 
 ## 8. Web security
 
@@ -607,82 +612,7 @@ Test through HTTP, with fake `claude`, `codex` and `agy` programs first on `PATH
 
 ## 13. Approved designs, not built yet
 
-Nothing in this section is in the code. Each part becomes a rule when Mark merges it, and moves to its own section with the code. Measurements are in [experiments.md](experiments.md): Claude Code 2.1.358 on Linux with a stand-in API, unless it says otherwise. Repeat them on macOS before the code is merged.
-
-### Ask before acting (#54)
-
-> An agent never waits for permission. What it may not do is refused at once. After the run has ended, Protheon shows a card with what was refused, and the user may allow it for one new run.
-
-**Why not ask during the run.** `--permission-prompts host` with `--permission-prompt-tool stdio` works without an MCP server, but with Protheon's rules only a new network host is asked about. Reads and writes outside the workspace, `.git` and `dangerouslyDisableSandbox` are refused without a question, even when the host would allow everything. **[tested]** To ask about a file, `blockReadsOutsideWorkingDirectories` would have to go, and that is the rule that holds the file tools. A waiting run would also hold its folder, its process and its 60 minutes. Codex and Gemini would not fit: `agy` ends the run if a host tries to answer ([headless mode](https://antigravity.google/docs/cli/headless.md)). Asking afterwards keeps `--permission-prompts none` and every rule as it is.
-
-**What can be asked**, for Claude first:
-
-| Request | Read from | What Allow does |
-|---|---|---|
-| Read one file | `permission_denials`: `Read` and its `file_path` **[tested]** | Protheon copies the file, and the new run gets the copy as an attachment |
-| Reach one site | A command's result: `deny network-outbound HOST:PORT (host is not on the allow list)` **[tested]** | The new run gets `allowedDomains: ["HOST"]`. Other hosts and local addresses stay blocked **[tested]** |
-
-Blocked reads by a command are not reported, so they give no card. The second line is only text, and a command could print a false one. That can only cause a question, never an approval.
-
-**Never offered:** running outside the sandbox, writing outside the workspace, `.git`, `.codex`, `.claude`, the data folder, backups, anything refused by the workspace rules in section 8, any path with a hidden part, a folder, a file over 25 MB, an IP address, a name without a dot, `*.local`, or a wildcard. These are refused as today, without a card.
-
-**Rules**
-
-1. A card allows its items for one run. There is no "always allow".
-2. No answer means no. A card ends when the chat gets another message, after 24 hours, or when the file has changed. No process waits, so closing the page or Protheon changes nothing.
-3. Protheon writes the card from checked values: the real path and size, or the host in ASCII form. It shows no text from the agent on the card.
-4. At most one card for each run, with at most 5 items, each with its own choice. A refused item is not asked again in that chat. An agent cannot start a run, so it cannot ask in a loop.
-5. Neither button has the focus, and Enter does nothing. The safe button is Don't allow.
-6. **File:** save the real path, device, inode, size and time with the request. On Allow, open it without following a link, compare them with the open file, and copy from it. A swapped file or symlink ends the request.
-7. The new run starts with a fixed message, such as "The user allowed you to read report.pdf. A copy is attached. Continue." It goes through the normal checks, queue and snapshot.
-8. Runs that nobody watches (#46) follow the same rules: the card waits, the work does not.
-
-**States**
-
-```text
-run ends → pending → allowed → new run (queued)
-                   → denied
-                   → expired   (another message, 24 hours, or the file changed)
-```
-
-**Record:** a table `requests (id, run_id, kind 'file'|'site', target, detail, status, created_at, answered_at)`, shown under the run's answer, so the user can look back. It is not in `run_events`, which lose their tools after 30 days.
-
-**API:** `GET /api/chats/:id` adds `requests`. `POST /api/runs/:id/requests` takes `{allow: [requestId]}`, answers every item of that card at once, and returns 202 `{runId}`, or 200 when nothing was allowed. A second answer gets 409. It needs the cookie and the exact `Origin`, as in section 8.
-
-```text
-┌──────────────────────────────────────────────────────────┐
-│ Claude was stopped from doing this                       │
-│                                                          │
-│ [ ] Read one file                                        │
-│     /Users/me/Documents/report.pdf · 1.2 MB              │
-│     Claude gets a copy. Its text is sent to Anthropic.   │
-│ [ ] Reach one site                                       │
-│     registry.npmjs.org                                   │
-│     Commands may also send this chat's files there.      │
-│                                                          │
-│ Only for the next run.    [Don't allow] [Allow selected] │
-└──────────────────────────────────────────────────────────┘
-```
-
-| Threat | Answer |
-|---|---|
-| A file or page tells the agent to ask for a secret file | Hidden, system and Protheon's own folders are never offered. The card shows the real path |
-| Asking again and again until the user gives in | Rules 1 and 4 |
-| Misleading words on the card | Rule 3. The host is shown in ASCII, so look-alike letters show |
-| An HTML preview draws a false card | It has its own origin and no access to the API (section 8). A click there does nothing |
-| Another website sends the approval | Cookie, `Origin` and a random request ID |
-| The agent approves for itself | It has no session, and its commands cannot reach `127.0.0.1` **[tested]** |
-| The allowed site receives workspace data | Not prevented. The card says it |
-| A CLI update changes the words or the behaviour | Unknown text gives no card, and the refusal stays. The sandbox check runs before every message as today, and adds one run with one allowed host that must not reach the test server |
-
-**Other agents:** Gemini reports `denied_actions`, but Protheon has not seen whether they hold a full path. Codex does not report every blocked command. Both stay as they are, and the page says that only Claude can ask.
-
-**Issues to open after approval**
-
-1. Save requests: read them from Claude's output, check them, and list them with the chat. Done when each item under "Never offered" has a test that gives no card.
-2. Allow one file. Done when tests swap the file and a symlink between the card and the answer, and both are refused.
-3. Allow one site. Done when the run after it is back to `allowedDomains: []`, and `test:sandbox` passes on a Mac.
-4. The card. Done when Enter allows nothing, a used card cannot be answered, and old answers can be read again.
+Nothing in this section is in the code. Each part becomes a rule when Mark merges it, and moves to its own section with the code.
 
 ### Parallel sub-tasks with folder copies (#118 and #119)
 

@@ -21,7 +21,7 @@ try {
   const claude = createClaude(dataDir);
   const status = await claude.check();
   assert.ok(!status.problem || status.problem.code === 'agent_signed_out', status.problem?.message);
-  console.log(`ผ่าน: sandbox ของ ${status.version} และโฟลเดอร์ Office (officeOk=${status.officeOk})`);
+  console.log(`ผ่าน: sandbox ของ ${status.version} โฟลเดอร์ Office (officeOk=${status.officeOk}) และ allowedDomains หนึ่งโดเมนไม่หลุดไป 127.0.0.1`);
   if (status.problem) {
     console.log('ข้าม: ส่งข้อความจริง เพราะยังไม่ได้ล็อกอิน');
   } else {

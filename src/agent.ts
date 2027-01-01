@@ -14,7 +14,7 @@ export type Quota = { exhausted: boolean; windows: { minutes: number; usedPercen
 /** `family` and `version` are for people, `id` is for the CLI. `standard` is the one it uses when none is chosen. A `locked` one is not in the plan. */
 export type AgentModel = { id: string; family: string; version: string; about: string; efforts: string[]; standard: boolean; locked?: boolean };
 /** What one run may touch. */
-export type RunAccess = { workspace: string; runDir: string; network: boolean; attachments: string[]; readOnly: boolean; office?: OfficeTools | null };
+export type RunAccess = { workspace: string; runDir: string; network: boolean; attachments: string[]; readOnly: boolean; office?: OfficeTools | null; allowedHosts?: string[] };
 export type Agent = {
   /** Installed, sandboxed and signed in? Runs before every run, so a CLI update cannot weaken the sandbox unnoticed. */
   check(): Promise<AgentStatus>;
