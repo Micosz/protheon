@@ -176,6 +176,15 @@ enabled = false
 
 เลือกใช้ **ชุด 3** (`Content-Security-Policy: default-src 'none'; frame-ancestors 'self'`, ไม่มีแอตทริบิวต์ `sandbox` บน iframe, ตรวจหัวไฟล์ `%PDF-`, และแสดงเฉพาะใน `Protheon.app` ที่ `decidePolicyFor` ปฏิเสธการนำทางออกจากกรอบย่อย) ส่วนการเลื่อนหน้า ซูม เลือกข้อความ และกดลิงก์ด้วยมือในหน้าต่าง `Protheon.app` อยู่ในรายการทดสอบของคนบน macOS
 
+## ดูตัวอย่างไฟล์ Office (#82)
+
+ทดลองเมื่อ 2027-01-01 บน macOS 27.3 (Build 26C62) ด้วยไฟล์ตัวอย่างภาษาไทยที่มีตาราง 2 ชีต และ 2 สไลด์ (`sample.docx`, `sample.xlsx`, `sample.pptx`):
+
+| วิธีที่ลอง | คำสั่ง | เวลา | ผล |
+|---|---|---|---|
+| 1 (เลือกใช้) | `/usr/bin/qlmanage -p -o <dir> <file>` | 79–138 ms | **ผ่านทั้ง 3 ชนิด** ไม่เปิดหน้าต่าง ได้ `.qlpreview/Preview.html` ที่มีภาษาไทยครบ สำหรับ `.xlsx` Quick Look สร้างแท็บด้วย JS จึงรวม `Attachment*.html` ของแต่ละชีตกับ CSS/รูป (`data:`) เป็น HTML เดียวที่ไม่มี script |
+| 2 | `/usr/bin/qlmanage -t -s 1600 -o <dir> <file>` | 214–376 ms | ผ่านแต่ได้เฉพาะภาพหน้าแรก จึงใช้วิธีที่ 1 |
+
 ## ทำสำเนาโฟลเดอร์สำหรับงานคู่ขนาน (#118)
 
 วัดบน macOS 27.3 (APFS, `/System/Volumes/Data`), Node.js v26.12.0 ด้วย `node experiments/copy-bench.mjs` เมื่อ 2026-12-31:
