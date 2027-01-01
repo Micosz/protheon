@@ -162,7 +162,7 @@ enabled = false
 
 ## ตัวดู PDF ใน WebKit (#39 — รอทดลองบน macOS)
 
-รัน `node experiments/pdf-preview.mjs` แล้วเปิด URL ที่พิมพ์ออกมาใน `Protheon.app` (WKWebView) เพื่อหาชุด CSP + `iframe sandbox` ที่เข้มที่สุดที่ยังแสดง PDF ได้ครบทั้ง 2 หน้า เลือกข้อความได้ ไม่มี alert จาก `/JavaScript` และกดลิงก์ไม่ยิง `/canary`:
+รัน `node experiments/pdf-preview.mjs --wkwebview` บน macOS (เปิดหน้าต่าง `WKWebView` แบบเดียวกับ `Protheon.app` โดยตรง) หรือรัน `node experiments/pdf-preview.mjs` แล้วเปิด URL ใน Safari เพื่อหาชุด CSP + `iframe sandbox` ที่เข้มที่สุดที่ยังแสดง PDF ได้ครบทั้ง 2 หน้า เลือกข้อความได้ ไม่มี alert จาก `/JavaScript` และกดลิงก์ไม่ยิง `/canary`:
 
 | ชุดที่ลอง | CSP | `sandbox` | แสดง 2 หน้า + เลือกข้อความได้ | กัน JS และลิงก์ (`/canary` = 0) |
 |---|---|---|---|---|
