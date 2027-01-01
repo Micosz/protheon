@@ -15,7 +15,7 @@ export async function runCli(readOptions: () => ServerOptions) {
     const open = (url: string) => app ? console.log(`login ${url}`) : execFile('/usr/bin/open', [url], (error) => {
       if (error) console.error('The browser did not open. Press Enter to try again');
     });
-    const server = await startServer({ ...readOptions(), onListen: open, onRunEnd: (run) => { if (app) console.log(`done ${JSON.stringify(run)}`); } });
+    const server = await startServer({ ...readOptions(), checkAgentsInBackground: true, onListen: open, onRunEnd: (run) => { if (app) console.log(`done ${JSON.stringify(run)}`); } });
     console.log(`Protheon is running at http://127.0.0.1:${server.port}`);
     console.log('Press Enter to open the page again, or Ctrl+C to quit');
     if (process.stdin.isTTY) createInterface({ input: process.stdin }).on('line', () => open(server.loginUrl()));

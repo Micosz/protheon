@@ -46,6 +46,8 @@ export type ServerOptions = {
   leaseMs?: number;
   /** The server takes sign-ins and shows its page, but still checks the agents. Until then the API answers `starting`. */
   onListen?(loginUrl: string): void;
+  /** Run initial agent sandbox checks after the server becomes ready, so the page opens immediately. */
+  checkAgentsInBackground?: boolean;
   onRunEnd?(run: { chatId: string; title: string; status: string }): void;
 };
 
@@ -68,7 +70,7 @@ const headers = {
 };
 /** A page made by an agent. It gets an origin of its own, so it cannot use Protheon, and no way to load or send anything. */
 const previewPolicy = "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; base-uri 'none'; form-action 'none'; frame-ancestors 'self'";
-const looks: Record<string, string[]> = { theme: ['light', 'dark', 'auto'], sidebar: ['open', 'closed'] }; // The first is the default.
+const looks: Record<string, string[]> = { theme: ['light', 'dark', 'auto'], sidebar: ['open', 'closed'], figure: ['cloud', 'grass'] }; // The first is the default.
 const files: Record<string, [string, string]> = {
   '/': ['index.html', 'text/html; charset=utf-8'],
   '/app.js': ['app.js', 'text/javascript; charset=utf-8'],
@@ -161,18 +163,31 @@ export async function startServer(options: ServerOptions) {
 
   const readLooks = () => Object.fromEntries(Object.entries(looks).map(([key, [standard]]) => [key, db.get<{ value: string }>('SELECT value FROM settings WHERE key = ?', key)?.value ?? standard]));
   const statuses: Partial<Record<AgentName, AgentStatus>> = {};
+  const checking = new Set<AgentName>();
   const models: Partial<Record<AgentName, AgentModel[]>> = {};
-  const checkAgents = () => Promise.all(Object.entries(options.agents).map(async ([name, agent]) => {
-    statuses[name as AgentName] = await agent.check();
-    delete models[name as AgentName]; // The plan may have changed.
-  }));
+  const checkOneAgent = async (name: AgentName, agent: Agents[AgentName]) => {
+    if (!agent) return;
+    checking.add(name);
+    try {
+      statuses[name] = await agent.check();
+      delete models[name]; // The plan may have changed.
+    } finally {
+      checking.delete(name);
+    }
+    if (ready) {
+      const event: RunEvent = { id: 0, chatId: '', runId: '', type: 'agents', payload: readStatus(), createdAt: Date.now() };
+      streams.forEach((res) => writeEvent(res, event));
+    }
+  };
+  const checkAgents = () => Promise.all(Object.entries(options.agents).map(([name, agent]) => checkOneAgent(name as AgentName, agent)));
   const readStatus = () => ({
     ...readLooks(),
     lease: lease.state(),
     agents: agentNames.map((name) => {
+      if (checking.has(name)) return { name, available: false, checking: true, version: null, problem: null };
       const { version, problem } = statuses[name]
         ?? { version: null, problem: { code: 'agent_missing', message: 'This version of Protheon does not support it' } };
-      return { name, available: !problem, version, problem: problem ?? null };
+      return { name, available: !problem, checking: false, version, problem: problem ?? null };
     }),
   });
 
@@ -375,11 +390,11 @@ export async function startServer(options: ServerOptions) {
         return reply(200, readStatus());
       case 'GET quota': // Apart from the status, because reading it can take seconds.
         return reply(200, Object.fromEntries(await Promise.all(Object.entries(options.agents)
-          .map(async ([name, agent]) => [name, statuses[name as AgentName]?.problem ? null : await agent.quota()]))));
+          .map(async ([name, agent]) => [name, checking.has(name as AgentName) || statuses[name as AgentName]?.problem ? null : await agent.quota()]))));
       case 'GET models': // Apart from the status for the same reason.
         return reply(200, Object.fromEntries(await Promise.all(Object.entries(options.agents).map(async ([key, agent]) => {
           const name = key as AgentName;
-          if (!models[name] && !statuses[name]?.problem) models[name] = await agent.models() ?? undefined;
+          if (!models[name] && !checking.has(name) && !statuses[name]?.problem) models[name] = await agent.models() ?? undefined;
           return [name, models[name] ?? []];
         }))));
       case 'GET skills':
@@ -1181,7 +1196,12 @@ export async function startServer(options: ServerOptions) {
     options.onListen?.(loginUrl()); // The page shows that Protheon is starting.
     await runner.recover();
     attachments.cleanUp();
-    await checkAgents();
+    if (options.checkAgentsInBackground) {
+      for (const name of Object.keys(options.agents)) checking.add(name as AgentName);
+      void checkAgents();
+    } else {
+      await checkAgents();
+    }
     if (options.defaultBackupFolder) backups.useDefaultFolder(options.defaultBackupFolder, usedPaths());
     await lease.start();
     ready = true;
