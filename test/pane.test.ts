@@ -90,7 +90,7 @@ test('two chats in different folders stream [slow] concurrently over one /api/ev
   })();
 
   await Promise.all([
-    app.send(a.id, 'claude', '[slow] left message'),
+    app.send(a.id, 'claude', '[stubborn] left message'),
     app.send(b.id, 'codex', '[slow] right message'),
   ]);
 
