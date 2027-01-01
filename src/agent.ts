@@ -8,7 +8,7 @@ export type AgentProblem = {
   message: string;
   command?: string;
 };
-export type AgentStatus = { version: string | null; problem?: AgentProblem };
+export type AgentStatus = { version: string | null; problem?: AgentProblem; officeOk?: boolean };
 /** Window lengths differ by plan, so they are shown as the CLI reports them. */
 export type Quota = { exhausted: boolean; windows: { minutes: number; usedPercent: number; resetsAt: number | null }[] };
 /** `family` and `version` are for people, `id` is for the CLI. `standard` is the one it uses when none is chosen. A `locked` one is not in the plan. */

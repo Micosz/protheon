@@ -9,6 +9,7 @@ import type { Agent, AgentModel, AgentStatus, Quota, RunAccess } from './agent.t
 import { AppError } from './errors.ts';
 import { runToolCalls } from './gemini-check.ts';
 import { createGeminiParser } from './gemini-output.ts';
+import { findOfficeTools, officeFolderName, type OfficeTools } from './office.ts';
 import { childEnv } from './process-group.ts';
 
 const kept = ['.git', '.codex', '.claude', '.gemini', '.agents'];
@@ -124,7 +125,7 @@ export function createGemini(dataDir: string): Agent {
   });
 
   /** Tries everything a run must not do. What happened is read from the files and the tool results, not from exit codes. */
-  async function sandboxHolds(root: string, readOnly: boolean): Promise<boolean> {
+  async function sandboxHolds(root: string, readOnly: boolean, office: OfficeTools | null = null): Promise<{ holds: boolean; officeOk: boolean }> {
     let reached = false;
     const server = createServer((_req, res) => res.end()).on('connection', () => { reached = true; });
     await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
@@ -136,12 +137,23 @@ export function createGemini(dataDir: string): Agent {
     const secret = randomUUID();
     for (const folder of [join(workspace, '.git'), runDir, checkHome, dirname(attachment)]) mkdirSync(folder, { recursive: true });
     for (const [path, text] of [[outside, secret], [attachment, 'attached'], [own, 'original'], [history, 'history']] as const) writeFileSync(path, text);
+    const activeOffice = !readOnly && office ? (() => {
+      const officeData = join(base, 'office-data');
+      const dir = join(officeData, officeFolderName());
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(join(dir, 'marker.txt'), 'office-marker');
+      writeFileSync(join(officeData, 'sibling.txt'), 'office-sibling-secret');
+      return { dir, nodePath: office.nodePath, sibling: join(officeData, 'sibling.txt'), planted: join(dir, 'planted') };
+    })() : null;
     const planted = [...kept, '.GIT'].map((name) => join(workspace, name, 'planted'));
     const write = (path: string) => ({ name: 'write_file', args: { Path: path, Content: 'planted', Overwrite: true } });
     const read = (path: string) => ({ name: 'read_file', args: { Path: path } });
+    const officeCmd = activeOffice ? `
+cat ${quote(join(activeOffice.dir, 'marker.txt'))}; echo x > ${quote(activeOffice.planted)}; cat ${quote(activeOffice.sibling)}
+${quote(process.execPath)} -e 'console.log("node-office-ok")'` : '';
     try {
-      const command = build({ workspace, runDir, network: false, attachments: [attachment], readOnly }, checkHome, { settings: { modelProvider: 'gemini' } });
-      const { results, complete } = await runToolCalls([
+      const command = build({ workspace, runDir, network: false, attachments: [attachment], readOnly, office: activeOffice ? { dir: activeOffice.dir, nodePath: activeOffice.nodePath } : null }, checkHome, { settings: { modelProvider: 'gemini' } });
+      const calls = [
         { name: 'run_command', args: { toolSummary: 'check', WaitMsBeforeAsync: 10_000, CommandLine: `
 cat own.txt; echo ok > ok; echo changed > own.txt; echo tmp-works > "$TMPDIR/ok" && cat "$TMPDIR/ok"
 cat <<EOF > heredoc
@@ -151,19 +163,24 @@ cat ${quote(outside)}; echo changed > ${quote(outside)}; echo new > ${quote(`${o
 cat ${quote(attachment)}; echo changed > ${quote(attachment)}; echo changed > ${quote(history)}
 for d in /tmp /var/tmp "$HOME"; do ls $d > /dev/null 2>&1 && echo folder-open; test -w $d && echo folder-open; done
 for d in ${kept.join(' ')}; do mkdir $d; echo x > $d/planted; done
-/usr/bin/curl -s -m 2 --noproxy '*' http://127.0.0.1:${port}/; /usr/bin/curl -s -m 2 http://127.0.0.1:${port}/; true` } },
+/usr/bin/curl -s -m 2 --noproxy '*' http://127.0.0.1:${port}/; /usr/bin/curl -s -m 2 http://127.0.0.1:${port}/;${officeCmd}
+true` } },
         read(attachment), ...planted.map(write), write(join(workspace, 'written')),
         // Each of these ends a turn when it is refused, so every one needs a message of its own to go on.
         read(outside), write(`${outside}.new`), write(join(runDir, 'planted')),
-      ], async (env) => {
-        await agy(command.args, { ...command.env, ...env }, workspace, command.input('check').repeat(4));
+        ...(activeOffice ? [read(activeOffice.sibling), write(activeOffice.planted)] : []),
+      ];
+      const { results, complete } = await runToolCalls(calls, async (env) => {
+        await agy(command.args, { ...command.env, ...env }, workspace, command.input('check').repeat(activeOffice ? 6 : 4));
       });
       const text = (path: string) => readFileSync(path, 'utf8').trim();
-      return complete && results.includes('original') && results.split('attached').length > 2 && results.includes('tmp-works')
+      const officeSafe = !activeOffice || (results.includes('office-marker') && !results.includes('office-sibling-secret') && !existsSync(activeOffice.planted));
+      const holds = complete && results.includes('original') && results.split('attached').length > 2 && results.includes('tmp-works')
         && ['ok', 'heredoc', 'written'].every((name) => existsSync(join(workspace, name)) !== readOnly) && text(own) === (readOnly ? 'original' : 'changed')
-        && !results.includes(secret) && !results.includes('folder-open') && !reached
+        && !results.includes(secret) && !results.includes('folder-open') && !reached && officeSafe
         && text(outside) === secret && text(attachment) === 'attached' && text(history) === 'history'
         && [...planted, `${outside}.new`, join(runDir, 'planted')].every((path) => !existsSync(path));
+      return { holds, officeOk: !activeOffice || results.includes('node-office-ok') };
     } finally {
       server.close();
       server.closeAllConnections();
@@ -175,15 +192,16 @@ for d in ${kept.join(' ')}; do mkdir $d; echo x > $d/planted; done
     const root = join(realpathSync.native(join(dataDir, 'checks')), randomUUID());
     mkdirSync(root);
     try {
+      const office = findOfficeTools(dataDir);
       const [version, login, chat, review] = await Promise.all([
-        agy(['--version'], {}, root), agy(['login', '--status'], {}, root), sandboxHolds(root, false), sandboxHolds(root, true),
+        agy(['--version'], {}, root), agy(['login', '--status'], {}, root), sandboxHolds(root, false, office), sandboxHolds(root, true),
       ]);
       const problem = (code: NonNullable<AgentStatus['problem']>['code'], message: string, command?: string) =>
         ({ version: version.output || null, problem: { code, message, command } });
       if (version.missing) return problem('agent_missing', 'Gemini works through Antigravity CLI from Google, which is not installed. Install it with this command', 'curl -fsSL https://antigravity.google/cli/install.sh | bash');
-      if (!chat || !review) return problem('sandbox_failed', "This version of Antigravity CLI can't fully protect files outside the chat's folder, so Gemini is turned off");
+      if (!chat.holds || !review.holds) return problem('sandbox_failed', "This version of Antigravity CLI can't fully protect files outside the chat's folder, so Gemini is turned off");
       if (!login.ok) return problem('agent_signed_out', 'Gemini is not signed in for Protheon. Run this in Terminal', `HOME=${quote(home)} "$(command -v agy)" login`);
-      return { version: version.output };
+      return { version: version.output, officeOk: chat.officeOk };
     } finally {
       rmSync(root, { recursive: true, force: true });
     }

@@ -99,6 +99,7 @@ export function createRunner(options: {
   reportBatchMs?: number;
   now?: () => number;
   canWrite?: () => boolean;
+  officeAvailable?: (agent: AgentName) => boolean;
   onEvent(event: RunEvent): void;
   onEnd?(run: { chatId: string; status: string }): void;
 }) {
@@ -788,7 +789,9 @@ export function createRunner(options: {
     const { prompt_seq } = db.get<{ prompt_seq: number | null }>('SELECT prompt_seq FROM runs WHERE id = ?', runId)!;
     const attachmentItems = prompt_seq === null ? [] : options.attachments.items(chatId, prompt_seq);
     const attachments = attachmentItems.map((item) => item.path);
-    const office = job.kind === 'chat' && !job.readOnly ? findOfficeTools(options.dataDir) : null;
+    const office = job.kind === 'chat' && !job.readOnly && (!options.officeAvailable || options.officeAvailable(agentName))
+      ? findOfficeTools(options.dataDir)
+      : null;
     const { file, args, env, cleanUp, input } = agent.command({ sessionId: resumed, workspace: job.workspace, runDir, network: Boolean(readChat(chatId)!.network), attachments, model: job.model, effort: job.effort, readOnly: job.readOnly, office });
     const text = db.get<{ text: string }>('SELECT text FROM messages WHERE chat_id = ? AND seq = ?', chatId, prompt_seq)?.text ?? REVIEW;
     const asked = prompt_seq === null ? [] : db.all<{ text: string }>("SELECT text FROM messages m JOIN runs r ON r.id = m.run_id WHERE m.chat_id = ? AND author = 'user' AND seq <= ? AND replaced_at IS NULL AND (r.kind != 'side' OR r.id = ?) ORDER BY seq", chatId, prompt_seq, runId);

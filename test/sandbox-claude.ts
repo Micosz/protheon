@@ -7,6 +7,7 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { createClaude } from '../src/claude.ts';
 import { createCodex } from '../src/codex.ts';
+import { officeFolderName } from '../src/office.ts';
 import { startServer } from '../src/server.ts';
 import { client, testOptions } from './helper.ts';
 
@@ -15,10 +16,12 @@ const dataDir = join(root, "ข้อมูล (1), {a} 'x'");
 let server: Awaited<ReturnType<typeof startServer>> | undefined;
 try {
   mkdirSync(join(root, 'home'));
+  // Proves the sandbox check also verifies Office tools: readable, not writable, sibling unreadable, and Node.js runnable.
+  mkdirSync(join(dataDir, officeFolderName(), 'node_modules'), { recursive: true });
   const claude = createClaude(dataDir);
   const status = await claude.check();
   assert.ok(!status.problem || status.problem.code === 'agent_signed_out', status.problem?.message);
-  console.log(`ผ่าน: sandbox ของ ${status.version}`);
+  console.log(`ผ่าน: sandbox ของ ${status.version} และโฟลเดอร์ Office (officeOk=${status.officeOk})`);
   if (status.problem) {
     console.log('ข้าม: ส่งข้อความจริง เพราะยังไม่ได้ล็อกอิน');
   } else {

@@ -211,6 +211,7 @@ export async function startServer(options: ServerOptions) {
     reportBatchMs: options.reportBatchMs,
     now: options.now,
     canWrite: () => lease.state().state !== 'locked' && lease.state().state !== 'choose',
+    officeAvailable: (name) => statuses[name]?.officeOk !== false,
     onEvent: (event) => streams.forEach((res) => writeEvent(res, event)),
     onEnd: ({ chatId, status }) => options.onRunEnd?.({ chatId, status, title: findChat(chatId).title }),
   });
@@ -1090,11 +1091,16 @@ export async function startServer(options: ServerOptions) {
         await runner.restore(id!, undo);
         return reply(200, {});
       }
-      case 'GET settings':
+      case 'GET settings': {
+        const installed = Boolean(findOfficeTools(options.dataDir));
+        const unavailableAgents = installed
+          ? agentNames.filter((name) => statuses[name] && !statuses[name]!.problem && statuses[name]!.officeOk === false)
+          : [];
         return reply(200, {
           ...await backups.status(),
-          officeTools: { installed: Boolean(findOfficeTools(options.dataDir)), command: 'npm run install-office' },
+          officeTools: { installed, command: 'npm run install-office', unavailableAgents },
         });
+      }
       case 'PUT settings': {
         const body = await readJson(req);
         if (typeof body.dailyBackup !== 'boolean') throw bad('That setting is not valid');

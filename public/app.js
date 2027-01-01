@@ -2742,9 +2742,10 @@ function showSettings(settings) {
   }));
   if (!settings.backups.length) $('backups').append(element('li', { textContent: 'No backups yet' }));
   if (settings.officeTools) {
+    const blocked = (settings.officeTools.unavailableAgents ?? []).map((name) => names[name] ?? name);
     $('office-status').replaceChildren(
       settings.officeTools.installed
-        ? 'Installed. Agents can read these libraries to create .docx, .xlsx and .pptx files without internet.'
+        ? `Installed. Agents can read these libraries to create .docx, .xlsx and .pptx files without internet.${blocked.length ? ` Not available in ${blocked.join(', ')} (Node.js could not start inside its sandbox).` : ''}`
         : 'Not installed. To let agents create Word, Excel and PowerPoint files offline, run: ',
       ...(settings.officeTools.installed ? [] : [element('code', { textContent: settings.officeTools.command })]),
     );

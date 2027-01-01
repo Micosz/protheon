@@ -4,6 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { createGemini } from '../src/gemini.ts';
+import { officeFolderName } from '../src/office.ts';
 import { startServer } from '../src/server.ts';
 import { client, testOptions } from './helper.ts';
 
@@ -11,9 +12,12 @@ const root = realpathSync.native(mkdtempSync(join(homedir(), 'samut-sandbox-')))
 let server: Awaited<ReturnType<typeof startServer>> | undefined;
 try {
   mkdirSync(join(root, 'home'));
-  const status = await createGemini(join(root, "ข้อมูล (1) 'x'")).check();
+  const checkData = join(root, "ข้อมูล (1) 'x'");
+  // Proves the sandbox check also verifies Office tools: readable, not writable, sibling unreadable, and Node.js runnable.
+  mkdirSync(join(checkData, officeFolderName(), 'node_modules'), { recursive: true });
+  const status = await createGemini(checkData).check();
   assert.ok(!status.problem || status.problem.code === 'agent_signed_out', status.problem?.message);
-  console.log(`ผ่าน: sandbox ของ ${status.version} รวมถึง path ที่มีช่องว่าง เครื่องหมายคำพูด และภาษาไทย`);
+  console.log(`ผ่าน: sandbox ของ ${status.version} รวมถึง path ที่มีช่องว่าง เครื่องหมายคำพูด ภาษาไทย และโฟลเดอร์ Office (officeOk=${status.officeOk})`);
 
   // The sign-in is made for Protheon's own data folder. It never opens the files in it.
   const gemini = createGemini(process.env.SAMUT_DATA_DIR ?? join(homedir(), 'Library/Application Support/Samut'));

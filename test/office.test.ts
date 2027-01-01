@@ -1,13 +1,16 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, readFileSync } from 'node:fs';
-import { basename, join } from 'node:path';
-import { test } from 'node:test';
-import { claudeSettings } from '../src/claude.ts';
-import { permissionArgs } from '../src/codex.ts';
-import { geminiSettings } from '../src/gemini.ts';
+import { chmodSync, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { basename, delimiter, join } from 'node:path';
+import { test, type TestContext } from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { claudeSettings, createClaude } from '../src/claude.ts';
+import { createCodex, permissionArgs } from '../src/codex.ts';
+import { createGemini, geminiSettings } from '../src/gemini.ts';
+import { installOfficeTools } from '../src/install-office.ts';
 import { findOfficeTools, officeFolderName, officePrompt } from '../src/office.ts';
+import { startServer } from '../src/server.ts';
 import { fakeCodex } from './fake-agent.ts';
-import { start } from './helper.ts';
+import { client, start, tempFolder, testOptions } from './helper.ts';
 
 test('root package.json stays free of runtime dependencies and office/ pins exact libraries', () => {
   const rootPkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
@@ -33,7 +36,7 @@ test('Office tools are read-only for chats across all three adapters, excluded f
 
   // 1. Not installed: settings reports false, prompt has no office hint, RunAccess.office is null.
   const beforeSettings = (await app.request('GET', 'settings')).body;
-  assert.deepEqual(beforeSettings.officeTools, { installed: false, command: 'npm run install-office' });
+  assert.deepEqual(beforeSettings.officeTools, { installed: false, command: 'npm run install-office', unavailableAgents: [] });
   await app.send(chat.id, '[inspect] before', { agent: 'codex' });
   const beforePrompt = JSON.parse((await app.finished(chat.id)).messages.at(-1).text).prompt as string;
   assert.equal(seenAccess.at(-1)?.office, null);
@@ -48,7 +51,7 @@ test('Office tools are read-only for chats across all three adapters, excluded f
   assert.equal(basename(tools.dir), officeFolderName());
 
   const afterSettings = (await app.request('GET', 'settings')).body;
-  assert.deepEqual(afterSettings.officeTools, { installed: true, command: 'npm run install-office' });
+  assert.deepEqual(afterSettings.officeTools, { installed: true, command: 'npm run install-office', unavailableAgents: [] });
 
   // Chat run receives tools and prompt instructions; review run receives neither.
   await app.send(chat.id, '[inspect] after', { agent: 'claude' });
@@ -91,4 +94,107 @@ test('Office tools are read-only for chats across all three adapters, excluded f
   assert.ok(gemini.permissions.allow.includes(`read_file(${tools.dir})`));
   assert.ok(gemini.permissions.allow.includes(`read_file(${tools.nodePath})`));
   assert.ok(gemini.permissions.deny.includes(`write_file(${tools.dir})`));
+
+  // 4. User's own folders named `office` and `bin` inside workspace remain writable.
+  const userOffice = join(chat.workspace, 'office');
+  const userBin = join(chat.workspace, 'bin');
+  mkdirSync(userOffice, { recursive: true });
+  mkdirSync(userBin, { recursive: true });
+  writeFileSync(join(userOffice, 'notes.txt'), 'before');
+  writeFileSync(join(userBin, 'tool.sh'), 'before');
+  assert.ok(!claude.sandbox.filesystem.denyWrite.some((p: string) => p === userOffice || p === userBin));
+  assert.ok(!gemini.permissions.deny.some((rule: string) => rule.includes(userOffice) || rule.includes(userBin)));
+  writeFileSync(join(userOffice, 'notes.txt'), 'after');
+  writeFileSync(join(userBin, 'tool.sh'), 'after');
+  assert.equal(readFileSync(join(userOffice, 'notes.txt'), 'utf8'), 'after');
+  assert.equal(readFileSync(join(userBin, 'tool.sh'), 'utf8'), 'after');
+});
+
+test('installOfficeTools uses a temporary folder and keeps an existing install on failure', (t) => {
+  const root = tempFolder(t);
+  const dataDir = join(root, 'data');
+
+  // Interrupted initial install must not look installed and must clean up its temporary folder.
+  assert.throws(() => installOfficeTools(dataDir, (cwd) => {
+    mkdirSync(join(cwd, 'node_modules'), { recursive: true });
+    throw new Error('interrupted');
+  }), /interrupted/);
+  assert.equal(findOfficeTools(dataDir), null);
+  assert.deepEqual(readdirSync(dataDir), []);
+
+  // Successful install populates target atomically.
+  const target = installOfficeTools(dataDir, (cwd) => {
+    mkdirSync(join(cwd, 'node_modules'), { recursive: true });
+    writeFileSync(join(cwd, 'node_modules', 'marker.txt'), 'v1');
+  });
+  assert.ok(findOfficeTools(dataDir));
+  assert.equal(readFileSync(join(target, 'node_modules', 'marker.txt'), 'utf8'), 'v1');
+
+  // Failed second install must not remove or corrupt the working install.
+  assert.throws(() => installOfficeTools(dataDir, (cwd) => {
+    mkdirSync(join(cwd, 'node_modules'), { recursive: true });
+    writeFileSync(join(cwd, 'node_modules', 'marker.txt'), 'v2-broken');
+    throw new Error('reinstall failed');
+  }), /reinstall failed/);
+  assert.ok(findOfficeTools(dataDir));
+  assert.equal(readFileSync(join(target, 'node_modules', 'marker.txt'), 'utf8'), 'v1');
+  assert.deepEqual(readdirSync(dataDir), [officeFolderName()]);
+});
+
+async function startWithFakeClis(t: TestContext) {
+  const root = tempFolder(t);
+  const bin = join(root, 'bin');
+  mkdirSync(bin);
+  for (const [cmd, script] of [['claude', 'fake-claude-cli.mjs'], ['codex', 'fake-codex-cli.mjs'], ['agy', 'fake-agy-cli.mjs']] as const) {
+    copyFileSync(fileURLToPath(new URL(script, import.meta.url)), join(bin, script));
+    writeFileSync(join(bin, cmd), `#!/bin/sh\nexec '${process.execPath}' '${bin}/${script}' "$@"\n`);
+    chmodSync(join(bin, cmd), 0o755);
+  }
+  const mode = (value: string) => writeFileSync(join(bin, 'mode'), value);
+  mode('good');
+  const prevPath = process.env.PATH;
+  process.env.PATH = bin + delimiter + prevPath;
+  t.after(() => { process.env.PATH = prevPath; });
+
+  const dataDir = join(root, 'data');
+  mkdirSync(join(dataDir, officeFolderName(), 'node_modules'), { recursive: true });
+  const options = {
+    ...testOptions(root),
+    dataDir,
+    agents: { claude: createClaude(dataDir), codex: createCodex(dataDir), gemini: createGemini(dataDir) },
+  };
+  const server = await startServer(options);
+  t.after(() => server.stop());
+  const app = await client(server.port, server.loginUrl());
+  return { ...app, root, bin, dataDir, mode };
+}
+
+test('office sandbox leaks fail sandbox_failed and missing Node.js disables tools per agent', async (t) => {
+  const app = await startWithFakeClis(t);
+  const chat = await app.createChat();
+
+  for (const agent of ['claude', 'codex', 'gemini'] as const) {
+    for (const badMode of ['office-write', 'office-sibling']) {
+      app.mode(badMode);
+      const sent = await app.send(chat.id, 'hello', { agent });
+      assert.deepEqual([sent.status, sent.body.error?.code], [503, 'sandbox_failed'], `${agent}:${badMode}`);
+    }
+  }
+
+  // If Node.js cannot start inside an agent's sandbox, the agent stays available,
+  // Settings reports it in unavailableAgents, and runs do not receive Office tools.
+  app.mode('office-no-node');
+  const status = (await app.request('POST', 'status')).body;
+  for (const entry of status.agents) {
+    assert.equal(entry.problem, null, `${entry.name} should stay available without Node.js`);
+  }
+  const settings = (await app.request('GET', 'settings')).body;
+  assert.equal(settings.officeTools.installed, true);
+  assert.deepEqual(settings.officeTools.unavailableAgents.sort(), ['claude', 'codex', 'gemini']);
+  // Agent still runs normally, without Office tools attached.
+  const sent = await app.send(chat.id, 'hello without node', { agent: 'claude' });
+  assert.equal(sent.status, 202);
+  const done = await app.finished(chat.id);
+  assert.equal(done.runs.at(-1).status, 'succeeded');
+  assert.ok(!existsSync(join(app.dataDir, 'office-sibling-leftover')));
 });
