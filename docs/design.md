@@ -497,7 +497,7 @@ The prompt goes to stdin as `{"event":"user","message":{"content":"..."}}`.
 | `result` | Completion, or failure if `status` is not `SUCCESS` or something was refused |
 | `result`, `conversation "..." not found` | `session_missing` |
 
-- **Office tools (#81):** optional read-only libraries (`docx`, `exceljs`, `pptxgenjs`) live in `office/package.json` + `office/package-lock.json` (never in root `package.json`, never loaded by Protheon itself). Installed only when the user runs `npm run install-office` (`npm ci --ignore-scripts`) into `<dataDir>/samut-office-<hash>/`. When installed, chat runs (never reviews) pass `{ dir, nodePath }` in `RunAccess` (Claude: `dir` in `readable` and `nodePath` in `sandbox.filesystem.allowRead` only; Codex: both `"read"`; Gemini: `read_file(...)` for both and `write_file(dir)` denied) and append a short usage hint to the prompt. When absent, arguments and prompts stay unchanged.
+- **Office tools (#81):** optional read-only libraries (`docx`, `exceljs`, `pptxgenjs`) live in `office/package.json` + `office/package-lock.json` (never in root `package.json`, never loaded by Protheon itself). Installed only when the user runs `npm run install-office` (`npm ci --ignore-scripts`) into `<dataDir>/samut-office-<hash>/`. When installed, chat runs (never reviews) pass `{ dir, nodePath }` in `RunAccess` (Claude: `dir` in `readable` and `nodePath` in `sandbox.filesystem.allowRead` only; Codex: both `"read"`; Gemini: `read_file(...)` for both and `write_file(dir)` denied) and append a short usage hint to the prompt. When absent, arguments and prompts stay unchanged. During replacement, a complete previous copy stays available until the new copy is in place.
 
 ### Reviews
 

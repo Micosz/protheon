@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { chmodSync, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { basename, delimiter, join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -138,6 +138,21 @@ test('installOfficeTools uses a temporary folder and keeps an existing install o
   }), /reinstall failed/);
   assert.ok(findOfficeTools(dataDir));
   assert.equal(readFileSync(join(target, 'node_modules', 'marker.txt'), 'utf8'), 'v1');
+  assert.deepEqual(readdirSync(dataDir), [officeFolderName()]);
+});
+
+test('Office tools remain available after interruption during the directory swap', t => {
+  const root = tempFolder(t);
+  const dataDir = join(root, 'data');
+  const install = (marker: string) => installOfficeTools(dataDir, cwd => {
+    mkdirSync(join(cwd, 'node_modules'));
+    writeFileSync(join(cwd, 'node_modules', 'marker.txt'), marker);
+  });
+  const target = install('old');
+  renameSync(target, target + '.previous');
+  assert.equal(readFileSync(join(findOfficeTools(dataDir)!.dir, 'node_modules', 'marker.txt'), 'utf8'), 'old');
+  install('new');
+  assert.equal(readFileSync(join(findOfficeTools(dataDir)!.dir, 'node_modules', 'marker.txt'), 'utf8'), 'new');
   assert.deepEqual(readdirSync(dataDir), [officeFolderName()]);
 });
 

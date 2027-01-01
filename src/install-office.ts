@@ -8,7 +8,7 @@ import { officeFolderName, officeSourcePath } from './office.ts';
 
 /**
  * Installs Office libraries into a temporary folder next to the final destination, then renames atomically
- * so an interrupted install never looks installed and a failed reinstall never removes a working copy.
+ * so only complete copies appear installed and a restart can still find the previous copy.
  */
 export function installOfficeTools(
   dataDir: string,
@@ -23,7 +23,7 @@ export function installOfficeTools(
   const source = officeSourcePath();
   const hasLock = existsSync(join(source, 'package-lock.json'));
   const temp = `${target}.tmp-${randomUUID()}`;
-  const old = `${target}.old-${randomUUID()}`;
+  const old = target + '.previous';
 
   mkdirSync(dataDir, { recursive: true, mode: 0o700 });
   mkdirSync(temp, { recursive: true, mode: 0o700 });
@@ -33,14 +33,17 @@ export function installOfficeTools(
   try {
     runInstall(temp, hasLock);
     const hadTarget = existsSync(target);
-    if (hadTarget) renameSync(target, old);
+    if (hadTarget) {
+      rmSync(old, { recursive: true, force: true });
+      renameSync(target, old);
+    }
     try {
       renameSync(temp, target);
     } catch (error) {
       if (hadTarget && existsSync(old) && !existsSync(target)) renameSync(old, target);
       throw error;
     }
-    if (hadTarget) rmSync(old, { recursive: true, force: true });
+    rmSync(old, { recursive: true, force: true });
     return target;
   } catch (error) {
     rmSync(temp, { recursive: true, force: true });
