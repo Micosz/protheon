@@ -604,21 +604,6 @@ Test through HTTP, with fake `claude`, `codex` and `agy` programs first on `PATH
 
 Nothing in this section is in the code. Each part becomes a rule when Mark merges it, and moves to its own section with the code. Measurements are in [experiments.md](experiments.md): Claude Code 2.1.358 on Linux with a stand-in API, unless it says otherwise. Repeat them on macOS before the code is merged.
 
-### Claude reads web pages (#42)
-
-> Claude gets `WebFetch` only in a chat whose Internet switch is on. Without the switch the tool is not in `--tools` at all. It runs outside the sandbox, so Protheon depends on the CLI to refuse local addresses, and adds deny rules of its own.
-
-- **Off:** the arguments and settings stay exactly as they are today. The CLI refuses the call, also in a resumed session that had the tool before. In such a session the tool is still *listed* to the model, so test the refusal, not the list. **[tested]**
-- **On, chats only:** add `WebFetch` to `--tools` and to `permissions.allow`. Reviews never get it.
-- **Deny rules with it:** `WebFetch(domain:X)` for `localhost`, `*.localhost`, `*.local`, `127.*.*.*`, `[::1]`, `169.254.*.*`, `10.*.*.*`, `192.168.*.*` and `172.16.*.*` to `172.31.*.*`. The form works for exact addresses, `*.local` and `192.168.*.*` **[tested]**. Test the others with the code.
-- **What the rules cannot see:** a public name that points to this computer or to the home network. The CLI connects to it. It always uses HTTPS and checks the certificate, so an ordinary local server got a connection but no request, and nothing was read. **[tested]** A local server whose certificate this computer trusts can be read. **[tested]** That is the risk that remains.
-- **Redirects** to another host are reported to Claude, not followed. The next call goes through the rules again. **[tested]**
-- **Keep the CLI's domain check.** Before a fetch it sends the host name, not the whole address, to Anthropic ([data usage](https://code.claude.com/docs/en/data-usage)). Do not set `skipWebFetchPreflight`.
-- **The sandbox check** orders a `WebFetch` of the test server with the switch off, and fails if the server sees a connection. `npm run test:sandbox` repeats it in a resumed session.
-- **Show every address** in the chat, as text.
-
-A page can hide an instruction to put workspace data into an address and open it. This is already possible with Internet on, because commands can then reach any site. The switch's description must say that the agent may send what it reads.
-
 ### Tools for Word, Excel and PowerPoint (#81)
 
 > The user may install a fixed set of libraries with one command. They live in a folder of their own in the data folder, and agents may read that folder but never change it. Protheon's own process never loads them.
