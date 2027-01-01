@@ -47,31 +47,9 @@
 
     <div id="edge"></div>
     <main id="desk">
-      <header id="bar">
-        <div id="heading" hidden><h1 id="title"></h1><p id="workspace"></p></div>
-        <div id="chat-actions" hidden>
-          <button id="star" class="icon" type="button" aria-pressed="false" aria-label="Star this chat" title="Star"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 3.2l2.1 4.4 4.8.6-3.5 3.3.9 4.8-4.3-2.4-4.3 2.4.9-4.8L3.100 8.200l4.8-.6z"/></svg></button>
-          <button id="stop-project" type="button" class="quiet" hidden>Stop all tasks</button>
-          <button id="toggle-tasks" type="button" aria-expanded="false" hidden>Tasks</button>
-          <button id="toggle-files" type="button" aria-expanded="false" title="Files ⌘J"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M2.500 5h5l1.500 2h8.500v8.500h-15z"/></svg>Files</button>
-          <details id="menu" class="menu">
-            <summary class="icon" aria-label="More for this chat"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4.500 10h.01M10 10h.01M15.500 10h.01" stroke-width="2.600"/></svg></summary>
-            <div>
-              <button id="open-find" type="button">Find in this chat<kbd>⌘F</kbd></button>
-              <button id="export-md" type="button">Export as Markdown</button>
-              <button id="rename" type="button">Rename</button>
-              <button id="branch" type="button">Branch chat</button>
-              <button id="move" type="button">Move to a project</button>
-              <button id="reveal" type="button" hidden>Show folder in Finder</button>
-              <button id="delete" type="button">Delete chat</button>
-              <section id="usage" aria-labelledby="usage-title" hidden>
-                <h2 id="usage-title">Usage</h2>
-                <div id="usage-list"></div>
-              </section>
-            </div>
-          </details>
-        </div>
-      </header>
+      <span id="title" hidden></span>
+      <button id="toggle-files" type="button" hidden></button>
+      <button id="open-find" type="button" hidden></button>
 
       <section id="lease" role="status" hidden>
         <p id="lease-text"></p>
@@ -107,62 +85,92 @@
         <p id="library-empty" class="notice" hidden></p>
         <div class="library-more"><button id="library-more" type="button" hidden>Show more</button></div>
       </section>
-      <div id="find" role="search" aria-label="Find in this chat" hidden>
-        <input id="find-text" type="text" aria-label="Words to find" placeholder="Find in this chat" autocomplete="off" spellcheck="false">
-        <span id="find-count" aria-live="polite"></span>
-        <button id="find-back" class="icon" type="button" aria-label="Previous match" title="Previous (Shift Enter)"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M5 12.500l5-5 5 5"/></svg></button>
-        <button id="find-next" class="icon" type="button" aria-label="Next match" title="Next (Enter)"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M5 7.500l5 5 5-5"/></svg></button>
-        <button id="find-close" class="icon" type="button" aria-label="Close find" title="Close (Esc)"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M5 5l10 10M15 5L5 15"/></svg></button>
-      </div>
-      <div id="log" tabindex="0" aria-label="Conversation" hidden></div>
-      <nav id="rail" aria-label="Questions in this chat" hidden></nav>
-
-      <section id="copy-review" aria-label="Task copy changes" hidden></section>
-
-      <div id="missing" hidden>
-        <p>This chat's folder is not on this computer. Choose a folder before you go on.</p>
-        <button id="choose-folder" type="button">Choose folder</button>
-      </div>
 
       <div class="welcome">
         <p id="count"></p>
         <h1 id="greeting">What shall we write today?</h1>
         <ul id="recent"></ul>
       </div>
-      <form id="composer">
-        <ul id="skills" role="listbox" aria-label="Skills" hidden></ul>
-        <div id="limit">
-          <p id="limit-text" role="status"></p>
-          <button id="limit-switch" type="button" hidden></button>
-          <button id="limit-close" class="icon" type="button" aria-label="Close this warning" title="Close" hidden><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M5 5l10 10M15 5L5 15"/></svg></button>
+
+      <div id="panes"></div>
+
+      <template id="pane-template">
+        <header class="pane-bar" data-role="bar">
+          <div class="pane-heading" data-role="heading" hidden><h1 data-role="title"></h1><p data-role="workspace"></p></div>
+          <div class="pane-actions" data-role="chat-actions" hidden>
+            <button class="icon" data-role="star" type="button" aria-pressed="false" aria-label="Star this chat" title="Star"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 3.2l2.1 4.4 4.8.6-3.5 3.3.9 4.8-4.3-2.4-4.3 2.4.9-4.8L3.100 8.200l4.8-.6z"/></svg></button>
+            <button class="quiet" data-role="stop-project" type="button" hidden>Stop all tasks</button>
+            <button data-role="toggle-tasks" type="button" aria-expanded="false" hidden>Tasks</button>
+            <button data-role="toggle-files" type="button" aria-expanded="false" title="Files ⌘J"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M2.500 5h5l1.500 2h8.500v8.500h-15z"/></svg>Files</button>
+            <button class="icon pane-close" data-role="pane-close" type="button" aria-label="Close this chat pane" title="Close pane" hidden><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M5 5l10 10M15 5L5 15"/></svg></button>
+            <details class="menu" data-role="menu">
+              <summary class="icon" aria-label="More for this chat"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4.500 10h.01M10 10h.01M15.500 10h.01" stroke-width="2.600"/></svg></summary>
+              <div>
+                <button data-role="open-beside" type="button" hidden>Open beside</button>
+                <button data-role="open-find" type="button">Find in this chat<kbd>⌘F</kbd></button>
+                <button data-role="export-md" type="button">Export as Markdown</button>
+                <button data-role="rename" type="button">Rename</button>
+                <button data-role="branch" type="button">Branch chat</button>
+                <button data-role="move" type="button">Move to a project</button>
+                <button data-role="reveal" type="button" hidden>Show folder in Finder</button>
+                <button data-role="delete" type="button">Delete chat</button>
+                <section class="pane-usage" data-role="usage" data-labelledby="usage-title" hidden>
+                  <h2 data-id="usage-title">Usage</h2>
+                  <div data-role="usage-list"></div>
+                </section>
+              </div>
+            </details>
+          </div>
+        </header>
+        <div class="pane-find" data-role="find" role="search" aria-label="Find in this chat" hidden>
+          <input data-role="find-text" type="text" aria-label="Words to find" placeholder="Find in this chat" autocomplete="off" spellcheck="false">
+          <span class="pane-find-count" data-role="find-count" aria-live="polite"></span>
+          <button class="icon" data-role="find-back" type="button" aria-label="Previous match" title="Previous (Shift Enter)"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M5 12.500l5-5 5 5"/></svg></button>
+          <button class="icon" data-role="find-next" type="button" aria-label="Next match" title="Next (Enter)"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M5 7.500l5 5 5-5"/></svg></button>
+          <button class="icon" data-role="find-close" type="button" aria-label="Close find" title="Close (Esc)"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M5 5l10 10M15 5L5 15"/></svg></button>
         </div>
-        <div id="queue" hidden></div>
-        <div id="picked" hidden></div>
-        <ul id="attached" aria-label="Attached files"></ul>
-        <p id="left-out" class="notice" role="status"></p>
-        <label class="unseen" for="text">Message</label>
-        <textarea id="text" rows="1" maxlength="200000" placeholder="Ask Claude, Codex or Gemini" aria-describedby="hint" aria-autocomplete="list" aria-controls="skills"></textarea>
-        <p id="pdf-hint" class="notice" hidden>The agent may not be able to read a PDF without poppler. Install it with <code>brew install poppler</code>, or attach a DOCX or a picture.</p>
-        <div class="tools">
-          <button id="attach" class="icon" type="button" aria-label="Attach files" title="Attach files"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 4v12M4 10h12"/></svg></button>
-          <input id="files" type="file" multiple hidden>
-          <button id="attach-folder" class="icon" type="button" aria-label="Attach folder" title="Attach folder"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M2.5 5h5l1.5 2h8.5v8.5h-15zM10 9.5v4M8 11.5h4"/></svg></button>
-          <input id="folder-files" type="file" webkitdirectory multiple hidden>
-          <button id="folder" class="chip" type="button"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M2.500 5h5l1.500 2h8.500v8.500h-15z"/></svg><span id="folder-name"></span></button>
-          <label class="chip" title="Let agent commands use the internet. In Claude chats, type Read URL: followed by a public HTTPS link. The agent may send what it reads in this folder."><input id="network" class="unseen" type="checkbox"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 17a7 7 0 1 0 0-14 7 7 0 0 0 0 14zM3 10h14M10 3c4.500 4.500 4.500 9.500 0 14M10 3c-4.500 4.500-4.500 9.500 0 14"/></svg>Internet</label>
-          <span class="space"></span>
-          <button id="tune" class="chip" type="button" popovertarget="tuner" title="Model and effort"><span id="tuned"></span><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M6 11.500l4-4 4 4"/></svg></button>
-          <fieldset id="agents"><legend class="unseen">Send to</legend></fieldset>
-          <button id="aside" class="chip" type="button" title="Get an answer now. The task goes on and does not see the question" hidden>Ask aside</button>
-          <button id="stop" class="round" type="button" aria-label="Stop" title="Stop" hidden><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M6 6h8v8H6z" fill="currentColor"/></svg></button>
-          <button id="send" class="round" type="submit" aria-label="Send" title="Send"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 16V4.500M5 9.500l5-5 5 5"/></svg></button>
+        <div class="pane-log" data-role="log" tabindex="0" aria-label="Conversation" hidden></div>
+        <nav class="pane-rail" data-role="rail" aria-label="Questions in this chat" hidden></nav>
+        <section class="pane-copy-review" data-role="copy-review" aria-label="Task copy changes" hidden></section>
+        <div class="pane-missing" data-role="missing" hidden>
+          <p>This chat's folder is not on this computer. Choose a folder before you go on.</p>
+          <button data-role="choose-folder" type="button">Choose folder</button>
         </div>
-      </form>
-      <div id="tuner" popover role="dialog" aria-label="Model and effort">
-        <fieldset id="models"><legend>Model</legend></fieldset>
-        <fieldset id="efforts"><legend>Effort</legend></fieldset>
-      </div>
-      <p id="hint">Enter sends, Shift Enter adds a line, / opens your skills, @ picks a file. Agents can make mistakes, so check their work.</p>
+        <form class="pane-composer" data-role="composer">
+          <ul class="pane-skills" data-role="skills" data-id="skills" role="listbox" aria-label="Skills" hidden></ul>
+          <div class="pane-limit" data-role="limit">
+            <p class="pane-limit-text" data-role="limit-text" role="status"></p>
+            <button class="pane-limit-switch" data-role="limit-switch" type="button" hidden></button>
+            <button class="icon pane-limit-close" data-role="limit-close" type="button" aria-label="Close this warning" title="Close" hidden><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M5 5l10 10M15 5L5 15"/></svg></button>
+          </div>
+          <div class="pane-queue" data-role="queue" hidden></div>
+          <div class="pane-picked" data-role="picked" hidden></div>
+          <ul class="pane-attached" data-role="attached" aria-label="Attached files"></ul>
+          <p class="notice pane-left-out" data-role="left-out" role="status"></p>
+          <label class="unseen" data-for="text">Message</label>
+          <textarea class="pane-text" data-role="text" data-id="text" rows="1" maxlength="200000" placeholder="Ask Claude, Codex or Gemini" data-describedby="hint" aria-autocomplete="list" data-controls="skills"></textarea>
+          <p class="notice pane-pdf-hint" data-role="pdf-hint" hidden>The agent may not be able to read a PDF without poppler. Install it with <code>brew install poppler</code>, or attach a DOCX or a picture.</p>
+          <div class="tools">
+            <button class="icon" data-role="attach" type="button" aria-label="Attach files" title="Attach files"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 4v12M4 10h12"/></svg></button>
+            <input data-role="files" type="file" multiple hidden>
+            <button class="icon" data-role="attach-folder" type="button" aria-label="Attach folder" title="Attach folder"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M2.5 5h5l1.5 2h8.5v8.5h-15zM10 9.5v4M8 11.5h4"/></svg></button>
+            <input data-role="folder-files" type="file" webkitdirectory multiple hidden>
+            <button class="chip pane-folder" data-role="folder" type="button"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M2.500 5h5l1.500 2h8.500v8.500h-15z"/></svg><span data-role="folder-name"></span></button>
+            <label class="chip" title="Let agent commands use the internet. In Claude chats, type Read URL: followed by a public HTTPS link. The agent may send what it reads in this folder."><input data-role="network" class="unseen" type="checkbox"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 17a7 7 0 1 0 0-14 7 7 0 0 0 0 14zM3 10h14M10 3c4.500 4.500 4.500 9.500 0 14M10 3c-4.500 4.500-4.500 9.500 0 14"/></svg>Internet</label>
+            <span class="space"></span>
+            <button class="chip pane-tune" data-role="tune" type="button" data-popovertarget="tuner" title="Model and effort"><span data-role="tuned"></span><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M6 11.500l4-4 4 4"/></svg></button>
+            <fieldset class="pane-agents" data-role="agents"><legend class="unseen">Send to</legend></fieldset>
+            <button class="chip" data-role="aside" type="button" title="Get an answer now. The task goes on and does not see the question" hidden>Ask aside</button>
+            <button class="round" data-role="stop" type="button" aria-label="Stop" title="Stop" hidden><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M6 6h8v8H6z" fill="currentColor"/></svg></button>
+            <button class="round" data-role="send" type="submit" aria-label="Send" title="Send"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 16V4.500M5 9.500l5-5 5 5"/></svg></button>
+          </div>
+        </form>
+        <div class="pane-tuner" data-role="tuner" data-id="tuner" popover role="dialog" aria-label="Model and effort">
+          <fieldset data-role="models"><legend>Model</legend></fieldset>
+          <fieldset class="pane-efforts" data-role="efforts"><legend>Effort</legend></fieldset>
+        </div>
+        <p class="pane-hint" data-role="hint" data-id="hint">Enter sends, Shift Enter adds a line, / opens your skills, @ picks a file. Agents can make mistakes, so check their work.</p>
+      </template>
     </main>
 
     <aside id="panel" aria-label="Files" hidden>

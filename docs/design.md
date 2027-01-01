@@ -25,7 +25,8 @@ One Node.js process (Node 26 or later, macOS only) serves the page and API on `1
 
 | File in `public/` | Contents |
 |---|---|
-| `app.js` | The page: chats, the open chat, all work (`#work`), files, settings |
+| `app.js` | Page shell: sidebar, single `/api/events` stream, all work (`#work`), library (`#library`), files panel, settings, dialogs, and pane coordination |
+| `pane.js` | Self-contained chat pane (`createPane(root, ctx)`): per-chat state, header, conversation log, rail, find, copy review, permission cards, and composer |
 | `render.js` | Markdown to DOM nodes. A quote that starts with `[!NOTE]`, `[!TIP]`, `[!IMPORTANT]`, `[!WARNING]` or `[!CAUTION]` becomes a callout. It takes the document as an argument, so tests can use a stand-in |
 | `find.js` | Finds words in text nodes that follow each other, for the find bar (⌘F). It knows no DOM, so tests can call it |
 | `usage.js` | Adds up the tokens of a chat for each agent. Codex reports the running total of its session, so the total before a run is taken off, unless an edited message began a new session. Replaced runs still count |
