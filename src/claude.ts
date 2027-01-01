@@ -16,27 +16,21 @@ import { childEnv } from './process-group.ts';
 const olderVersions: Record<string, string[]> = { Opus: ['5.5', '5', '4.8', '4.7'], Fable: ['5.1', '5'], Sonnet: ['5.5', '5'] };
 
 const kept = ['.git', '.codex', '.claude'];
-const localWebFetchDeny = [
-  'localhost', '*.localhost', '*.local', '127.*.*.*', '[::1]', '169.254.*.*', '10.*.*.*', '192.168.*.*',
-  ...Array.from({ length: 16 }, (_, i) => `172.${16 + i}.*.*`),
-].map((host) => `WebFetch(domain:${host})`);
 
 export function claudeSettings({ workspace, runDir, network, attachments, readOnly, office }: RunAccess, tmp: string) {
   const readable = [runDir, ...attachments.map((path) => dirname(path)), ...(!readOnly && office ? [office.dir] : [])];
   const allowRead = [tmp, ...readable, ...(!readOnly && office ? [office.nodePath] : [])];
-  const webFetch = network && !readOnly;
   return {
     permissions: {
       // The file tools run outside the sandbox. These keep them in the workspace.
       blockReadsOutsideWorkingDirectories: true,
       blockWritesOutsideWorkingDirectories: true,
       additionalDirectories: readable,
-      allow: webFetch ? ['Bash', 'WebSearch', 'WebFetch'] : ['Bash', 'WebSearch'],
+      allow: ['Bash', 'WebSearch'],
       // These are patterns, so they must not contain a user's path. The folders in `readable` have random names.
       deny: [
         ...kept.flatMap((name) => [`Edit(//**/${name})`, `Edit(//**/${name}/**)`]),
         ...readable.map((path) => `Edit(//**/${basename(path)}/**)`),
-        ...(webFetch ? localWebFetchDeny : []),
       ],
     },
     sandbox: {
@@ -65,7 +59,7 @@ function build(access: RunAccess, more: string[] = []) {
     args: [
       '-p', '--safe-mode', '--strict-mcp-config', '--setting-sources', '', '--output-format', 'stream-json', '--verbose',
       '--permission-mode', 'acceptEdits', '--permission-prompts', 'none',
-      '--tools', `Bash,Read,Glob,Grep,WebSearch${access.network && !access.readOnly ? ',WebFetch' : ''}${access.readOnly ? '' : ',Edit,Write,NotebookEdit'}`,
+      '--tools', `Bash,Read,Glob,Grep,WebSearch${access.readOnly ? '' : ',Edit,Write,NotebookEdit'}`,
       '--settings', JSON.stringify(claudeSettings(access, tmp)), ...more,
     ],
     env: { TMPDIR: tmp, CLAUDE_CODE_TMPDIR: tmp },

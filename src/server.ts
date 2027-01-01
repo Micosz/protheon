@@ -23,6 +23,7 @@ import { createRunner, type RunEvent } from './runner.ts';
 import { createScheduler, nextScheduleAt, scheduleColumns, type ScheduleRow } from './schedules.ts';
 import { listSkills } from './skills.ts';
 import { createSnapshots } from './snapshot.ts';
+import { webRequest, type ReadWebPage } from './web-page.ts';
 import { checkWorkspace, defaultForbidden, recheckWorkspace, type WorkspaceRules } from './workspace.ts';
 
 export type ServerOptions = {
@@ -49,6 +50,7 @@ export type ServerOptions = {
   onListen?(loginUrl: string): void;
   /** Run initial agent sandbox checks after the server becomes ready, so the page opens immediately. */
   checkAgentsInBackground?: boolean;
+  readWebPage?: ReadWebPage;
   onRunEnd?(run: { chatId: string; title: string; status: string }): void;
 };
 
@@ -208,6 +210,7 @@ export async function startServer(options: ServerOptions) {
     copyTimeoutMs: options.copyTimeoutMs,
     minFreeBytes: options.minFreeBytes,
     copyCommand: options.copyCommand,
+    readWebPage: options.readWebPage,
     reportBatchMs: options.reportBatchMs,
     now: options.now,
     canWrite: () => lease.state().state !== 'locked' && lease.state().state !== 'choose',
@@ -791,6 +794,12 @@ export async function startServer(options: ServerOptions) {
         const { replaces, queue } = body;
         if (replaces !== undefined && typeof replaces !== 'string') throw bad('That message is not valid');
         const agent = readAgent(body.agent);
+        const webUrl = webRequest(text);
+        if (webUrl !== undefined) {
+          const runId = await runner.send(chat.id, agent, readOptions(body),
+            { type: 'message', text, attachmentIds: body.attachmentIds ?? [], replaces, webUrl });
+          return reply(202, { runId });
+        }
         const result = await runner.enqueueOrSend(chat.id, agent, readOptions(body), { text, attachmentIds: body.attachmentIds ?? [], replaces, queue: Boolean(queue) });
         return reply(202, result);
       }
