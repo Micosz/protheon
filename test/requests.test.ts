@@ -10,6 +10,8 @@ import { fakeCodex } from './fake-agent.ts';
 import { client, tempFolder, testOptions } from './helper.ts';
 
 async function startClaudeApp(t: TestContext, extra: { now?: () => number } = {}) {
+  let server: Awaited<ReturnType<typeof startServer>> | undefined;
+  t.after(async () => { await server?.stop(); });
   const root = tempFolder(t);
   const bin = join(root, 'bin');
   mkdirSync(bin);
@@ -38,8 +40,7 @@ async function startClaudeApp(t: TestContext, extra: { now?: () => number } = {}
     agents: { claude: createClaude(dataDir), codex: fakeCodex },
     ...extra,
   };
-  const server = await startServer(options);
-  t.after(() => server.stop());
+  server = await startServer(options);
   const app = await client(server.port, server.loginUrl());
   const calls = () => (existsSync(join(bin, 'calls.jsonl')) ? readFileSync(join(bin, 'calls.jsonl'), 'utf8').trim().split('\n').map((line) => JSON.parse(line)) : []);
   return { ...app, root, bin, dataDir, forbiddenDir, mode, denials, calls };
