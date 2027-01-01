@@ -1173,13 +1173,31 @@ const modelName = (id) => {
   const known = Object.values(models).flat().find((model) => model.id === id);
   return known ? nameOf(known) : id;
 };
+let defaultModels = { chat: { claude: null, codex: null, gemini: null }, coordinator: { claude: null, codex: null, gemini: null }, schedule: { claude: null, codex: null, gemini: null } };
+const defaultModelScopes = [
+  ['chat', 'Normal chats'],
+  ['coordinator', 'Coordinator & sub-tasks'],
+  ['schedule', 'Scheduled tasks'],
+];
+const activeChatScope = () => (current?.chat.role === 'coordinator' || current?.chat.role === 'task' ? 'coordinator' : 'chat');
+function effectiveDefaultModel(agentName, scope = activeChatScope()) {
+  const offered = models[agentName] ?? [];
+  const standard = offered.find((model) => model.standard) ?? null;
+  const savedId = defaultModels?.[scope]?.[agentName] ?? null;
+  if (!savedId) return { model: standard, id: standard?.id ?? null };
+  if (offered.length > 0) {
+    const found = offered.find((model) => model.id === savedId && !model.locked);
+    return found ? { model: found, id: found.id } : { model: standard, id: standard?.id ?? null };
+  }
+  return { model: null, id: savedId };
+}
 function drawTuner() {
   const mine = chosen[agent];
   const offered = models[agent] ?? [];
   if (offered.some((model) => model.locked && model.id === mine.model)) mine.model = '';
-  const standard = offered.find((model) => model.standard);
+  const { model: fallbackModel, id: fallbackId } = effectiveDefaultModel(agent);
   const other = mine.model && !offered.some((model) => model.id === mine.model);
-  const using = offered.find((model) => model.id === mine.model) ?? (mine.model ? null : standard);
+  const using = offered.find((model) => model.id === mine.model) ?? (mine.model ? null : fallbackModel);
   const levels = Object.keys(efforts).filter((level) => !using || using.efforts.includes(level));
   if (!levels.includes(mine.effort)) mine.effort = '';
 
@@ -1192,8 +1210,9 @@ function drawTuner() {
   const row = (name, about, ...options) => element('div', { className: 'family' }, element('p', {}, element('b', { textContent: name }), element('small', { textContent: about })), element('div', {}, ...options));
   const custom = element('input', { id: 'model-name', ariaLabel: 'Name of another model', maxLength: 64, placeholder: 'Another model by its full name', autocomplete: 'off', spellcheck: false, value: other ? mine.model : '' });
   custom.addEventListener('change', () => { mine.model = custom.value.trim(); drawTuner(); });
+  const defaultAbout = fallbackModel ? `Now ${nameOf(fallbackModel)}` : fallbackId ? `Now ${fallbackId}` : `Chosen by ${names[agent]}`;
   $('models').replaceChildren($('models').querySelector('legend'),
-    row('Default', standard ? `Now ${nameOf(standard)}` : `Chosen by ${names[agent]}`, option('model', '', 'Auto')),
+    row('Default', defaultAbout, option('model', '', 'Default')),
     ...[...new Set(offered.map((model) => model.family))].map((family) => {
       const versions = offered.filter((model) => model.family === family);
       return row(family, versions[0].about, ...versions.map(({ id, version, locked }) => option('model', id, version || 'Latest', locked)));
@@ -1201,7 +1220,7 @@ function drawTuner() {
   $('efforts').hidden = !levels.length;
   $('efforts').replaceChildren($('efforts').querySelector('legend'), ...['', ...levels].map((level) => option('effort', level, efforts[level] ?? 'Auto')));
   if (focused) $(focused)?.focus();
-  const shown = (mine.model ? modelName(mine.model) : standard ? nameOf(standard) : 'Model').replace(`${names[agent]} `, ''); // The switch beside it names the agent.
+  const shown = (mine.model ? modelName(mine.model) : fallbackModel ? nameOf(fallbackModel) : fallbackId ?? 'Model').replace(`${names[agent]} `, ''); // The switch beside it names the agent.
   $('tuned').textContent = [shown, efforts[mine.effort]].filter(Boolean).join(' · ');
 }
 /** Opens upward from its button, inside the window. */
@@ -1349,6 +1368,7 @@ async function goHome(project = null) {
   $('missing').hidden = true;
   showPage('home');
   draw();
+  drawTuner();
   $('text').focus();
   await loadChats();
   openWater();
@@ -1796,6 +1816,7 @@ async function openChat(id) {
     $('log').replaceChildren();
   }
   draw();
+  if (changed) drawTuner();
   if (changed || grown) {
     $('log').scrollTop = $('log').scrollHeight;
     for (const turn of [...$('log').children].slice(changed ? -4 : -1)) turn.classList.add('arrive');
@@ -2777,6 +2798,7 @@ const resetLabel = (time) => {
 async function loadModels() {
   models = await api('GET', 'models');
   drawTuner();
+  drawDefaultModels();
   if (current) draw();
 }
 let quotaReadAt = 0;
@@ -2875,7 +2897,41 @@ function setFigure(value) {
 }
 $('figure').addEventListener('change', guard(async (event) => setFigure((await api('PATCH', 'settings', { figure: event.target.value })).figure)));
 
+function setDefaultModels(value) {
+  if (!value) return;
+  defaultModels = value;
+  drawDefaultModels();
+  drawTuner();
+}
+function drawDefaultModels() {
+  const box = $('default-models');
+  if (!box) return;
+  box.replaceChildren(...defaultModelScopes.map(([scope, title]) => {
+    const group = element('fieldset', { className: 'default-model-scope' }, element('legend', { textContent: title }));
+    for (const agentName of ['claude', 'codex', 'gemini']) {
+      const offered = (models[agentName] ?? []).filter((item) => !item.locked);
+      const saved = defaultModels?.[scope]?.[agentName] ?? '';
+      const selectId = `default-model-${scope}-${agentName}`;
+      const select = element('select', { id: selectId });
+      select.append(new Option('Auto', ''));
+      for (const item of offered) select.append(new Option(nameOf(item), item.id));
+      if (saved && !offered.some((item) => item.id === saved)) {
+        select.append(new Option(offered.length ? `${saved} (unavailable — using Auto)` : saved, saved));
+      }
+      select.value = saved;
+      select.addEventListener('change', inSettings(async () => {
+        const res = await api('PATCH', 'settings', { defaultModels: { [scope]: { [agentName]: select.value || null } } });
+        setDefaultModels(res.defaultModels);
+      }));
+      group.append(element('label', { className: 'default-model-row', htmlFor: selectId },
+        element('span', { textContent: names[agentName] }), select));
+    }
+    return group;
+  }));
+}
+
 function showSettings(settings) {
+  if (settings.defaultModels) setDefaultModels(settings.defaultModels);
   $('backup-folder').value = settings.backupFolder ?? '';
   $('daily').checked = settings.dailyBackup;
   $('backup-now').disabled = !settings.backupFolder;
@@ -2987,11 +3043,14 @@ async function loadSchedules() {
 }
 /** The models and efforts of the chosen agent. One that is not offered now stays in the list, so saving doesn't lose it. */
 function drawScheduleTuner(model, effort) {
-  const offered = (models[$('sched-agent').value] ?? []).filter((item) => !item.locked);
+  const schedAgent = $('sched-agent').value;
+  const offered = (models[schedAgent] ?? []).filter((item) => !item.locked);
   const known = !model || offered.some((item) => item.id === model);
-  $('sched-model').replaceChildren(new Option('Default', ''), ...offered.map((item) => new Option(nameOf(item), item.id)), ...(known ? [] : [new Option(modelName(model), model)]));
+  const { model: defModel, id: defId } = effectiveDefaultModel(schedAgent, 'schedule');
+  const defLabel = defModel ? `Default (${nameOf(defModel)})` : defId ? `Default (${defId})` : 'Default';
+  $('sched-model').replaceChildren(new Option(defLabel, ''), ...offered.map((item) => new Option(nameOf(item), item.id)), ...(known ? [] : [new Option(modelName(model), model)]));
   $('sched-model').value = model;
-  const using = offered.find((item) => (model ? item.id === model : item.standard));
+  const using = offered.find((item) => (model ? item.id === model : item.id === defId));
   const levels = Object.keys(efforts).filter((level) => !using || using.efforts.includes(level));
   $('sched-effort').replaceChildren(new Option('Auto', ''), ...levels.map((level) => new Option(efforts[level], level)));
   $('sched-effort').value = levels.includes(effort) ? effort : '';
@@ -3136,6 +3195,7 @@ await guard(async () => {
     const status = await whenReady();
     setTheme(status.theme);
     setFigure(status.figure);
+    setDefaultModels(status.defaultModels);
     document.body.classList.toggle('nav-closed', status.sidebar === 'closed');
     available = showAgents(status);
     opening?.step(0.65, 'Loading your chats');

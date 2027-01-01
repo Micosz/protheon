@@ -10,6 +10,7 @@ import { createBackups } from './backup.ts';
 import { listSubtasks, type CopyStatus } from './coordinator.ts';
 import { applyCopyChanges, inspectCopy, MergeConflictError, removeFolderCopy, undoAccept, type CopyCommand } from './copies.ts';
 import { openDb } from './db.ts';
+import { pickDefaultModel, readDefaultModels, saveDefaultModels, type DefaultModelScope } from './default-models.ts';
 import { AppError } from './errors.ts';
 import { exportChatMarkdown, exportDisposition } from './export.ts';
 import { fileExistsInside, listFiles, MAX_PDF, readFileInside } from './files.ts';
@@ -191,6 +192,7 @@ export async function startServer(options: ServerOptions) {
   const checkAgents = () => Promise.all(Object.entries(options.agents).map(([name, agent]) => checkOneAgent(name as AgentName, agent)));
   const readStatus = () => ({
     ...readLooks(),
+    defaultModels: readDefaultModels(db),
     lease: lease.state(),
     agents: agentNames.map((name) => {
       if (checking.has(name)) return { name, available: false, checking: true, version: null, problem: null };
@@ -221,6 +223,15 @@ export async function startServer(options: ServerOptions) {
     now: options.now,
     canWrite: () => lease.state().state !== 'locked' && lease.state().state !== 'choose',
     officeAvailable: (name) => statuses[name]?.officeOk !== false,
+    defaultModel: async (agentName: AgentName, scope: DefaultModelScope) => {
+      const defaults = readDefaultModels(db);
+      if (!defaults[scope][agentName]) return null;
+      if (!models[agentName] && options.agents[agentName]) {
+        const list = await options.agents[agentName]!.models().catch(() => null);
+        if (list) models[agentName] = list;
+      }
+      return pickDefaultModel(defaults, scope, agentName, models[agentName]);
+    },
     onEvent: (event) => streams.forEach((res) => writeEvent(res, event)),
     onEnd: ({ chatId, status }) => options.onRunEnd?.({ chatId, status, title: findChat(chatId).title }),
   });
@@ -1240,6 +1251,7 @@ export async function startServer(options: ServerOptions) {
         return reply(200, {
           ...await backups.status(),
           officeTools: { installed, command: 'npm run install-office', unavailableAgents },
+          defaultModels: readDefaultModels(db),
         });
       }
       case 'PUT settings': {
@@ -1247,11 +1259,15 @@ export async function startServer(options: ServerOptions) {
         if (typeof body.dailyBackup !== 'boolean') throw bad('That setting is not valid');
         await lease.changeFolder(() => backups.setFolder(body.backupFolder, usedPaths()));
         backups.setDaily(body.dailyBackup);
-        return reply(200, await backups.status());
+        return reply(200, { ...await backups.status(), defaultModels: readDefaultModels(db) });
       }
       case 'PATCH settings': {
-        const changes = Object.entries(await readJson(req));
-        if (!changes.length || !changes.every(([key, value]) => Object.hasOwn(looks, key) && looks[key]!.includes(value as string))) throw bad('That setting is not valid');
+        const body = await readJson(req);
+        const { defaultModels: modelPatch, ...lookPatch } = body;
+        const changes = Object.entries(lookPatch);
+        if (!changes.length && modelPatch === undefined) throw bad('That setting is not valid');
+        if (!changes.every(([key, value]) => Object.hasOwn(looks, key) && looks[key]!.includes(value as string))) throw bad('That setting is not valid');
+        if (modelPatch !== undefined) saveDefaultModels(db, modelPatch);
         for (const [key, value] of changes) db.run('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT DO UPDATE SET value = excluded.value', key, value as string);
         return reply(200, readStatus());
       }
