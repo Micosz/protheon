@@ -106,6 +106,43 @@ function guardQuietly(action) {
   return () => action().catch(() => {});
 }
 
+let toastTimer = 0;
+function showToast(message) {
+  if (!message) return;
+  $('live').textContent = message;
+  const node = $('toast');
+  if (!node) return;
+  node.textContent = message;
+  clearTimeout(toastTimer);
+  if (typeof node.showPopover === 'function') {
+    // Re-open so the toast always stacks above a recently opened modal dialog in the Top Layer.
+    try { if (node.matches(':popover-open')) node.hidePopover(); } catch {}
+    try { node.showPopover(); } catch {}
+  }
+  node.classList.add('shown');
+  toastTimer = setTimeout(() => {
+    node.classList.remove('shown');
+    if (typeof node.hidePopover === 'function') {
+      try { if (node.matches(':popover-open')) node.hidePopover(); } catch {}
+    }
+  }, 2600);
+}
+
+// Click outside any modal dialog (on its backdrop) closes it safely without interrupting drags.
+for (const dialog of document.querySelectorAll('dialog')) {
+  let downOnBackdrop = false;
+  const outside = (event) => {
+    if (event.target !== dialog || (event.clientX === 0 && event.clientY === 0)) return false;
+    const rect = dialog.getBoundingClientRect();
+    return event.clientX < rect.left || event.clientX > rect.right || event.clientY < rect.top || event.clientY > rect.bottom;
+  };
+  dialog.addEventListener('pointerdown', (event) => { downOnBackdrop = outside(event); });
+  dialog.addEventListener('click', (event) => {
+    if (downOnBackdrop && outside(event)) dialog.close();
+    downOnBackdrop = false;
+  });
+}
+
 async function copy(text) {
   try {
     await navigator.clipboard.writeText(text);
@@ -116,7 +153,7 @@ async function copy(text) {
     document.execCommand('copy');
     area.remove();
   }
-  $('live').textContent = 'Copied';
+  showToast('Copied');
 }
 
 function copyButton(read, label = 'Copy') {
@@ -1766,6 +1803,7 @@ function drawDefaultModels() {
       select.addEventListener('change', inSettings(async () => {
         const res = await api('PATCH', 'settings', { defaultModels: { [scope]: { [agentName]: select.value || null } } });
         setDefaultModels(res.defaultModels);
+        showToast('Default model saved');
       }));
       group.append(element('label', { className: 'default-model-row', htmlFor: selectId },
         element('span', { textContent: names[agentName] }), select));
@@ -1836,6 +1874,7 @@ $('memory-dialog').addEventListener('submit', async (event) => {
   try {
     await api('PUT', 'memory', { text: $('memory-text').value });
     $('memory-dialog').close();
+    showToast('Memory saved');
   } catch (error) {
     $('memory-problem').textContent = error.message;
   } finally {
@@ -1945,10 +1984,12 @@ $('schedule-form').addEventListener('submit', async (event) => {
     network: $('sched-network').checked,
   };
   try {
+    const wasEditing = Boolean(editingSchedule);
     if (editingSchedule) await api('PATCH', `schedules/${editingSchedule}`, payload);
     else await api('POST', 'schedules', payload);
     fillScheduleForm(null);
     await loadSchedules();
+    showToast(wasEditing ? 'Schedule updated' : 'Schedule saved');
   } catch (error) {
     $('sched-problem').textContent = error.message;
   }
@@ -1994,7 +2035,7 @@ $('kairotic-connect').addEventListener('click', inSettings(async () => {
     calendarUrl = res.url ?? calendarUrl;
     $('open-calendar').hidden = !calendarConnected;
     drawKairoticSettings();
-    $('live').textContent = 'Kairotic Day connected';
+    showToast('Kairotic Day connected');
   } finally {
     $('kairotic-connect').disabled = readOnly;
   }
@@ -2007,7 +2048,7 @@ $('kairotic-disconnect').addEventListener('click', inSettings(async () => {
     calendarConnected = Boolean(res.connected);
     $('open-calendar').hidden = true;
     drawKairoticSettings();
-    $('live').textContent = 'Kairotic Day disconnected';
+    showToast('Kairotic Day disconnected');
   } finally {
     $('kairotic-disconnect').disabled = readOnly;
   }
@@ -2111,12 +2152,12 @@ $('settings').addEventListener('submit', inSettings(async () => {
   const backupFolder = readPath('backup-folder');
   showSettings(await api('PUT', 'settings', { backupFolder, dailyBackup: $('daily').checked }));
   showLease((await api('GET', 'status')).lease);
-  $('live').textContent = 'Saved';
+  showToast('Saved');
 }));
 $('backup-now').addEventListener('click', inSettings(async () => {
   await api('POST', 'backups');
   showSettings(await api('GET', 'settings'));
-  $('live').textContent = 'Backed up';
+  showToast('Backed up');
 }));
 
 function showAgents(status) {
@@ -2138,7 +2179,7 @@ $('check-again').addEventListener('click', guard(async () => {
     showAgents(await api('POST', 'status'));
     guard(showQuota)();
     guardQuietly(loadModels)();
-    $('live').textContent = 'Checked';
+    showToast('Checked');
     for (const p of panes) p.draw();
   } finally {
     $('check-again').disabled = false;
