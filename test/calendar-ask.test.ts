@@ -73,7 +73,8 @@ test('POST /api/calendar/ask runs 2 toolless rounds with exact flags, handles Th
 
   const status = await app.request('GET', 'calendar/status');
   assert.equal(status.status, 200);
-  assert.deepEqual(status.body, { connected: true, claudeAvailable: true });
+  assert.equal(status.body.connected, true);
+  assert.equal(status.body.claudeAvailable, true);
 
   // 1. "พรุ่งนี้มีนัดอะไร" -> Round 1 parses tomorrow, Round 2 summarizes.
   const r1 = await app.request('POST', 'calendar/ask', { question: 'พรุ่งนี้มีนัดอะไร' });

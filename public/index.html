@@ -284,6 +284,18 @@
       <ul id="backups" aria-labelledby="backups-title"></ul>
       <h3>Word, Excel and PowerPoint tools</h3>
       <p id="office-status" class="notice"></p>
+      <h3>Kairotic Day calendar</h3>
+      <p id="kairotic-status" class="notice">Not connected.</p>
+      <div class="kairotic-settings">
+        <label for="kairotic-url">Kairotic Day URL</label>
+        <input id="kairotic-url" type="url" autocomplete="off" spellcheck="false" value="https://taskflow-ruddy-one.vercel.app">
+        <label for="kairotic-token">Read-only token</label>
+        <input id="kairotic-token" type="password" autocomplete="off" spellcheck="false" placeholder="Create a read-only token in Kairotic Day Settings">
+        <div class="actions">
+          <button id="kairotic-disconnect" type="button" class="quiet" hidden>Disconnect</button>
+          <button id="kairotic-connect" type="button">Connect</button>
+        </div>
+      </div>
     </form>
   </dialog>
 
@@ -339,8 +351,8 @@
 
   <dialog id="calendar-consent-dialog" aria-labelledby="calendar-consent-title">
     <div class="calendar-dialog-body">
-      <h2 id="calendar-consent-title">Ask about your primary calendar?</h2>
-      <p>Your question, event times and event titles are sent to Anthropic. Invitations from other people can contain misleading instructions.</p>
+      <h2 id="calendar-consent-title">Ask about your Kairotic Day schedule?</h2>
+      <p>Your question, event times and titles from Kairotic Day are sent to Anthropic. Event titles are treated as untrusted text.</p>
       <p class="notice">Answers are temporary and are not saved. Closing or reloading removes them.</p>
       <div class="actions">
         <button id="calendar-consent-cancel" type="button">Cancel</button>
@@ -351,7 +363,7 @@
 
   <dialog id="calendar-dialog" aria-labelledby="calendar-dialog-title">
     <div class="calendar-dialog-body">
-      <h2 id="calendar-dialog-title">Calendar · Read only · Claude only</h2>
+      <h2 id="calendar-dialog-title">Kairotic Day · Read only · Claude only</h2>
       <p class="notice">Temporary — not saved to chats, history or backups. Closing or reloading removes this answer. Shown as plain text only.</p>
       <form id="calendar-form">
         <label for="calendar-question">Question</label>

@@ -7,7 +7,8 @@ import { isUtf8 } from 'node:buffer';
 import { agentNames, type AgentModel, type AgentName, type Agents, type AgentStatus } from './agent.ts';
 import { createAttachments } from './attachments.ts';
 import { createBackups } from './backup.ts';
-import { askCalendar, defaultCalendarStatus, type CalendarClaudeRunner, type CalendarReaderFn, type CalendarStatusFn } from './calendar-ask.ts';
+import { askCalendar, defaultCalendarReader, defaultCalendarStatus, localYmd, type CalendarClaudeRunner, type CalendarReaderFn, type CalendarStatusFn } from './calendar-ask.ts';
+import { DEFAULT_KAIROTIC_URL, kairoticCredentials, normalizeKairoticUrl, readKairoticEvents } from './kairotic-calendar.ts';
 import { listSubtasks, type CopyStatus } from './coordinator.ts';
 import { applyCopyChanges, inspectCopy, MergeConflictError, removeFolderCopy, undoAccept, type CopyCommand } from './copies.ts';
 import { openDb } from './db.ts';
@@ -59,6 +60,8 @@ export type ServerOptions = {
   calendarClaude?: CalendarClaudeRunner;
   calendarReader?: CalendarReaderFn;
   calendarStatus?: CalendarStatusFn;
+  calendarFetch?: typeof fetch;
+  allowLoopbackCalendar?: boolean;
   onRunEnd?(run: { chatId: string; title: string; status: string }): void;
 };
 
@@ -1294,11 +1297,36 @@ export async function startServer(options: ServerOptions) {
       case 'GET calendar/:id': {
         if (id !== 'status') throw new AppError(404, 'not_found', 'Not found');
         const checkStatus = options.calendarStatus ?? defaultCalendarStatus(options.dataDir);
-        const { connected } = await checkStatus();
+        const { connected, url: savedUrl } = await checkStatus();
         const claudeAvailable = !checking.has('claude') && Boolean(statuses.claude && !statuses.claude.problem);
-        return reply(200, { connected, claudeAvailable });
+        return reply(200, { connected, url: savedUrl ?? DEFAULT_KAIROTIC_URL, claudeAvailable });
       }
       case 'POST calendar/:id': {
+        if (id === 'connect') {
+          lease.assertWritable();
+          const body = await readJson(req);
+          const token = typeof body.token === 'string' ? body.token.trim() : '';
+          if (token.length < 16 || token.length > 256) throw bad('Paste a valid read-only token from Kairotic Day');
+          let calendarUrl: string;
+          try {
+            calendarUrl = normalizeKairoticUrl(body.url, Boolean(options.allowLoopbackCalendar));
+          } catch (error) {
+            throw bad((error as Error).message);
+          }
+          const today = localYmd((options.now ?? Date.now)(), Intl.DateTimeFormat().resolvedOptions().timeZone);
+          const check = await readKairoticEvents({ url: calendarUrl, token }, today, today, options.calendarFetch ?? fetch);
+          if (!check.ok) {
+            const status = check.code === 'reconnect' ? 401 : 502;
+            throw new AppError(status, `calendar_${check.code}`, check.code === 'reconnect' ? 'That token was rejected by Kairotic Day.' : check.message);
+          }
+          kairoticCredentials(options.dataDir).write({ url: calendarUrl, token });
+          return reply(200, { connected: true, url: calendarUrl });
+        }
+        if (id === 'disconnect') {
+          lease.assertWritable();
+          kairoticCredentials(options.dataDir).clear();
+          return reply(200, { connected: false, url: DEFAULT_KAIROTIC_URL });
+        }
         if (id !== 'ask') throw new AppError(404, 'not_found', 'Not found');
         lease.assertWritable();
         const claudeAvailable = !checking.has('claude') && Boolean(statuses.claude && !statuses.claude.problem);
@@ -1314,7 +1342,7 @@ export async function startServer(options: ServerOptions) {
             dataDir: options.dataDir,
             now: options.now,
             runClaude: options.calendarClaude,
-            readCalendar: options.calendarReader,
+            readCalendar: options.calendarReader ?? defaultCalendarReader(options.dataDir, options.calendarFetch ?? fetch),
           },
         );
         return reply(200, result);

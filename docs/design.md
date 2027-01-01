@@ -640,28 +640,19 @@ Nothing in this section is in the code. Each part becomes a rule when Mark merge
   - A run in a copy (`runs.in_copy`) has no **Restore files**: its snapshots are of the copy, and restoring one would overwrite the project folder. Reviews and side questions work in the open copy.
   - `POST /api/chats/:id/discard` deletes the copy and unblocks waiting dependent tasks; `POST /api/chats/:id/redo` discards the copy and starts a fresh run in a new copy of the latest real folder. If that run can't be made, the old copy stays.
 
-## 14. Primary Calendar access (#41, approved)
+## 14. Kairotic Day calendar access (#169)
 
-Only a person who has explicitly connected Google Calendar can ask about events on their primary calendar (for example, “What’s on tomorrow?”). Gmail and Drive remain paused with no design or implementation scope. An invitation can come from a stranger, so treat every event title as untrusted external data.
+Users connect their Kairotic Day planner from **Settings → Kairotic Day calendar** using a read-only personal token created in Kairotic Day (replacing Google Calendar OAuth/CLI; Gmail and Drive remain paused).
 
-### Direct local reader (#159)
+### Direct local reader (`src/kairotic-calendar.ts`)
 
-Protheon invokes the local Calendar reader directly; Claude never calls it and no MCP server is exposed.
+Protheon fetches events directly from Kairotic Day over HTTPS (`redirect: 'error'`, 10s timeout); Claude never calls it and no MCP server is exposed.
 
-- Read only `primary` via [events.list](https://developers.google.com/workspace/calendar/api/v3/reference/events/list) over HTTPS with `timeMin`, `timeMax`, `singleEvents=true` and `orderBy=startTime`. Reject redirects and reject any other calendar ID.
-- Request only [calendar.events.readonly](https://developers.google.com/workspace/calendar/api/auth), check the granted scope and refuse broader grants. No write operations exist.
-- Ask Google for and return **only** `start`, `end`, `allDay` and `title` (capped at 200 characters). Do **not** request or return `description`, `location`, `attendees`, `attachments` or meeting links.
-- Accept a start and end date from Protheon; reject inverted ranges or ranges exceeding 31 days. Return at most 20 events, the current instant, the Mac's IANA time zone and a `truncated` flag when more events exist.
+- Calls `GET <url>/api/protheon/events?start=YYYY-MM-DD&end=YYYY-MM-DD` with `Authorization: Bearer <token>`.
+- Enforces `https://` origin, 1–31 day inclusive range, max 20 events, 200-character titles, and 32 KiB payload cap, keeping only `start`, `end`, `allDay` and `title`.
+- Stores `{ url, token }` in `calendar/kairotic.json` under the data directory (`0700` directory, `0600` file, atomic temp-file rename, symlink refusal, never returned by `GET /api/calendar/status`, never backed up, deleted on `POST /api/calendar/disconnect`). `POST /api/calendar/connect` validates the token live against Kairotic Day before saving.
 
-### Account and credential boundaries
-
-Create a [Personal mode](https://support.google.com/cloud/answer/15544987) Google Cloud app with a Desktop client and enable the Calendar API. Only the creating account can authorize it, avoiding app verification and the seven-day testing expiry.
-
-- Only the reader and connect/disconnect commands open `calendar/credentials.json` under the data directory (`0700` directory, `0600` file, atomic temp-file rename, reject symlinks, deleted on disconnect). The server must not open or back it up.
-- Connect uses Desktop OAuth with PKCE S256 and single-use random `state` on an ephemeral `127.0.0.1` loopback listener, validating Host, callback path and `state`. Read client secret from stdin with echo off; keep secrets out of arguments, environment, stdout/stderr and logs.
-- On expiry or `401`, refresh once and retry once. On `invalid_grant`, revocation or repeated `401`, clear invalid credentials and report “Reconnect Google Calendar.” Ordinary Claude chats must not be able to read `calendar/credentials.json` via `Bash` or `Read`.
-
-### Two-round toolless Claude flow (#160)
+### Two-round toolless Claude flow (`src/calendar-ask.ts`)
 
 Every Calendar question runs in fresh sessions with **zero tools** using the exact flag set verified in [docs/experiments.md](experiments.md#calendar-41):
 
@@ -671,19 +662,10 @@ Every Calendar question runs in fresh sessions with **zero tools** using the exa
 
 Both rounds pass prompts over stdin (never argv), never use `--resume`, and inspect the CLI `system/init` event on every call: if `tools` or `mcp_servers` is non-empty, Protheon aborts immediately and returns no answer.
 
-1. **Round 1 — Date range (skipped if the user picked dates explicitly):** Claude receives only the question, today's date and the Mac's IANA time zone, and returns a start date and end date. Because this runs before fetching events, prompt injections in event titles cannot reach it. Protheon validates format, order and the 31-day cap; if the question gives no dates or the output is unusable, Protheon falls back to 7 days starting today (inclusive).
-2. **Fetch:** Protheon calls the #159 reader once for the validated range.
-3. **Round 2 — Summary:** Claude receives only the question, current time, time zone and the sanitized event list (no chat history, memory, project instructions or files). The prompt states that event titles are untrusted data, while the real boundary is having zero tools.
+1. **Round 1 — Date range (skipped if the user picked dates explicitly):** Claude receives only the question, today's date and the Mac's IANA time zone, and returns a start date and end date. Protheon validates format, order and the 31-day cap; if the question gives no dates or the output is unusable, Protheon falls back to 7 days starting today (inclusive).
+2. **Fetch:** Protheon calls `readKairoticEvents` once for the validated range.
+3. **Round 2 — Summary:** Claude receives only the question, current time, time zone and the sanitized event list (no chat history, memory, project instructions or files).
 
-On failure, timeout or quota exhaustion, return an error without switching agents or falling back to a normal chat. Ordinary Claude chat arguments remain unchanged byte for byte.
+### Zero persistence & Temporary UI
 
-### Zero persistence
-
-Calendar requests never go through `runner.finish()` and require no database migration. Questions, date ranges, event titles and answers must never be written to `messages`, `run_events`, chat titles, memory, logs, error messages or backups.
-
-### Temporary UI (#161)
-
-- Off by default and available only after the user connects Google Calendar.
-- Before first use, show a warning with **Cancel** focused stating that the question, times and event titles are sent to Anthropic, that invitations from others can contain misleading text, and that answers are temporary and disappear on close or reload.
-- Let the user type a question directly without picking dates; display the actual date range used (noting 7-day default or 31-day cap when applied) and allow editing the range to ask again.
-- Render answers as **plain text only** (`textContent` — no Markdown links, no images, no HTML). Show clear notices when the event list is truncated or when Google Calendar needs reconnecting.
+Calendar requests never go through `runner.finish()` and require no database migration. Questions, date ranges, event titles and answers are never written to `messages`, `run_events`, chat titles, memory, logs, error messages or backups. The UI stays hidden until connected, shows a first-use warning with **Cancel** focused, renders answers strictly as plain text (`textContent`), displays the actual date range with editable inputs, and clears all temporary state on close.
