@@ -30,7 +30,7 @@ One Node.js process (Node 26 or later, macOS only) serves the page and API on `1
 | `find.js` | Finds words in text nodes that follow each other, for the find bar (⌘F). It knows no DOM, so tests can call it |
 | `usage.js` | Adds up the tokens of a chat for each agent. Codex reports the running total of its session, so the total before a run is taken off, unless an edited message began a new session. Replaced runs still count |
 | `water.js` | The lagoon scene behind every page, in plain WebGL 2. On the first page it shows the full lagoon with the name on its floor; on a chat it opens into clean paper down the center (70% of the chat area, `--column`) with parallax water margins, ripples on send and an active-agent tint; on All work it gathers into a top banner that shrinks on scroll. While Protheon opens it lies under ice, and a zero melts into it as far as the start has come. It stops drawing after 20 seconds without the reader, and returns null without WebGL 2 |
-| `figures.js` | Claude, Codex and Gemini as standing figures in place of the name over each answer (and standing together in the All work banner), in plain WebGL 2. An agent's first answer in a chat gets a large one above it, and the rest a small one in front of the text. The shapes are written in the shader, so there are no model files. Codex is a sprouting seed with the prompt sign for eyes. They breathe, blink, look toward the pointer and hop while their agent works. They stop after 20 seconds without the reader unless an agent works, and on a computer that can't keep up. Without WebGL 2 the name is written instead |
+| `figures.js` | Claude, Codex and Gemini as standing figures in place of the name over each answer (and standing together in the All work banner), in plain WebGL 2. An agent's first answer in a chat gets a large one above it, and the rest a small one in front of the text. The shapes are written in the shader, so there are no model files. Codex is a cloud, or a sprout when Settings says so. They breathe, blink, look toward the pointer and hop while their agent works. They stop after 20 seconds without the reader unless an agent works, and on a computer that can't keep up. Without WebGL 2 the name is written instead |
 | `fonts/` | Newsreader and Noto Serif Thai for titles and questions, Google Sans Code for code and numbers (OFL) |
 
 | Path | Contents |
@@ -271,7 +271,7 @@ JSON in and out, with camelCase field names. Errors are `{"error":{"code":"...",
 | `POST /api/runs/:id/restore` | `{undo?}`. Restores the files from before this run, or with `undo` from before its last restore |
 | `GET /api/events?after=<id>` | Server-sent events for all chats, from `run_events` |
 | `GET`, `PUT /api/settings` | Backup folder, daily backup |
-| `PATCH /api/settings` | `{theme?, sidebar?}`: `dark`, `light` or `auto`, and `open` or `closed`. `GET /api/status` returns both |
+| `PATCH /api/settings` | `{theme?, sidebar?, figure?}`: `dark`, `light` or `auto`; `open` or `closed`; and `cloud` or `grass`, the figure of Codex. `GET /api/status` returns all three |
 | `POST /api/backups` | Back up now |
 | `POST /api/backups/restore` | `{backupId}` |
 | `POST /api/lease/takeover` | Take over from another device |

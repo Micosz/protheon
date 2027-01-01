@@ -501,9 +501,11 @@ const atEnd = () => $('log').scrollHeight - $('log').scrollTop - $('log').client
 const follows = () => atEnd() && !found.length; // Someone who looks for words is reading, so new text must not move the page.
 
 let figures; // Made with the first answer. Null where they can't be drawn, and then the name is written.
+let codexFigure = 'codex';
+const figureOf = (agent) => agent === 'codex' ? codexFigure : agent;
 function speaker(run, label) {
   if (figures === undefined) figures = createFigures();
-  const figure = figures?.(run.agent, active(run));
+  const figure = figures?.(figureOf(run.agent), active(run));
   if (figure) {
     figure.title = names[run.agent];
     // Only the first answer of each agent gets the large one.
@@ -1308,7 +1310,7 @@ function drawWork() {
   if (figures && castKey !== workCastKey) {
     workCastKey = castKey;
     $('work-cast').replaceChildren(...['claude', 'codex', 'gemini'].flatMap((name) => {
-      const node = figures(name, busyAgents.has(name));
+      const node = figures(figureOf(name), busyAgents.has(name));
       if (!node) return [];
       node.title = names[name];
       return [node];
@@ -2709,6 +2711,18 @@ function setTheme(value = theme) {
 dusk.addEventListener('change', () => setTheme());
 $('theme').addEventListener('change', guard(async (event) => setTheme((await api('PATCH', 'settings', { theme: event.target.value })).theme)));
 
+function setFigure(value) {
+  const old = codexFigure;
+  codexFigure = value === 'grass' ? 'grass' : 'codex';
+  for (const input of $('figure').querySelectorAll('input')) input.checked = input.value === value;
+  if (old === codexFigure) return;
+  for (const node of document.querySelectorAll(`.figure[data-name=${old}]`)) {
+    const next = figures(codexFigure, node.dataset.busy === 'true');
+    if (next) node.replaceWith(Object.assign(next, { className: node.className, title: node.title }));
+  }
+}
+$('figure').addEventListener('change', guard(async (event) => setFigure((await api('PATCH', 'settings', { figure: event.target.value })).figure)));
+
 function showSettings(settings) {
   $('backup-folder').value = settings.backupFolder ?? '';
   $('daily').checked = settings.dailyBackup;
@@ -2960,6 +2974,7 @@ await guard(async () => {
     opening?.step(0.25, 'Loading Protheon');
     const status = await whenReady();
     setTheme(status.theme);
+    setFigure(status.figure);
     document.body.classList.toggle('nav-closed', status.sidebar === 'closed');
     available = showAgents(status);
     opening?.step(0.65, 'Loading your chats');
