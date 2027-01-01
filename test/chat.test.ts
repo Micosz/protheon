@@ -245,6 +245,9 @@ test('chats can be searched, starred and sent with a thinking level', async (t) 
   assert.equal((await app.request('PATCH', 'settings', { theme: 'dark' })).body.theme, 'dark');
   assert.equal((await app.request('PATCH', 'settings', { theme: 'pink' })).status, 400);
   assert.equal((await app.request('PATCH', 'settings', { sidebar: 'closed' })).body.sidebar, 'closed');
+  assert.equal((await app.request('GET', 'status')).body.figure, 'cloud');
+  assert.equal((await app.request('PATCH', 'settings', { figure: 'grass' })).body.figure, 'grass');
+  assert.equal((await app.request('PATCH', 'settings', { figure: 'rose' })).status, 400);
   assert.deepEqual((({ theme, sidebar }) => [theme, sidebar])((await app.request('GET', 'status')).body), ['dark', 'closed']);
   assert.equal((await app.request('PATCH', 'settings', { backupDir: '/' })).status, 400);
 });

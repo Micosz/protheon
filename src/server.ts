@@ -70,7 +70,7 @@ const headers = {
 };
 /** A page made by an agent. It gets an origin of its own, so it cannot use Protheon, and no way to load or send anything. */
 const previewPolicy = "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; base-uri 'none'; form-action 'none'; frame-ancestors 'self'";
-const looks: Record<string, string[]> = { theme: ['light', 'dark', 'auto'], sidebar: ['open', 'closed'] }; // The first is the default.
+const looks: Record<string, string[]> = { theme: ['light', 'dark', 'auto'], sidebar: ['open', 'closed'], figure: ['cloud', 'grass'] }; // The first is the default.
 const files: Record<string, [string, string]> = {
   '/': ['index.html', 'text/html; charset=utf-8'],
   '/app.js': ['app.js', 'text/javascript; charset=utf-8'],
