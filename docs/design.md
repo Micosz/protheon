@@ -524,6 +524,12 @@ For Codex, run `codex sandbox -c ... -- COMMAND` with the same `CODEX_HOME` and 
 
 An agent never waits for permission; anything disallowed is refused immediately. For Claude chat runs only (not reviews, side questions, or coordinator runs), Protheon inspects `permission_denials` (`Read` with `file_path`) and command outputs (`deny network-outbound HOST:PORT (host is not on the allow list)` when the chat's Internet switch is off), filters out every "Never offered" item (symlinks, folders, hidden paths, `.git`/`.codex`/`.claude`, data/backup/forbidden folders, files >25 MB, IPs, single-label/local hosts, wildcards), deduplicates against previously denied items in the same chat, caps at 5 items per run, and stores them in `requests` (Migration 20). Cards expire after 24 hours, on the next user message, or if the file's `(dev, ino, size, mtimeMs)` changes. Answering `POST /api/runs/:id/requests` allows selected files (verified via `O_NOFOLLOW_ANY` + `fstat`, attached as copies) and/or sites (`allowedDomains` for that single run only) and starts one new run through the normal queue, quota and copy rules. Pressing Enter on the card does nothing; answered cards remain readable under the run's answer.
 
+### Calendar reader prototype (#159)
+
+This is separate from the app and the Claude adapter. Run `node src/calendar-cli.ts connect DATA_DIR CLIENT_ID` from a terminal and enter the client secret at the hidden stdin prompt. Use `node src/calendar-cli.ts disconnect DATA_DIR` to revoke access and delete the local credentials. Protheon calls `read DATA_DIR START END` and `status DATA_DIR` directly (no MCP). Credentials stay in `calendar/credentials.json` under the data directory (`0700`/`0600`, atomic rename, no symlinks). The macOS account owner and other programs running as that user outside the sandbox can read this file. Keep it out of backups.
+
+`test/calendar.test.ts` wires `src/calendar-reader.ts` and `src/calendar-cli.ts` to `src/calendar-google.ts` with loopback HTTP transport. It tests desktop PKCE and state, primary-only reads, time/allDay/title-only fields (no location or description), 31-day range cap, one refresh, revocation and disconnect. Read at most four pages of 50 events and 512 KiB each, return at most 20 events in 32 KiB of JSON, and flag incomplete results. All-day end dates are exclusive.
+
 ## 8. Web security
 
 Any website open in the browser can send requests to `127.0.0.1`, and Protheon can start agents. All of these are required:
