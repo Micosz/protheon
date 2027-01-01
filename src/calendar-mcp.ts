@@ -50,8 +50,9 @@ async function listEvents(args: Record<string, unknown>, read: ReadPage) {
   const search = query.toLowerCase();
   pages: for (let page = 0; page < 4; page++) {
     const { items = [], nextPageToken } = await read(params);
+    if (!Array.isArray(items) || (nextPageToken !== undefined && typeof nextPageToken !== 'string')) throw new Error();
     for (const item of items) {
-      const fields = [item.summary ?? '', item.location ?? '', (item.description ?? '').replace(/<[^>]*>/g, ' ')];
+      const fields = [item.summary ?? '', item.location ?? '', (item.description ?? '').replace(/<[^<>]*>/g, ' ')];
       if (search && !fields.some(field => field.toLowerCase().includes(search))) continue;
       const [title, location, description] = fields.map((field, i) => {
         const chars = [...field];
@@ -61,7 +62,9 @@ async function listEvents(args: Record<string, unknown>, read: ReadPage) {
       });
       const from = item.start.date ?? item.start.dateTime;
       const to = item.end.date ?? item.end.dateTime;
-      if (!from || !to) throw new Error();
+      if (typeof from !== 'string' || typeof to !== 'string') throw new Error();
+      const dates = item.start.date ? [from + 'T00:00:00Z', to + 'T00:00:00Z'] : [from, to];
+      if (!(instant(dates[0]) < instant(dates[1]))) throw new Error();
       events.push({ start: from, end: to, allDay: !!item.start.date, title, location, description });
       if (events.length > 20 || Buffer.byteLength(JSON.stringify(result)) > 32768) {
         events.pop();
@@ -105,5 +108,5 @@ export async function calendarMcp(input: NodeJS.ReadableStream, write: (line: st
 }
 
 if (import.meta.main) {
-  await calendarMcp(process.stdin, line => process.stdout.write(line + '\n'), async () => { throw new Reconnect(); });
+  await calendarMcp(process.stdin, line => process.stdout.write(line + '\n'), async () => { throw new Error(); });
 }

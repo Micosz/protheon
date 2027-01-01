@@ -1,6 +1,11 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { Readable } from 'node:stream';
 import { test } from 'node:test';
+import { calendarGoogle, type CalendarStore } from '../src/calendar-google.ts';
 import { calendarMcp, type ReadPage } from '../src/calendar-mcp.ts';
 
 const range = { start: '2027-01-02T00:00:00+07:00', end: '2027-01-03T00:00:00+07:00' };
@@ -60,4 +65,118 @@ test('Calendar bounds bytes and pages even when no search results match', async 
   const partial = await call(async () => ({ nextPageToken: String(++pages) }), { ...range, query: 'nothing' });
   assert.equal(pages, 4);
   assert.equal(JSON.parse(partial.result.content[0].text).truncated, true);
+});
+
+test('Calendar uses PKCE, refreshes once and forgets revoked access without echoing secrets', async t => {
+  const scope = 'https://www.googleapis.com/auth/calendar.events.readonly';
+  let saved: Awaited<ReturnType<CalendarStore['load']>>;
+  const store: CalendarStore = {
+    async load() { return saved; },
+    async save(value) { saved = value; },
+    async clear() { saved = undefined; },
+  };
+  let challenge = '';
+  let mode = 'ok';
+  const paths: string[] = [];
+  const server = createServer(async (req, res) => {
+    const url = new URL(req.url!, 'http://127.0.0.1');
+    paths.push(url.pathname);
+    let raw = '';
+    for await (const chunk of req) raw += chunk;
+    const body = new URLSearchParams(raw);
+    assert.doesNotMatch(req.url!, /private|needle/);
+    if (url.pathname === '/token') {
+      assert.equal(req.method, 'POST');
+      assert.equal(body.get('client_secret'), 'private-client');
+      if (body.get('grant_type') === 'authorization_code') {
+        assert.equal(createHash('sha256').update(body.get('code_verifier')!).digest('base64url'), challenge);
+        assert.equal(body.get('code'), 'private-code');
+      } else {
+        assert.equal(body.get('refresh_token'), 'private-refresh');
+        if (mode === 'revoked') return void res.writeHead(400).end(JSON.stringify({ error: 'invalid_grant' }));
+      }
+      res.end(JSON.stringify({ access_token: 'private-access', refresh_token: 'private-refresh', expires_in: 3600,
+        scope: mode === 'broad' ? scope + ' other' : scope }));
+    } else if (url.pathname === '/revoke') {
+      assert.equal(body.get('token'), 'private-refresh');
+      res.end();
+    } else {
+      assert.equal(url.pathname, '/calendar/v3/calendars/primary/events');
+      assert.equal(req.method, 'GET');
+      assert.equal(req.headers.authorization, 'Bearer private-access');
+      if (mode === 'unauthorized') return void res.writeHead(401).end('private-error');
+      res.end(JSON.stringify({ items: [{ start: { dateTime: range.start }, end: { dateTime: range.end }, summary: 'Needle' }] }));
+    }
+  });
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => { server.close(); server.closeAllConnections(); });
+  const google = calendarGoogle({ id: 'fixture', secret: 'private-client' }, store, (input, init) => {
+    assert.equal(init?.redirect, 'error');
+    if (mode === 'offline') throw new Error('private-network');
+    const url = new URL(String(input));
+    assert.equal(url.origin, url.pathname === '/token' || url.pathname === '/revoke' ?
+      'https://oauth2.googleapis.com' : 'https://www.googleapis.com');
+    return fetch('http://127.0.0.1:' + (server.address() as AddressInfo).port + url.pathname + url.search, init);
+  });
+  const open = async (url: URL) => {
+    const params = url.searchParams;
+    assert.equal(url.origin, 'https://accounts.google.com');
+    assert.doesNotMatch(url.href, /private/);
+    assert.equal(params.get('scope'), scope);
+    assert.equal(params.get('code_challenge_method'), 'S256');
+    challenge = params.get('code_challenge')!;
+    const callback = new URL(params.get('redirect_uri')!);
+    assert.equal(callback.hostname, '127.0.0.1');
+    callback.searchParams.set('state', mode === 'wrong' ? 'wrong' : params.get('state')!);
+    callback.searchParams.set('code', 'private-code');
+    await fetch(callback);
+  };
+  mode = 'wrong';
+  await assert.rejects(google.connect(open));
+  assert.deepEqual(paths, []);
+  mode = 'broad';
+  await assert.rejects(google.connect(open));
+  assert.equal(await store.load(), undefined);
+  mode = 'ok';
+  await google.connect(open);
+  (await store.load())!.expires = 0;
+  const result = await call(google.read, { ...range, query: 'needle' });
+  assert.equal(JSON.parse(result.result.content[0].text).events[0].start, range.start);
+  assert.deepEqual(paths.slice(-2), ['/token', '/calendar/v3/calendars/primary/events']);
+  mode = 'offline';
+  const offline = await call(google.read);
+  assert.equal(offline.result.isError, true);
+  assert.doesNotMatch(JSON.stringify(offline), /private/);
+  mode = 'unauthorized';
+  const before = paths.length;
+  const denied = await call(google.read);
+  assert.equal(paths.length - before, 3);
+  assert.equal(denied.result.content[0].text, 'Reconnect Google Calendar.');
+  assert.equal(await store.load(), undefined);
+  mode = 'revoked';
+  await google.connect(open);
+  (await store.load())!.expires = 0;
+  const count = paths.length;
+  assert.equal((await call(google.read)).result.content[0].text, 'Reconnect Google Calendar.');
+  assert.equal(paths.length, count + 1);
+  assert.equal(await store.load(), undefined);
+  mode = 'ok';
+  await google.connect(open);
+  await google.disconnect();
+  assert.equal(paths.at(-1), '/revoke');
+  assert.equal(await store.load(), undefined);
+});
+
+test('standalone Calendar MCP fails closed without an isolated credential store', () => {
+  const input = [
+    { method: 'initialize' },
+    { method: 'tools/call', params: { name: 'list_events', arguments: range } },
+  ].map((message, id) => JSON.stringify({ jsonrpc: '2.0', id, ...message }) + '\n').join('');
+  const result = spawnSync(process.execPath, ['src/calendar-mcp.ts'], {
+    input, encoding: 'utf8', env: { GOOGLE_ACCESS_TOKEN: 'private-placeholder' },
+  });
+  assert.equal(result.status, 0);
+  assert.equal(result.stderr, '');
+  assert.doesNotMatch(result.stdout, /private-placeholder/);
+  assert.equal(JSON.parse(result.stdout.split('\n')[1]!).result.isError, true);
 });
