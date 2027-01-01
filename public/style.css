@@ -741,7 +741,7 @@ input[type=radio], input[type=checkbox] { accent-color: var(--water); }
   *, ::before, ::after { animation: none !important; transition: none !important; box-shadow: none !important; backdrop-filter: none !important; -webkit-backdrop-filter: none !important; }
   html, body, #app, #desk, .pane-log { height: auto !important; overflow: visible !important; position: static !important; margin: 0 !important; padding: 0 !important; display: block !important; background: #fff !important; color: #111 !important; mask-image: none !important; -webkit-mask-image: none !important; }
   #desk::before { display: none !important; }
-  #nav, #edge, #home, #water, #work, #library, #panel, .pane-composer, .pane-hint, .pane-rail, .pane-find, #lease, .pane-missing, .pane-actions, .pane-heading p, #loading, #problem, .welcome, .steps, .files, .cards, .figure, .retry, .working, .editor, article > footer, dialog, button { display: none !important; }
+  #nav, #edge, #home, #water, #work, #library, #panel, #pane-tabs, #pane-splitter, #panes.split > .pane:not(.active), .pane-composer, .pane-hint, .pane-rail, .pane-find, #lease, .pane-missing, .pane-actions, .pane-heading p, #loading, #problem, .welcome, .steps, .files, .cards, .figure, .retry, .working, .editor, article > footer, dialog, button { display: none !important; }
   .pane-bar { display: block !important; position: static !important; min-height: 0; padding: 0 0 14pt !important; margin-bottom: 14pt; border-bottom: 1pt solid #d5dcd8; background: none !important; }
   .pane-heading { display: block !important; }
   .pane-heading h1 { font: 400 22pt/1.2 var(--serif); white-space: normal; overflow: visible; }
@@ -847,7 +847,7 @@ input[type=radio], input[type=checkbox] { accent-color: var(--water); }
   min-width: 0;
 }
 
-/* Chat panes container (#85) */
+/* Chat panes container (#85, #86) */
 #panes { position: relative; z-index: 2; flex: 1; min-height: 0; display: flex; }
 [data-page=home] #panes { flex: none; }
 [data-page=work] #panes, [data-page=library] #panes { display: none; }
@@ -856,3 +856,77 @@ input[type=radio], input[type=checkbox] { accent-color: var(--water); }
 .pane .pane-tuner:popover-open ~ .pane-composer .pane-tune svg,
 .pane:has(.pane-tuner:popover-open) .pane-tune svg { rotate: 180deg; }
 .pane:has(.pane-tuner:popover-open) .pane-tune { color: var(--ink); background: var(--soft); }
+
+/* Split view (#86) */
+#panes.split > .pane { container-type: inline-size; min-width: 420px; }
+#panes.split > .pane.active { box-shadow: inset 0 2px 0 var(--water); }
+#panes.split > .pane:not(.active) .pane-bar { opacity: .82; }
+#panes.split > .pane.drop-target { outline: 2px dashed var(--water); outline-offset: -4px; }
+#panes.narrow-split > .pane { min-width: 0; flex: 1 1 100% !important; }
+#panes.narrow-split > .pane:not(.active) { display: none; }
+#panes.narrow-split > #pane-splitter { display: none; }
+
+#pane-splitter {
+  flex: 0 0 7px;
+  cursor: col-resize;
+  position: relative;
+  z-index: 4;
+  background: transparent;
+  touch-action: none;
+}
+#pane-splitter::before {
+  content: '';
+  position: absolute;
+  inset: 0 auto 0 3px;
+  width: 1px;
+  background: var(--rule);
+  transition: background-color var(--dur-fast) var(--ease-silk), width var(--dur-fast) var(--ease-silk);
+}
+#pane-splitter:hover::before,
+#pane-splitter:focus-visible::before,
+#pane-splitter.dragging::before {
+  left: 2px;
+  width: 3px;
+  background: var(--water);
+}
+#pane-splitter:focus-visible { outline: none; }
+
+#pane-tabs {
+  position: relative;
+  z-index: 4;
+  display: flex;
+  gap: 6px;
+  padding: 6px 12px;
+  border-bottom: 1px solid var(--rule);
+  background: color-mix(in srgb, var(--ground) 86%, transparent);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+}
+#pane-tabs[hidden] { display: none; }
+#pane-tabs button {
+  flex: 1;
+  min-width: 0;
+  padding: 5px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--rule);
+  background: var(--soft);
+  color: var(--faint);
+  font-size: .82rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-align: left;
+}
+#pane-tabs button[aria-selected="true"] {
+  border-color: var(--water);
+  color: var(--ink);
+  font-weight: 600;
+}
+
+#desk.panel-overlay #panel {
+  position: fixed;
+  inset: 0 0 0 auto;
+  z-index: 6;
+  width: min(560px, 100%);
+  box-shadow: 0 0 60px var(--shade);
+}

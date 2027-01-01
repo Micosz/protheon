@@ -148,12 +148,139 @@ function textNodes(text) {
   return nodes;
 }
 
-/* Panes */
+/* Panes & Split View (#85, #86) */
 
+const MIN_PANE_WIDTH = 420;
 const panes = [];
 let activePane = null;
 let panelPane = null;
+let splitRatio = 0.5;
 const paneHighlights = new Map();
+
+function parseHashChats(hash) {
+  const raw = hash.replace(/^#/, '');
+  if (!raw || raw === 'work' || raw === 'library') return [];
+  return [...new Set(raw.split(',').map((s) => s.trim()).filter(Boolean))].slice(0, 2);
+}
+
+function syncHash() {
+  if ($('desk').dataset.page !== 'chat') return;
+  const ids = panes.map((p) => p.getChatId()).filter(Boolean);
+  const next = ids.length ? `#${ids.join(',')}` : '/';
+  if (location.hash !== next && (next !== '/' || location.hash)) history.replaceState(null, '', next);
+}
+
+const splitter = element('div', {
+  id: 'pane-splitter',
+  role: 'separator',
+  tabIndex: 0,
+  ariaOrientation: 'vertical',
+  ariaLabel: 'Resize chat panes',
+  ariaValueMin: '25',
+  ariaValueMax: '75',
+  ariaValueNow: '50',
+});
+
+function setSplitRatio(next) {
+  const avail = $('panes').clientWidth || innerWidth;
+  if (avail < MIN_PANE_WIDTH * 2) return;
+  const minRatio = MIN_PANE_WIDTH / avail;
+  splitRatio = Math.max(minRatio, Math.min(1 - minRatio, next));
+  if (panes.length === 2) {
+    panes[0].root.style.flex = `0 0 ${(splitRatio * 100).toFixed(2)}%`;
+    panes[1].root.style.flex = '1 1 0';
+    splitter.setAttribute('aria-valuenow', String(Math.round(splitRatio * 100)));
+  }
+}
+
+let draggingSplit = false;
+splitter.addEventListener('pointerdown', (event) => {
+  if (event.button !== 0 || panes.length !== 2) return;
+  event.preventDefault();
+  draggingSplit = true;
+  splitter.classList.add('dragging');
+  splitter.setPointerCapture(event.pointerId);
+});
+splitter.addEventListener('pointermove', (event) => {
+  if (!draggingSplit || panes.length !== 2) return;
+  const rect = $('panes').getBoundingClientRect();
+  if (rect.width <= 0) return;
+  setSplitRatio((event.clientX - rect.left) / rect.width);
+});
+const stopSplitDrag = () => {
+  if (!draggingSplit) return;
+  draggingSplit = false;
+  splitter.classList.remove('dragging');
+};
+splitter.addEventListener('pointerup', stopSplitDrag);
+splitter.addEventListener('pointercancel', stopSplitDrag);
+splitter.addEventListener('keydown', (event) => {
+  if (panes.length !== 2) return;
+  const step = event.shiftKey ? 0.1 : 0.05;
+  if (event.key === 'ArrowLeft') { event.preventDefault(); setSplitRatio(splitRatio - step); }
+  else if (event.key === 'ArrowRight') { event.preventDefault(); setSplitRatio(splitRatio + step); }
+  else if (event.key === 'Home') { event.preventDefault(); setSplitRatio(0); }
+  else if (event.key === 'End') { event.preventDefault(); setSplitRatio(1); }
+  else if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); setSplitRatio(0.5); }
+});
+
+function drawPaneTabs() {
+  const tabs = $('pane-tabs');
+  const isNarrow = $('panes').classList.contains('narrow-split');
+  tabs.hidden = !isNarrow || panes.length !== 2;
+  if (tabs.hidden) {
+    tabs.replaceChildren();
+    return;
+  }
+  tabs.replaceChildren(...panes.map((pane, index) => {
+    const title = pane.getCurrent()?.chat.title || `Chat ${index + 1}`;
+    const btn = element('button', {
+      type: 'button',
+      role: 'tab',
+      textContent: title,
+      title,
+      ariaSelected: String(pane === activePane),
+    });
+    btn.addEventListener('click', () => {
+      setActivePane(pane);
+      syncSplitLayout();
+      pane.focus();
+    });
+    return btn;
+  }));
+}
+
+function syncSplitLayout() {
+  const split = panes.length === 2;
+  const box = $('panes');
+  box.classList.toggle('split', split);
+  const avail = box.clientWidth || innerWidth;
+  const narrowSplit = split && avail < MIN_PANE_WIDTH * 2;
+  box.classList.toggle('narrow-split', narrowSplit);
+  if (split) {
+    if (splitter.parentElement !== box) box.insertBefore(splitter, panes[1].root);
+    if (narrowSplit) {
+      panes[0].root.style.flex = '';
+      panes[1].root.style.flex = '';
+    } else {
+      setSplitRatio(splitRatio);
+    }
+  } else {
+    splitter.remove();
+    if (panes[0]) panes[0].root.style.flex = '';
+  }
+  for (const p of panes) {
+    p.setCloseVisible(split);
+    p.setBesideVisible(Boolean(p.getCurrent()));
+  }
+  $('desk').classList.toggle('panel-overlay', split && !$('panel').hidden && $('desk').clientWidth < 1260);
+  drawPaneTabs();
+}
+
+if (typeof ResizeObserver !== 'undefined') {
+  new ResizeObserver(() => syncSplitLayout()).observe($('desk'));
+}
+window.addEventListener('resize', syncSplitLayout);
 
 function updateHighlights(paneId, allRanges, nowRanges) {
   if (!window.CSS?.highlights) return;
@@ -184,6 +311,7 @@ function setActivePane(pane) {
   activePane = pane;
   for (const p of panes) p.setActive(p === pane);
   syncAppProxies();
+  drawPaneTabs();
 }
 
 const paneCtx = {
@@ -232,8 +360,9 @@ const paneCtx = {
   onFocus: (pane) => setActivePane(pane),
   onOpenChat: (pane, data, changed) => {
     setActivePane(pane);
-    if (location.hash !== `#${data.chat.id}`) history.replaceState(null, '', `#${data.chat.id}`);
     showPage('chat');
+    syncHash();
+    syncSplitLayout();
     if (changed && panelPane === pane) closePanel();
     if (innerWidth <= 860) document.body.classList.remove('nav-open');
     lastEvent = Math.max(lastEvent, data.latestEventId ?? 0);
@@ -248,8 +377,12 @@ const paneCtx = {
   onDeleteChat: async (_pane, chat) => {
     await deleteChat(chat);
   },
-  onOpenBeside: async () => {},
-  onClose: async () => {},
+  onOpenBeside: async (_pane, _chatId) => {
+    await openBeside(null);
+  },
+  onClose: async (pane) => {
+    await closePane(pane);
+  },
   onToggleFiles: async (pane) => {
     if (!pane.getCurrent()) return;
     if ($('panel').hidden || panelPane !== pane || shown.tasks) await openFolder('', pane);
@@ -271,7 +404,7 @@ const paneCtx = {
 };
 
 function mountPane() {
-  const root = element('section', { className: 'pane' });
+  const root = element('section', { className: 'pane', role: 'region' });
   $('panes').append(root);
   const pane = createPane(root, paneCtx);
   panes.push(pane);
@@ -296,7 +429,79 @@ $('open-find').addEventListener('click', () => {
 });
 
 async function openChat(id, pane = activePane) {
+  const existing = panes.find((p) => p.getChatId() === id);
+  if (existing) {
+    setActivePane(existing);
+    syncSplitLayout();
+    existing.focus();
+    return;
+  }
   await pane.open(id);
+}
+
+async function openBeside(id = null) {
+  if (id) {
+    const existing = panes.find((p) => p.getChatId() === id);
+    if (existing) {
+      setActivePane(existing);
+      syncSplitLayout();
+      existing.focus();
+      return;
+    }
+  }
+  if (panes.length === 1) {
+    if (!panes[0].getCurrent() && id) {
+      await panes[0].open(id);
+      return;
+    }
+    const right = mountPane();
+    showPage('chat');
+    syncSplitLayout();
+    if (id) await right.open(id);
+    else {
+      right.showHome(null);
+      setActivePane(right);
+      right.focus();
+    }
+  } else {
+    if (id) await panes[1].open(id);
+    else {
+      setActivePane(panes[1]);
+      panes[1].focus();
+    }
+  }
+  syncSplitLayout();
+  syncHash();
+  guardQuietly(loadChats)();
+}
+
+async function closePane(pane) {
+  if (panes.length <= 1) return;
+  const idx = panes.indexOf(pane);
+  if (idx < 0) return;
+  if (panelPane === pane) closePanel();
+  panes.splice(idx, 1);
+  pane.close();
+  pane.root.remove();
+  setActivePane(panes[0]);
+  syncSplitLayout();
+  if (!panes[0].getCurrent()) {
+    await goHome();
+    return;
+  }
+  syncHash();
+  guardQuietly(loadChats)();
+}
+
+function exitSplit() {
+  while (panes.length > 1) {
+    const extra = panes.pop();
+    if (panelPane === extra) closePanel();
+    extra.close();
+    extra.root.remove();
+  }
+  setActivePane(panes[0]);
+  syncSplitLayout();
 }
 
 /* The list of chats */
@@ -319,9 +524,14 @@ function chatNode(chat) {
     await openChat(chat.id);
     if (document.body.classList.contains('nav-peek') && !$('search').hidden) await closeSearch();
   }));
+  const beside = iconButton('split-icon', 'Open beside', `Open “${chat.title}” beside`, guard(async () => {
+    await openBeside(chat.id);
+    if (document.body.classList.contains('nav-peek') && !$('search').hidden) await closeSearch();
+  }));
+  beside.disabled = false;
   const remove = iconButton('bin', 'Delete chat', `Delete “${chat.title}”`, guard(() => deleteChat(chat)));
   remove.disabled ||= Boolean(chat.active);
-  return element('li', {}, button, remove);
+  return element('li', {}, button, beside, remove);
 }
 const workingMark = () => element('i', { className: 'zero', title: 'Working', role: 'img', ariaLabel: 'Working' });
 function iconButton(icon, title, ariaLabel, action) {
@@ -521,6 +731,7 @@ async function whenReady() {
 
 async function goHome(project = null) {
   history.replaceState(null, '', '/');
+  exitSplit();
   closePanel();
   activePane.showHome(project);
   showPage('home');
@@ -605,6 +816,7 @@ function drawWork() {
 }
 async function goWork() {
   history.replaceState(null, '', '#work');
+  exitSplit();
   closePanel();
   activePane.showHome(null);
   showPage('work');
@@ -746,6 +958,7 @@ async function loadLibrary(reset = false) {
 
 async function goLibrary() {
   history.replaceState(null, '', '#library');
+  exitSplit();
   closePanel();
   activePane.showHome(null);
   showPage('library');
@@ -818,6 +1031,7 @@ function closePanel() {
   previewFrame = null;
   panelPane = null;
   $('panel').hidden = true;
+  $('desk').classList.remove('panel-overlay');
   $('toggle-files').setAttribute('aria-expanded', 'false');
   for (const p of panes) p.setPanelExpanded(false, false);
   shown = { folder: '', file: null, code: false, runId: null, view: 'file', fileExists: true, tasks: false };
@@ -825,6 +1039,7 @@ function closePanel() {
 function showPanel(title, pane) {
   panelPane = pane ?? activePane;
   $('panel').hidden = false;
+  $('desk').classList.toggle('panel-overlay', panes.length === 2 && $('desk').clientWidth < 1260);
   $('toggle-files').setAttribute('aria-expanded', String(!shown.tasks));
   for (const p of panes) p.setPanelExpanded(p === panelPane && !shown.tasks, p === panelPane && shown.tasks);
   $('panel-title').textContent = title;
@@ -1275,7 +1490,8 @@ async function deleteChat({ id, title, projectId }) {
     await api('DELETE', `chats/${id}?force=1`);
   }
   const owner = panes.find((p) => p.getChatId() === id);
-  if (owner) await goHome(projectOf({ projectId }));
+  if (owner && panes.length === 2) await closePane(owner);
+  else if (owner) await goHome(projectOf({ projectId }));
   else {
     await loadChats();
     if (!$('library').hidden) await refreshLibrary();
@@ -1323,12 +1539,19 @@ document.addEventListener('dragover', (event) => {
   if (!dragsFiles(event)) return;
   event.preventDefault();
   document.body.classList.add('dropping');
+  for (const p of panes) p.root.classList.toggle('drop-target', p.root.contains(event.target));
 });
-document.addEventListener('dragleave', (event) => { if (!event.relatedTarget) document.body.classList.remove('dropping'); });
+document.addEventListener('dragleave', (event) => {
+  if (!event.relatedTarget) {
+    document.body.classList.remove('dropping');
+    for (const p of panes) p.root.classList.remove('drop-target');
+  }
+});
 document.addEventListener('drop', guard(async (event) => {
   if (!dragsFiles(event)) return;
   event.preventDefault();
   document.body.classList.remove('dropping');
+  for (const p of panes) p.root.classList.remove('drop-target');
   const targetPane = panes.find((p) => p.root.contains(event.target)) ?? activePane;
   if (!targetPane) return;
   const items = [...event.dataTransfer.items];
@@ -1824,8 +2047,19 @@ await guard(async () => {
     ]);
     await opening?.step(1, 'Ready');
     $('app').hidden = false;
-    const wanted = chats.find((chat) => `#${chat.id}` === location.hash);
-    await (wanted ? openChat(wanted.id) : location.hash === '#work' ? goWork() : location.hash === '#library' ? goLibrary() : goHome());
+    const wantedIds = parseHashChats(location.hash).filter((id) => chats.some((chat) => chat.id === id));
+    if (wantedIds.length === 2) {
+      await openChat(wantedIds[0], panes[0]);
+      await openBeside(wantedIds[1]);
+    } else if (wantedIds.length === 1) {
+      await openChat(wantedIds[0]);
+    } else if (location.hash === '#work') {
+      await goWork();
+    } else if (location.hash === '#library') {
+      await goLibrary();
+    } else {
+      await goHome();
+    }
   } finally {
     opening?.leave();
   }
