@@ -2,9 +2,8 @@ import { execFile } from 'node:child_process';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
-import type { CalendarReadResult } from './calendar-reader.ts';
 import { AppError } from './errors.ts';
+import { kairoticCredentials, readKairoticEvents, type CalendarReadResult, type KairoticReadResponse } from './kairotic-calendar.ts';
 import { childEnv } from './process-group.ts';
 
 /** Exact toolless, non-persistent Claude CLI flags verified in docs/experiments.md (#41). */
@@ -21,8 +20,8 @@ export const CALENDAR_CLAUDE_ARGS = [
 ] as const;
 
 export type CalendarClaudeRunner = (prompt: string, args: readonly string[]) => Promise<{ exitCode: number; stdout: string; timedOut?: boolean }>;
-export type CalendarReaderFn = (startIso: string, endIso: string) => Promise<{ ok: true; data: CalendarReadResult } | { ok: false; code: string; message: string }>;
-export type CalendarStatusFn = () => Promise<{ connected: boolean }>;
+export type CalendarReaderFn = (startDate: string, endDate: string) => Promise<KairoticReadResponse>;
+export type CalendarStatusFn = () => Promise<{ connected: boolean; url?: string }>;
 
 export type CalendarAskInput = {
   question: string;
@@ -54,8 +53,6 @@ export type CalendarOptions = {
 const MAX_QUESTION_CHARS = 2000;
 const MAX_DAYS_INCLUSIVE = 31;
 const DEFAULT_DAYS_INCLUSIVE = 7;
-const MAX_RANGE_MS = 31 * 86_400_000;
-const CLI_PATH = fileURLToPath(new URL('./calendar-cli.ts', import.meta.url));
 
 export function isValidYmd(value: unknown): value is string {
   if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
@@ -223,32 +220,25 @@ export function defaultCalendarClaudeRunner(timeoutMs = 45_000): CalendarClaudeR
 }
 
 export function defaultCalendarStatus(dataDir: string): CalendarStatusFn {
-  return () => new Promise((resolve) => {
-    execFile(process.execPath, [CLI_PATH, 'status', dataDir], { timeout: 10_000, killSignal: 'SIGKILL' }, (error, stdout) => {
-      if (error) return resolve({ connected: false });
-      try {
-        const parsed = JSON.parse(String(stdout).trim());
-        resolve({ connected: Boolean(parsed?.ok && parsed?.connected) });
-      } catch {
-        resolve({ connected: false });
-      }
-    });
-  });
+  return async () => {
+    try {
+      const creds = kairoticCredentials(dataDir).read();
+      return creds ? { connected: true, url: creds.url } : { connected: false };
+    } catch {
+      return { connected: false };
+    }
+  };
 }
 
-export function defaultCalendarReader(dataDir: string): CalendarReaderFn {
-  return (startIso, endIso) => new Promise((resolve) => {
-    execFile(process.execPath, [CLI_PATH, 'read', dataDir, startIso, endIso], { timeout: 20_000, killSignal: 'SIGKILL', maxBuffer: 2 * 1024 * 1024 }, (error, stdout) => {
-      if (error && !stdout) {
-        return resolve({ ok: false, code: 'unavailable', message: 'Calendar unavailable. Try again later.' });
-      }
-      try {
-        const parsed = JSON.parse(String(stdout).trim());
-        if (parsed && typeof parsed.ok === 'boolean') return resolve(parsed);
-      } catch {}
-      resolve({ ok: false, code: 'unavailable', message: 'Calendar unavailable. Try again later.' });
-    });
-  });
+export function defaultCalendarReader(dataDir: string, request: typeof fetch = fetch): CalendarReaderFn {
+  return async (startDate, endDate) => {
+    let creds;
+    try { creds = kairoticCredentials(dataDir).read(); } catch { creds = undefined; }
+    if (!creds) {
+      return { ok: false, code: 'reconnect', message: 'Reconnect Kairotic Day in Settings.' };
+    }
+    return readKairoticEvents(creds, startDate, endDate, request);
+  };
 }
 
 export async function askCalendar(input: CalendarAskInput, options: CalendarOptions): Promise<CalendarAskResponse> {
@@ -298,14 +288,7 @@ export async function askCalendar(input: CalendarAskInput, options: CalendarOpti
     ({ startDate, endDate, usedDefault, capped } = resolved);
   }
 
-  // Convert inclusive local dates to [startIso, endIso) capped strictly at 31 * 86400s for DST safety.
-  const startIso = localDayStartIso(startDate, timeZone);
-  const rawEndIso = localDayStartIso(addDays(endDate, 1), timeZone);
-  const startMs = Date.parse(startIso);
-  const endMs = Date.parse(rawEndIso);
-  const endIso = endMs - startMs > MAX_RANGE_MS ? new Date(startMs + MAX_RANGE_MS).toISOString() : rawEndIso;
-
-  const fetched = await readCalendar(startIso, endIso);
+  const fetched = await readCalendar(startDate, endDate);
   if (!fetched.ok) {
     const status = fetched.code === 'reconnect' ? 401 : fetched.code === 'invalid_range' ? 400 : 502;
     throw new AppError(status, `calendar_${fetched.code}`, fetched.message);

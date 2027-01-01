@@ -1958,17 +1958,60 @@ $('schedule-form').addEventListener('submit', async (event) => {
 
 let calendarConsented = false;
 let calendarConnected = false;
+let calendarUrl = 'https://taskflow-ruddy-one.vercel.app';
+
+function drawKairoticSettings() {
+  $('kairotic-status').textContent = calendarConnected
+    ? `Connected to ${calendarUrl} (read-only).`
+    : 'Not connected. Create a read-only token in Kairotic Day → Settings and paste it below.';
+  $('kairotic-url').value = calendarUrl;
+  $('kairotic-disconnect').hidden = !calendarConnected;
+  $('kairotic-connect').disabled = readOnly;
+  $('kairotic-disconnect').disabled = readOnly;
+}
 
 async function refreshCalendarStatus() {
   try {
-    const { connected } = await api('GET', 'calendar/status');
+    const { connected, url } = await api('GET', 'calendar/status');
     calendarConnected = Boolean(connected);
+    if (url) calendarUrl = url;
     $('open-calendar').hidden = !calendarConnected;
   } catch {
     calendarConnected = false;
     $('open-calendar').hidden = true;
   }
+  drawKairoticSettings();
 }
+
+$('kairotic-connect').addEventListener('click', inSettings(async () => {
+  const token = $('kairotic-token').value.trim();
+  const url = $('kairotic-url').value.trim();
+  $('kairotic-connect').disabled = true;
+  try {
+    const res = await api('POST', 'calendar/connect', { token, url });
+    $('kairotic-token').value = '';
+    calendarConnected = Boolean(res.connected);
+    calendarUrl = res.url ?? calendarUrl;
+    $('open-calendar').hidden = !calendarConnected;
+    drawKairoticSettings();
+    $('live').textContent = 'Kairotic Day connected';
+  } finally {
+    $('kairotic-connect').disabled = readOnly;
+  }
+}));
+
+$('kairotic-disconnect').addEventListener('click', inSettings(async () => {
+  $('kairotic-disconnect').disabled = true;
+  try {
+    const res = await api('POST', 'calendar/disconnect', {});
+    calendarConnected = Boolean(res.connected);
+    $('open-calendar').hidden = true;
+    drawKairoticSettings();
+    $('live').textContent = 'Kairotic Day disconnected';
+  } finally {
+    $('kairotic-disconnect').disabled = readOnly;
+  }
+}));
 
 function clearCalendarDialog() {
   $('calendar-question').value = '';
@@ -2058,7 +2101,10 @@ $('calendar-rerun').addEventListener('click', () => {
 
 $('open-settings').addEventListener('click', () => {
   $('settings').showModal();
-  void inSettings(async () => showSettings(await api('GET', 'settings')))();
+  void inSettings(async () => {
+    showSettings(await api('GET', 'settings'));
+    await refreshCalendarStatus();
+  })();
 });
 $('settings-close').addEventListener('click', () => $('settings').close());
 $('settings').addEventListener('submit', inSettings(async () => {
