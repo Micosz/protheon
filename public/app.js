@@ -1954,6 +1954,108 @@ $('schedule-form').addEventListener('submit', async (event) => {
   }
 });
 
+/* Temporary Calendar ask dialog (#161) */
+
+let calendarConsented = false;
+let calendarConnected = false;
+
+async function refreshCalendarStatus() {
+  try {
+    const { connected } = await api('GET', 'calendar/status');
+    calendarConnected = Boolean(connected);
+    $('open-calendar').hidden = !calendarConnected;
+  } catch {
+    calendarConnected = false;
+    $('open-calendar').hidden = true;
+  }
+}
+
+function clearCalendarDialog() {
+  $('calendar-question').value = '';
+  $('calendar-start').value = '';
+  $('calendar-end').value = '';
+  $('calendar-range').hidden = true;
+  $('calendar-meta').textContent = '';
+  $('calendar-problem').textContent = '';
+  $('calendar-answer').textContent = '';
+  $('calendar-answer').hidden = true;
+}
+
+function openCalendarDialog() {
+  clearCalendarDialog();
+  $('calendar-dialog').showModal();
+  $('calendar-question').focus();
+}
+
+$('open-calendar').addEventListener('click', () => {
+  if (!calendarConnected) return;
+  if (!calendarConsented) {
+    $('calendar-consent-dialog').showModal();
+    // Initial focus must start on Cancel before first use.
+    $('calendar-consent-cancel').focus();
+    return;
+  }
+  openCalendarDialog();
+});
+
+$('calendar-consent-cancel').addEventListener('click', () => $('calendar-consent-dialog').close());
+$('calendar-consent-ok').addEventListener('click', () => {
+  calendarConsented = true;
+  $('calendar-consent-dialog').close();
+  openCalendarDialog();
+});
+$('calendar-close').addEventListener('click', () => $('calendar-dialog').close());
+$('calendar-dialog').addEventListener('close', clearCalendarDialog);
+
+async function submitCalendarQuestion(useExplicitRange) {
+  const question = $('calendar-question').value.trim();
+  if (!question) {
+    $('calendar-problem').textContent = 'Type a question about your calendar.';
+    return;
+  }
+  $('calendar-problem').textContent = '';
+  $('calendar-meta').textContent = 'Checking your calendar…';
+  $('calendar-submit').disabled = true;
+  $('calendar-rerun').disabled = true;
+  try {
+    const payload = { question };
+    if (useExplicitRange && $('calendar-start').value && $('calendar-end').value) {
+      payload.startDate = $('calendar-start').value;
+      payload.endDate = $('calendar-end').value;
+    }
+    const res = await api('POST', 'calendar/ask', payload);
+    $('calendar-start').value = res.startDate;
+    $('calendar-end').value = res.endDate;
+    $('calendar-range').hidden = false;
+    const notes = [`Checked ${res.startDate} to ${res.endDate} (${res.timeZone})`];
+    if (res.usedDefault) notes.push('Using default 7-day range.');
+    if (res.capped) notes.push('Range capped at 31 days.');
+    if (res.truncated) notes.push('List is incomplete (some events were omitted).');
+    $('calendar-meta').textContent = notes.join(' · ');
+    // Render strictly as plain text — never HTML, links or images.
+    $('calendar-answer').textContent = res.answer;
+    $('calendar-answer').hidden = false;
+  } catch (error) {
+    $('calendar-meta').textContent = '';
+    $('calendar-problem').textContent = error.message;
+    if (error.code === 'calendar_reconnect') {
+      calendarConnected = false;
+      $('open-calendar').hidden = true;
+    }
+  } finally {
+    $('calendar-submit').disabled = false;
+    $('calendar-rerun').disabled = false;
+  }
+}
+
+$('calendar-form').addEventListener('submit', (event) => {
+  event.preventDefault();
+  void submitCalendarQuestion(false);
+});
+$('calendar-rerun').addEventListener('click', () => {
+  void submitCalendarQuestion(true);
+});
+
 $('open-settings').addEventListener('click', () => {
   $('settings').showModal();
   void inSettings(async () => showSettings(await api('GET', 'settings')))();
@@ -2001,6 +2103,7 @@ function applyAgentUpdate(status) {
   const readyAgents = showAgents(status);
   guardQuietly(showQuota)();
   guardQuietly(loadModels)();
+  guardQuietly(refreshCalendarStatus)();
   if (!agents.some((item) => item.checking) && !readyAgents.length) {
     showProblem('No agent is ready yet. The bottom of the sidebar says what to do');
   } else if (readyAgents.length) {
@@ -2065,6 +2168,7 @@ await guard(async () => {
   }
   guardQuietly(showQuota)();
   guardQuietly(loadModels)();
+  guardQuietly(refreshCalendarStatus)();
   if (agents.some((item) => item.checking)) void waitForBackgroundChecks();
   else if (!available.length) showProblem('No agent is ready yet. The bottom of the sidebar says what to do');
   await native?.postMessage({ do: 'ready' });
