@@ -47,6 +47,12 @@ else if (args[0] === 'auth') {
 else {
   let prompt = '';
   for await (const chunk of process.stdin.setEncoding('utf8')) prompt += chunk;
+  if (prompt.includes('"get_usage"')) {
+    // `live-usage` is after the 5-hour window of the last answer has reset, and a new one has not begun.
+    const rate_limits = mode === 'live-usage' ? { five_hour: { utilization: 0, resets_at: null }, seven_day: { utilization: 55, resets_at: '2030-01-01T00:00:00.4Z' }, seven_day_opus: null } : null;
+    print({ type: 'control_response', response: { subtype: 'success', response: { rate_limits_available: Boolean(rate_limits), rate_limits } } });
+    process.exit();
+  }
   if (prompt.includes('"initialize"')) {
     const model = (value, resolvedModel, displayName, description) => ({ value, resolvedModel, displayName, description, supportedEffortLevels: ['low', 'max'] });
     print({ type: 'system', subtype: 'ui_invalidate' });

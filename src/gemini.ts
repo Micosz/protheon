@@ -5,7 +5,7 @@ import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
-import type { Agent, AgentModel, AgentStatus, RunAccess } from './agent.ts';
+import type { Agent, AgentModel, AgentStatus, Quota, RunAccess } from './agent.ts';
 import { AppError } from './errors.ts';
 import { runToolCalls } from './gemini-check.ts';
 import { createGeminiParser } from './gemini-output.ts';
@@ -67,6 +67,48 @@ function build(access: RunAccess, home: string, more: { args?: string[]; setting
 
 const quote = (text: string) => `'${text.replaceAll("'", `'\\''`)}'`;
 const efforts = ['low', 'medium', 'high', 'xhigh', 'max'];
+
+function windowMinutes(value: unknown): number | null {
+  if (typeof value !== 'string') return null;
+  const key = value.trim().toLowerCase();
+  if (key === 'weekly') return 7 * 24 * 60;
+  if (key === 'daily') return 24 * 60;
+  if (key === 'monthly') return 30 * 24 * 60;
+  const match = /^(\d+)\s*([mhd])$/.exec(key);
+  if (!match) return null;
+  const n = Number(match[1]);
+  if (!Number.isFinite(n) || n <= 0) return null;
+  return match[2] === 'm' ? n : match[2] === 'h' ? n * 60 : n * 24 * 60;
+}
+
+/** Parses `agy usage --json` output into Protheon's Quota shape using only the Gemini Models group. */
+export function parseGeminiQuota(raw: string, now = Date.now()): Quota | null {
+  let parsed: any;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return null;
+  }
+  const groups = parsed?.command?.data?.groups;
+  if (!Array.isArray(groups)) return null;
+  const geminiGroup = groups.find((g: any) => typeof g?.name === 'string' && /gemini/i.test(g.name))
+    ?? groups.find((g: any) => Array.isArray(g?.buckets) && g.buckets.some((b: any) => typeof b?.id === 'string' && /^gemini[-_]/i.test(b.id)));
+  if (!geminiGroup || !Array.isArray(geminiGroup.buckets)) return null;
+
+  const windows: Quota['windows'] = [];
+  for (const bucket of geminiGroup.buckets) {
+    const minutes = windowMinutes(bucket?.window);
+    const remaining = bucket?.remaining_fraction;
+    if (minutes === null || typeof remaining !== 'number' || !Number.isFinite(remaining)) continue;
+    const usedPercent = Math.max(0, Math.min(100, Math.round((1 - remaining) * 1000) / 10));
+    const parsedReset = typeof bucket?.reset_time === 'string' && bucket.reset_time ? Date.parse(bucket.reset_time) : NaN;
+    windows.push({ minutes, usedPercent, resetsAt: Number.isFinite(parsedReset) ? parsedReset : null });
+  }
+  if (!windows.length) return null;
+  windows.sort((a, b) => a.minutes - b.minutes);
+  const exhausted = windows.some((w) => w.usedPercent >= 100 && (!w.resetsAt || w.resetsAt > now));
+  return { exhausted, windows };
+}
 
 export function createGemini(dataDir: string): Agent {
   // A home of its own keeps the user's personal hooks, plugins and rules out. The sign-in is in the Keychain, which macOS looks up in the home.
@@ -166,10 +208,14 @@ for d in ${kept.join(' ')}; do mkdir $d; echo x > $d/planted; done
     return [...found.values()];
   }
 
+  async function quota(): Promise<Quota | null> {
+    const { ok, output } = await agy(['usage', '--json'], {}, home);
+    return ok ? parseGeminiQuota(output) : null;
+  }
+
   return {
     check,
-    // shortcut: `agy usage --json` has no documented fields. Read it once someone has seen the output of a signed-in account.
-    quota: async () => null,
+    quota,
     models,
     parse: createGeminiParser(),
     command: ({ sessionId, model, effort, ...access }) => {

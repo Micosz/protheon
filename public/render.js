@@ -63,7 +63,18 @@ export function renderText(text, doc) {
       } else if (/^\s*>/.test(line) && depth < 8) {
         const body = [];
         for (; i < lines.length && /^\s*>/.test(lines[i]); i++) body.push(lines[i].replace(/^\s*> ?/, ''));
-        nodes.push(el('blockquote', ...blocks(body, depth + 1)));
+        const alert = /^\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\]\s*(.*)$/i.exec(body[0] ?? '');
+        if (alert) {
+          const kind = alert[1].toLowerCase();
+          const title = alert[1][0].toUpperCase() + alert[1].slice(1).toLowerCase();
+          const rest = alert[2] ? [alert[2], ...body.slice(1)] : body.slice(1);
+          nodes.push(Object.assign(
+            el('blockquote', Object.assign(el('p', title), { className: 'callout-title' }), ...blocks(rest, depth + 1)),
+            { className: `callout callout-${kind}` },
+          ));
+        } else {
+          nodes.push(el('blockquote', ...blocks(body, depth + 1)));
+        }
       } else if (item.test(line) && depth < 8) {
         const [, indent, marker] = item.exec(line);
         const ordered = /\d/.test(marker);

@@ -5,7 +5,7 @@ import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { userInfo } from 'node:os';
 import { basename, dirname, join } from 'node:path';
-import type { Agent, AgentModel, AgentStatus, RunAccess } from './agent.ts';
+import type { Agent, AgentModel, AgentStatus, Quota, RunAccess } from './agent.ts';
 import { runToolCalls } from './claude-check.ts';
 import { createClaudeParser } from './claude-output.ts';
 import { AppError } from './errors.ts';
@@ -75,7 +75,7 @@ function build(access: RunAccess, more: string[] = []) {
 const quote = (text: string) => `'${text.replaceAll("'", `'\\''`)}'`;
 
 export function createClaude(dataDir: string): Agent {
-  const { parse, quota } = createClaudeParser(join(dataDir, 'claude-quota.json'));
+  const { parse, readUsage, quota } = createClaudeParser(join(dataDir, 'claude-quota.json'));
   let hasFable = false; // On other plans the CLI bills Fable to usage credits without asking. Set by every check.
 
   const claude = (args: string[], env: Record<string, string>, cwd: string, input = 'check') => new Promise<{ missing: boolean; output: string }>((resolve) => {
@@ -157,12 +157,25 @@ for d in ${kept.join(' ')}; do mkdir $d; echo x > $d/planted; done
     }
   }
 
-  /** The question the Agent SDK asks for its supportedModels(). It uses no quota. */
-  async function models(): Promise<AgentModel[] | null> {
+  /** Asks Claude Code itself one thing, as the Agent SDK does. No message goes to a model, so it uses no quota. */
+  async function ask(request: object): Promise<any> {
     const { output } = await claude(['-p', '--safe-mode', '--strict-mcp-config', '--setting-sources', '', '--tools', '', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose'],
-      {}, dataDir, `${JSON.stringify({ type: 'control_request', request_id: 'models', request: { subtype: 'initialize' } })}\n`);
+      {}, dataDir, `${JSON.stringify({ type: 'control_request', request_id: 'ask', request })}\n`);
+    return output.split('\n').map((line) => JSON.parse(line)).find((line) => line.type === 'control_response').response.response;
+  }
+
+  /** The Agent SDK calls `get_usage` experimental. When it gives nothing, the numbers of the last answer stay. */
+  async function readQuota(): Promise<Quota | null> {
     try {
-      const answer = output.split('\n').map((line) => JSON.parse(line)).find((line) => line.type === 'control_response').response.response;
+      readUsage((await ask({ subtype: 'get_usage', skip_behaviors: true })).rate_limits);
+    } catch {}
+    return quota();
+  }
+
+  /** What the Agent SDK asks for its supportedModels(). */
+  async function models(): Promise<AgentModel[] | null> {
+    try {
+      const answer = await ask({ subtype: 'initialize' });
       const standard = answer.models.find((model: any) => model.value === 'default')?.resolvedModel;
       const listed: AgentModel[] = answer.models.filter((model: any) => model.value !== 'default').map((model: any) => {
         const id = String(model.resolvedModel ?? model.value);
@@ -183,7 +196,7 @@ for d in ${kept.join(' ')}; do mkdir $d; echo x > $d/planted; done
 
   return {
     check,
-    quota: async () => quota(),
+    quota: readQuota,
     models,
     parse,
     command: ({ sessionId, model, effort, ...access }) => {

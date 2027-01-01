@@ -26,10 +26,10 @@ One Node.js process (Node 26 or later, macOS only) serves the page and API on `1
 | File in `public/` | Contents |
 |---|---|
 | `app.js` | The page: chats, the open chat, all work (`#work`), files, settings |
-| `render.js` | Markdown to DOM nodes. It takes the document as an argument, so tests can use a stand-in |
+| `render.js` | Markdown to DOM nodes. A quote that starts with `[!NOTE]`, `[!TIP]`, `[!IMPORTANT]`, `[!WARNING]` or `[!CAUTION]` becomes a callout. It takes the document as an argument, so tests can use a stand-in |
 | `find.js` | Finds words in text nodes that follow each other, for the find bar (⌘F). It knows no DOM, so tests can call it |
 | `usage.js` | Adds up the tokens of a chat for each agent. Codex reports the running total of its session, so the total before a run is taken off, unless an edited message began a new session. Replaced runs still count |
-| `water.js` | The lagoon scene behind every page, in plain WebGL 2. On the first page it shows the full lagoon with the name on its floor; on a chat it opens into clean paper down the center with parallax water margins, ripples on send and an active-agent tint; on All work it gathers into a top banner that shrinks on scroll. While Protheon opens it lies under ice, and a zero melts into it as far as the start has come. It stops drawing after 20 seconds without the reader, and returns null without WebGL 2 |
+| `water.js` | The lagoon scene behind every page, in plain WebGL 2. On the first page it shows the full lagoon with the name on its floor; on a chat it opens into clean paper down the center (70% of the chat area, `--column`) with parallax water margins, ripples on send and an active-agent tint; on All work it gathers into a top banner that shrinks on scroll. While Protheon opens it lies under ice, and a zero melts into it as far as the start has come. It stops drawing after 20 seconds without the reader, and returns null without WebGL 2 |
 | `figures.js` | Claude, Codex and Gemini as standing figures in place of the name over each answer (and standing together in the All work banner), in plain WebGL 2. An agent's first answer in a chat gets a large one above it, and the rest a small one in front of the text. The shapes are written in the shader, so there are no model files. They breathe, blink, look toward the pointer and hop while their agent works. They stop after 20 seconds without the reader unless an agent works, and on a computer that can't keep up. Without WebGL 2 the name is written instead |
 | `fonts/` | Newsreader and Noto Serif Thai for titles and questions, Google Sans Code for code and numbers (OFL) |
 
@@ -172,6 +172,7 @@ CREATE TABLE queued_messages (
   effort TEXT,
   text TEXT NOT NULL,
   origin TEXT NOT NULL DEFAULT 'user' CHECK (origin IN ('user', 'report')),
+  unattended INTEGER NOT NULL DEFAULT 0 CHECK (unattended IN (0, 1)),
   problem TEXT,
   paused INTEGER NOT NULL DEFAULT 0 CHECK (paused IN (0, 1)),
   created_at INTEGER NOT NULL
@@ -223,7 +224,7 @@ JSON in and out, with camelCase field names. Errors are `{"error":{"code":"...",
 | Request | Does |
 |---|---|
 | `GET /api/status` | Agents (installed, signed in, sandbox check), lease and backup state |
-| `GET /api/quota` | Quota of each agent, or null. Separate because reading it can take seconds |
+| `GET /api/quota` | Quota of each agent, or null. Separate because reading it can take seconds. The page reads it at the start, after each run, and about every 2 minutes while it is in view |
 | `GET /api/models` | The models each agent offers, each with its family, version, effort levels and whether the plan locks it. Empty when its CLI does not say |
 | `POST /api/status` | Checks the agents again, then returns the same as `GET` |
 | `GET /api/skills` | `{skills: [{name, description}]}`, read from disk each time |
@@ -248,7 +249,7 @@ JSON in and out, with camelCase field names. Errors are `{"error":{"code":"...",
 | `PATCH /api/projects/:id` | The same fields. A new folder is only for new chats |
 | `DELETE /api/projects/:id` | Deletes the name and the instructions. Its chats and its folder stay |
 | `POST /api/projects/:id/coordinator` | Finds or creates the project's single read-only coordinator chat (`role = 'coordinator'`) |
-| `POST /api/projects/:id/stop` | Stops all active runs in the project, pauses their queues and halts pending automatic starts and reports until the user writes to the coordinator. The 80% quota limit is checked when a task is made, and again when one that waited for the folder gets its turn |
+| `POST /api/projects/:id/stop` | Stops all active runs in the project, pauses their queues and halts pending automatic starts and reports until the user writes to the coordinator. The 80% quota limit and `extra_usage` stop apply to auto-started tasks and coordinator-forwarded follow-ups (both immediate and queued, checked again when a queued item or folder waiter gets its turn); user-typed messages remain attended |
 | `GET`, `PUT /api/projects/:id/memory` | View, edit or clear project memory (up to 8,000 characters), sent after project instructions to every chat and sub-task in that project |
 | `POST /api/memory-proposals/:id/save`, `/dismiss` | Saves (appending to project memory) or dismisses a coordinator's memory suggestion |
 | `PATCH /api/proposals/:id` | Edits a pending task proposal's `title`, `prompt` or `agent`, or marks it `dismissed` |
@@ -464,7 +465,7 @@ claude -p --safe-mode --strict-mcp-config --setting-sources "" --output-format s
 | `result` | `usage` and completion, or failure if `is_error` |
 | `result` with `resume_target_not_found` | `session_missing` |
 
-Quota comes only with an answer, so the last windows are kept in `claude-quota.json` in the data folder and shown after a restart, until they reset.
+Quota is read with the `get_usage` control request, which sends no message to a model. The Agent SDK calls it experimental, so the last windows, from it or from an answer, are kept in `claude-quota.json` in the data folder and shown until they reset when it gives nothing.
 
 ### Gemini
 
@@ -485,7 +486,7 @@ The prompt goes to stdin as `{"event":"user","message":{"content":"..."}}`.
 - **Network on** moves `read_url(*)` from `deny` to `allow`. Commands still cannot reach `127.0.0.1`, where `agy` itself listens.
 - Reject a workspace with `*`, `?`, `[`, `]`, `{` or `}` in its path: a rule may read them as a pattern.
 - Never use `--dangerously-skip-permissions`.
-- **Quota** is not shown: `agy usage --json` exists, but its fields are not documented.
+- **Quota:** read from `agy usage --json` (`command.data.groups` → `"Gemini Models"` group only, converting `remaining_fraction` to `usedPercent` for each window such as `5h` and `weekly`).
 
 | `agy` line | Protheon |
 |---|---|
@@ -526,7 +527,7 @@ Any website open in the browser can send requests to `127.0.0.1`, and Protheon c
 6. Files are read with the same rules as snapshots: inside the workspace, never through a symlink, and nothing from a skipped folder. SVG is shown as text, because it can hold script.
 7. A preview runs an agent's HTML. Its own policy, `sandbox allow-scripts; default-src 'none'; ...`, gives it an origin of its own, so it cannot use Protheon's API, and no way to load anything. The page shows it only in Protheon.app, which also refuses to follow its links; a browser would let a sandboxed page reach further, for example with a DNS lookup. To let the user pick an element to revise, `GET /api/chats/:id/preview` injects a small dormant script right after `<!doctype ...>` (or at byte 0 when absent) without modifying the file on disk or changing the CSP or `sandbox` attribute. The host ignores all `postMessage` events unless Pick mode is active and `event.source` matches the active preview frame, accepts one pick per click, validates/truncates every field (`selector` 500, `tag` 50, `text` 200, `html` 1,000) in `public/picker.js`, supplies the filename itself, renders via `textContent`, and never sends automatically.
 
-**Protheon.app:** the server prints `login <url>` to the app through a pipe instead of opening a browser; the app never writes it to the log. The app keeps cookies in memory only and refuses to load any other address. The server also prints `done {chatId, title, status}` when a run ends, and the app shows a notification if the user is in another app. A link in an answer opens in the user's browser only after a dialog that shows the whole address. Downloads are allowed only for main-frame requests to Protheon's own `/api/chats/:id/export` route and go through `WKDownloadDelegate` with an `NSSavePanel` so the user chooses where to save; agent previews can never trigger a download. File → Print… (⌘P) prints the open chat (and offers Save as PDF) via `WKWebView.printOperation(with:)` with the chat title as the job title, and does nothing outside a chat. Its page says `ready` once it has loaded, and can ask for three things through `webkit.messageHandlers.samut`: `pickFolder` and `pickLink` (a folder or a file), where the user chooses, and `reveal`, which shows a path in Finder and never opens it. Do not add a call that reads, writes or runs files.
+**Protheon.app:** the server prints `login <url>` to the app through a pipe instead of opening a browser; the app never writes it to the log. The app keeps cookies in memory only and refuses to load any other address. The server also prints `done {chatId, title, status}` when a run ends, and the app shows a notification if the user is in another app. A link in an answer opens in the user's browser only after a dialog that shows the whole address. Downloads are allowed only for main-frame requests to Protheon's own `/api/chats/:id/export` route and go through `WKDownloadDelegate` with an `NSSavePanel` so the user chooses where to save; agent previews can never trigger a download. File → Print… (⌘P) prints the open chat (and offers Save as PDF) via `WKWebView.printOperation(with:)` with the chat title as the job title, and does nothing outside a chat. Its page says `ready` once it has loaded, and can ask for a few things through `webkit.messageHandlers.samut`: `pickFolder` and `pickLink` (a folder or a file), where the user chooses, and `reveal`, which shows a path in Finder and never opens it, and `drag` and `zoom`, which move or zoom the window from an empty part of the header. Do not add a call that reads, writes or runs files.
 
 **Workspace rules:** the user types or pastes a full path; an empty field means the default folder. A browser cannot give a page the real path of a picked folder, so only Protheon.app has a folder picker. A picked path goes through the same checks as a typed one. The folder must already exist. Resolve it with `fs.realpathSync.native`, which also fixes letter case on macOS **[tested]**, and compare folders by device and inode while walking up the parents, not by text.
 
@@ -714,3 +715,22 @@ run ends → pending → allowed → new run (queued)
 2. Allow one file. Done when tests swap the file and a symlink between the card and the answer, and both are refused.
 3. Allow one site. Done when the run after it is back to `allowedDomains: []`, and `test:sandbox` passes on a Mac.
 4. The card. Done when Enter allows nothing, a used card cannot be answered, and old answers can be read again.
+
+### Parallel sub-tasks with folder copies (#118 and #119)
+
+> Independent coordinator sub-tasks run in isolated copies of the project folder so up to 2–3 sub-tasks can run at the same time without editing the real project folder until the user accepts their changes.
+
+- **Schema (Migration 18):** `projects.max_parallel INTEGER NOT NULL DEFAULT 2 CHECK (max_parallel BETWEEN 1 AND 3)`, `task_proposals.independent INTEGER NOT NULL DEFAULT 0 CHECK (independent IN (0, 1))`, and on `chats`: `copy_workspace`, `copy_base_snapshot`, `copy_status` (`'copying' | 'open' | 'accepting' | 'accepted' | 'discarded' | 'fallback' | 'missing'`), `copy_reason`, `copy_independent`, `accept_snapshot`. Migration 19 adds `chats.accepted_snapshot` (the project folder right after an accept) and `runs.in_copy`.
+- **Copy location & creation (`src/copies.ts`):** `<workspacesDir>/copies/<projectId>/<taskChatId>/` created via `<taskChatId>.partial` then renamed atomically. Copies run only while no run, restore, accept or other copy uses the real folder. On macOS, `cp -cR` runs with a 30-second timeout and a free-space pre-check (`statfs`). Both the real folder and the copy pass `recheckWorkspace()` and the normal agent sandboxes.
+- **Base snapshot & 30-day retention:** `copy_base_snapshot` is taken from the new copy (stored in the real folder's bare snapshot repo) before the agent starts. Startup cleanup protects `copy_base_snapshot` while `copy_workspace` exists and protects `accept_snapshot` while present, and deletes only `.partial` temp copy folders.
+- **Independence & waiting:** the coordinator sets `"independent": true` only when a task needs no other open task; missing or invalid marks mean `false`. Non-independent tasks wait until earlier open copy tasks in the project are accepted or discarded, and their task card lists which task(s) they wait for.
+- **Failure fallback:** if copying fails or times out, the `.partial` folder is removed, the task is marked `fallback` with the reason, a notice is emitted before it starts, and it queues normally on the real project folder.
+- **Follow-ups, quota & Stop all:** a forwarded follow-up to a task with an open copy continues in that copy (still unattended, guarded by 80% quota and `extra_usage` stop). After accept or discard, a follow-up gets a new copy. `POST /api/projects/:id/stop` and `extra_usage` stop every parallel task in the project.
+- **Deleting & backups:** `DELETE /api/chats/:id` and `DELETE /api/projects/:id` return `409 unaccepted_work` while unaccepted copy changes exist unless `?force=1` is confirmed. Backups omit copy folders and snapshots; restoring on another Mac marks open copies as `missing`.
+- **Reviewing, accepting, conflicts & undo (`#119`):**
+  - `GET /api/chats/:id/copy` compares `base`, `copy` and `real` to return `added`, `changed`, `deleted`, 3-way `conflicts` (`edit_edit`, `edit_delete`, `add_add`), `skippedLarge` (>50 MB), and `packageNotice`.
+  - `GET /api/chats/:id/copy-diff?path=...` renders line diffs using the existing diff view.
+  - `POST /api/chats/:id/accept` (`{ choices? }`) refuses while the real folder or task is busy, refuses unresolved conflicts without changing files, saves `accept_snapshot` before writing, copies files directly in Protheon (never following symlinks). It checks every file before the first write, and each one again right before its own, against the snapshot it compared: a file that was saved meanwhile stops the accept with 409 `workspace_changed`. It deletes the copy on success. If a write fails halfway, the copy stays open, and a second try keeps the first `accept_snapshot`.
+  - `POST /api/chats/:id/undo-accept` takes back only what that accept wrote, by comparing `accept_snapshot`, `accepted_snapshot` and the folder. Later work stays. If one of the same files has changed since, nothing is undone (409 `workspace_changed`). Only when Protheon closed during the accept does it bring back the whole folder.
+  - A run in a copy (`runs.in_copy`) has no **Restore files**: its snapshots are of the copy, and restoring one would overwrite the project folder. Reviews and side questions work in the open copy.
+  - `POST /api/chats/:id/discard` deletes the copy and unblocks waiting dependent tasks; `POST /api/chats/:id/redo` discards the copy and starts a fresh run in a new copy of the latest real folder. If that run can't be made, the old copy stays.

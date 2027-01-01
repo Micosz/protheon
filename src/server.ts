@@ -7,7 +7,8 @@ import { isUtf8 } from 'node:buffer';
 import { agentNames, type AgentModel, type AgentName, type Agents, type AgentStatus } from './agent.ts';
 import { createAttachments } from './attachments.ts';
 import { createBackups } from './backup.ts';
-import { listSubtasks } from './coordinator.ts';
+import { listSubtasks, type CopyStatus } from './coordinator.ts';
+import { applyCopyChanges, inspectCopy, MergeConflictError, removeFolderCopy, undoAccept, type CopyCommand } from './copies.ts';
 import { openDb } from './db.ts';
 import { AppError } from './errors.ts';
 import { exportChatMarkdown, exportDisposition } from './export.ts';
@@ -22,7 +23,7 @@ import { createRunner, type RunEvent } from './runner.ts';
 import { createScheduler, nextScheduleAt, scheduleColumns, type ScheduleRow } from './schedules.ts';
 import { listSkills } from './skills.ts';
 import { createSnapshots } from './snapshot.ts';
-import { checkWorkspace, defaultForbidden, type WorkspaceRules } from './workspace.ts';
+import { checkWorkspace, defaultForbidden, recheckWorkspace, type WorkspaceRules } from './workspace.ts';
 
 export type ServerOptions = {
   dataDir: string;
@@ -35,6 +36,9 @@ export type ServerOptions = {
   forbidden?: string[];
   stopDelayMs?: number;
   timeoutMs?: number;
+  copyTimeoutMs?: number;
+  minFreeBytes?: number;
+  copyCommand?: CopyCommand;
   reportBatchMs?: number;
   scheduleMs?: number;
   maxSnapshotFile?: number;
@@ -182,9 +186,13 @@ export async function startServer(options: ServerOptions) {
   const runner = createRunner({
     db, rules, snapshots, attachments,
     dataDir: options.dataDir,
+    workspacesDir: options.workspacesDir,
     agents: options.agents,
     stopDelayMs: options.stopDelayMs ?? 5000,
     timeoutMs: options.timeoutMs ?? 60 * 60 * 1000,
+    copyTimeoutMs: options.copyTimeoutMs,
+    minFreeBytes: options.minFreeBytes,
+    copyCommand: options.copyCommand,
     reportBatchMs: options.reportBatchMs,
     now: options.now,
     canWrite: () => lease.state().state !== 'locked' && lease.state().state !== 'choose',
@@ -213,16 +221,46 @@ export async function startServer(options: ServerOptions) {
     return value;
   };
 
-  type ChatRow = { id: string; title: string; workspace: string; network: number; starred: number; projectId: string | null; role: 'chat' | 'coordinator' | 'task'; parentChatId: string | null; closedAt: number | null; createdAt: number; updatedAt: number };
-  const chatColumns = 'id, title, workspace, network, starred, project_id AS projectId, role, parent_chat_id AS parentChatId, closed_at AS closedAt, created_at AS createdAt, updated_at AS updatedAt';
+  type ChatRow = {
+    id: string; title: string; workspace: string; network: number; starred: number;
+    projectId: string | null; role: 'chat' | 'coordinator' | 'task'; parentChatId: string | null;
+    closedAt: number | null; copyWorkspace: string | null; copyBaseSnapshot: string | null;
+    copyStatus: CopyStatus | null; copyReason: string | null; copyIndependent: number;
+    acceptSnapshot: string | null; acceptedSnapshot: string | null; createdAt: number; updatedAt: number;
+  };
+  const chatColumns = `id, title, workspace, network, starred, project_id AS projectId, role, parent_chat_id AS parentChatId,
+    closed_at AS closedAt, copy_workspace AS copyWorkspace, copy_base_snapshot AS copyBaseSnapshot,
+    copy_status AS copyStatus, copy_reason AS copyReason, copy_independent AS copyIndependent,
+    accept_snapshot AS acceptSnapshot, accepted_snapshot AS acceptedSnapshot, created_at AS createdAt, updated_at AS updatedAt`;
   const findChat = (id: string) => {
     const chat = db.get<ChatRow>(`SELECT ${chatColumns} FROM chats WHERE id = ?`, id);
     if (!chat) throw new AppError(404, 'not_found', 'This chat was not found');
-    return { ...chat, network: Boolean(chat.network), starred: Boolean(chat.starred), workspaceMissing: !existsSync(chat.workspace) };
+    const { copyWorkspace, copyBaseSnapshot, copyIndependent, acceptSnapshot, acceptedSnapshot, ...rest } = chat;
+    return {
+      ...rest,
+      network: Boolean(chat.network),
+      starred: Boolean(chat.starred),
+      independent: copyIndependent === 1,
+      hasCopy: Boolean(copyWorkspace && existsSync(copyWorkspace)),
+      undoAvailable: Boolean(acceptSnapshot),
+      workspaceMissing: !existsSync(chat.workspace),
+      _copyWorkspace: copyWorkspace,
+      _copyBaseSnapshot: copyBaseSnapshot,
+      _acceptSnapshot: acceptSnapshot,
+      _acceptedSnapshot: acceptedSnapshot,
+    };
   };
-  type ProjectRow = { id: string; name: string; workspace: string; instructions: string; agent: AgentName | null; links: string; autoStart: number; memory: string };
-  const projectColumns = 'id, name, workspace, instructions, agent, links, auto_start AS autoStart, memory';
+  const publicChat = ({ _copyWorkspace, _copyBaseSnapshot, _acceptSnapshot, _acceptedSnapshot, ...chat }: ReturnType<typeof findChat>) => chat;
+  const activeWorkspaceOf = (chat: ReturnType<typeof findChat>) =>
+    chat._copyWorkspace && existsSync(chat._copyWorkspace) ? chat._copyWorkspace : chat.workspace;
+  type ProjectRow = { id: string; name: string; workspace: string; instructions: string; agent: AgentName | null; links: string; autoStart: number; maxParallel: number; memory: string };
+  const projectColumns = 'id, name, workspace, instructions, agent, links, auto_start AS autoStart, max_parallel AS maxParallel, memory';
   const showProject = ({ links, autoStart, ...project }: ProjectRow) => ({ ...project, autoStart: Boolean(autoStart), links: savedLinks(links).map((path) => ({ path, missing: !existsSync(path) })) });
+  const readMaxParallel = (value: unknown) => {
+    if (value === undefined) return 2;
+    if (typeof value !== 'number' || !Number.isInteger(value) || value < 1 || value > 3) throw bad('Parallel tasks must be 1, 2 or 3');
+    return value;
+  };
   const findProject = (id: unknown) => {
     const project = typeof id === 'string' && db.get<ProjectRow>(`SELECT ${projectColumns} FROM projects WHERE id = ?`, id);
     if (!project) throw new AppError(404, 'not_found', 'This project was not found');
@@ -239,10 +277,10 @@ export async function startServer(options: ServerOptions) {
     if (typeof value !== 'string') throw bad('That folder is not valid');
     return checkWorkspace(value, rules);
   };
-  type NewProject = { id: string; name: string; instructions: string; agent: AgentName | null; links: string[]; autoStart: boolean; memory: string };
+  type NewProject = { id: string; name: string; instructions: string; agent: AgentName | null; links: string[]; autoStart: boolean; maxParallel: number; memory: string };
   const addProject = (project: NewProject, workspace: string) => {
-    db.run('INSERT INTO projects (id, name, workspace, instructions, agent, links, auto_start, memory, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
-      project.id, project.name, workspace, project.instructions, project.agent, JSON.stringify(project.links), project.autoStart ? 1 : 0, project.memory, Date.now());
+    db.run('INSERT INTO projects (id, name, workspace, instructions, agent, links, auto_start, max_parallel, memory, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+      project.id, project.name, workspace, project.instructions, project.agent, JSON.stringify(project.links), project.autoStart ? 1 : 0, project.maxParallel, project.memory, Date.now());
     return showProject(findProject(project.id));
   };
   /** Projects whose repository is being copied, or was. Kept by project ID until Protheon closes. */
@@ -289,14 +327,15 @@ export async function startServer(options: ServerOptions) {
     }
     const chat = findChat(id);
     return {
-      chat,
+      chat: publicChat(chat),
       messages: db.all<{ partial: number }>(
         `SELECT seq, run_id AS runId, author, kind, text, partial, created_at AS createdAt
          FROM messages WHERE chat_id = ? ORDER BY seq`, id).map((m) => ({ ...m, partial: Boolean(m.partial) })),
-      runs: db.all<{ id: string; before: string | null } & Record<string, unknown>>(
+      runs: db.all<{ id: string; before: string | null; inCopy: number } & Record<string, unknown>>(
         `SELECT id, agent, model, effort, kind, origin, status, error_code AS errorCode, error_message AS errorMessage,
-                before_snapshot AS before, created_at AS createdAt, started_at AS startedAt, ended_at AS endedAt, replaced_at AS replacedAt
-         FROM runs WHERE chat_id = ? ORDER BY created_at, rowid`, id).map(({ before, ...run }) => {
+                before_snapshot AS before, in_copy AS inCopy, created_at AS createdAt, started_at AS startedAt, ended_at AS endedAt, replaced_at AS replacedAt
+         FROM runs WHERE chat_id = ? ORDER BY created_at, rowid`, id).map(({ before, inCopy, ...row }) => {
+        const run = inCopy ? { ...row, inCopy: true } : row;
         const files = hasFilesEvent.has(run.id) ? undefined : counts.get(run.id);
         return files ? { ...run, files, restorable: Boolean(before) } : run;
       }),
@@ -306,9 +345,9 @@ export async function startServer(options: ServerOptions) {
         .map((row) => ({ ...row, paused: Boolean(row.paused) })),
       proposals: db.all<{
         id: string; runId: string; title: string; prompt: string; agent: AgentName;
-        status: 'pending' | 'started' | 'dismissed'; reason: string | null; taskChatId: string | null; createdAt: number;
-      }>(`SELECT id, run_id AS runId, title, prompt, agent, status, reason, task_chat_id AS taskChatId, created_at AS createdAt
-          FROM task_proposals WHERE chat_id = ? ORDER BY rowid`, id),
+        status: 'pending' | 'started' | 'dismissed'; reason: string | null; independent: number; taskChatId: string | null; createdAt: number;
+      }>(`SELECT id, run_id AS runId, title, prompt, agent, status, reason, independent, task_chat_id AS taskChatId, created_at AS createdAt
+          FROM task_proposals WHERE chat_id = ? ORDER BY rowid`, id).map((p) => ({ ...p, independent: p.independent === 1 })),
       memoryProposals: db.all<{ id: string; runId: string; text: string; status: 'pending' | 'saved' | 'dismissed'; createdAt: number }>(
         'SELECT id, run_id AS runId, text, status, created_at AS createdAt FROM memory_proposals WHERE chat_id = ? ORDER BY rowid', id),
       tasks: chat.role === 'coordinator' ? listSubtasks(db, id) : [],
@@ -480,7 +519,11 @@ export async function startServer(options: ServerOptions) {
                FROM runs WHERE kind != 'side' GROUP BY chat_id) ON chat_id = chats.id
              WHERE title LIKE ?1 ESCAPE '\\' OR EXISTS (SELECT 1 FROM messages WHERE chat_id = chats.id AND text LIKE ?1 ESCAPE '\\')
              ORDER BY updated_at DESC, chats.rowid DESC`, query)
-            .map((chat) => ({ ...chat, network: Boolean(chat.network), starred: Boolean(chat.starred), active: Boolean(chat.active), lastRun: chat.lastRun && JSON.parse(chat.lastRun) })),
+            .map(({ copyWorkspace, copyBaseSnapshot, copyIndependent, acceptSnapshot, acceptedSnapshot, ...chat }) => ({
+              ...chat, network: Boolean(chat.network), starred: Boolean(chat.starred), active: Boolean(chat.active),
+              independent: copyIndependent === 1, hasCopy: Boolean(copyWorkspace && existsSync(copyWorkspace)),
+              undoAvailable: Boolean(acceptSnapshot), lastRun: chat.lastRun && JSON.parse(chat.lastRun),
+            })),
         });
       }
       case 'POST chats': {
@@ -494,7 +537,7 @@ export async function startServer(options: ServerOptions) {
         const workspace = readWorkspace(body.workspace || project?.workspace, chatId);
         const now = Date.now();
         db.run('INSERT INTO chats (id, title, workspace, project_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)', chatId, title, workspace, project?.id ?? null, now, now);
-        return reply(201, { chat: findChat(chatId) });
+        return reply(201, { chat: publicChat(findChat(chatId)) });
       }
       case 'GET chats/:id':
         return reply(200, readChat(id!));
@@ -520,19 +563,26 @@ export async function startServer(options: ServerOptions) {
           workspace = readWorkspace(body.workspace, chat.id);
         }
         db.run('UPDATE chats SET title = ?, network = ?, starred = ?, closed_at = ?, workspace = ?, project_id = ? WHERE id = ?', title, network ? 1 : 0, starred ? 1 : 0, closedAt, workspace, projectId, chat.id);
-        return reply(200, { chat: findChat(chat.id) });
+        if (closedAt !== null && chat.role === 'task') runner.onCopySettled();
+        return reply(200, { chat: publicChat(findChat(chat.id)) });
       }
       case 'DELETE chats/:id': {
         const chat = findChat(id!);
+        const force = url.searchParams.get('force') === '1';
         if (db.get("SELECT 1 FROM runs WHERE chat_id = ? AND status IN ('queued', 'running')", chat.id)) {
           throw new AppError(409, 'run_active', 'Stop the task in this chat before you delete it');
+        }
+        if (!force && chat.copyStatus && ['copying', 'open', 'accepting'].includes(chat.copyStatus)) {
+          throw new AppError(409, 'unaccepted_work', 'This task has unaccepted changes in its copy. Accept or discard them first, or confirm deletion');
         }
         if (runner.isBusy(chat.workspace) && !db.get('SELECT 1 FROM chats WHERE workspace = ? AND id != ?', chat.workspace, chat.id)) {
           throw new AppError(409, 'workspace_busy', 'Files in this folder are being restored. Wait a moment');
         }
+        if (chat._copyWorkspace) removeFolderCopy(chat._copyWorkspace);
         db.run('DELETE FROM chats WHERE id = ?', chat.id);
         if (!db.get('SELECT 1 FROM chats WHERE workspace = ?', chat.workspace)) snapshots.forget(chat.workspace);
         attachments.forgetChat(chat.id);
+        if (chat.role === 'task') runner.onCopySettled();
         return reply(200, {});
       }
       case 'GET projects':
@@ -544,7 +594,7 @@ export async function startServer(options: ServerOptions) {
         const project = {
           id: randomUUID(), name: readTitle(body.name, 'project'), instructions: readInstructions(body.instructions ?? ''),
           agent: readProjectAgent(body.agent ?? null), links: readLinks(body.links ?? [], [], rules),
-          autoStart: body.autoStart ?? true, memory,
+          autoStart: body.autoStart ?? true, maxParallel: readMaxParallel(body.maxParallel), memory,
         };
         if (body.repository) {
           if (body.workspace) throw bad('Choose a folder or a GitHub repository, not both');
@@ -574,10 +624,12 @@ export async function startServer(options: ServerOptions) {
         const agent = body.agent === undefined ? project.agent : readProjectAgent(body.agent);
         if (body.autoStart !== undefined && typeof body.autoStart !== 'boolean') throw bad('That automatic start setting is not valid');
         const autoStart = body.autoStart === undefined ? Boolean(project.autoStart) : body.autoStart;
+        const maxParallel = body.maxParallel === undefined ? project.maxParallel : readMaxParallel(body.maxParallel);
         const memory = body.memory === undefined ? project.memory : (typeof body.memory === 'string' && body.memory.length <= 8000 ? body.memory : (() => { throw bad('Project memory can be up to 8,000 characters'); })());
         const saved = savedLinks(project.links);
         const links = body.links === undefined ? saved : readLinks(body.links, saved, rules);
-        db.run('UPDATE projects SET name = ?, workspace = ?, instructions = ?, agent = ?, links = ?, auto_start = ?, memory = ? WHERE id = ?', name, workspace, instructions, agent, JSON.stringify(links), autoStart ? 1 : 0, memory, project.id);
+        db.run('UPDATE projects SET name = ?, workspace = ?, instructions = ?, agent = ?, links = ?, auto_start = ?, max_parallel = ?, memory = ? WHERE id = ?', name, workspace, instructions, agent, JSON.stringify(links), autoStart ? 1 : 0, maxParallel, memory, project.id);
+        runner.onCopySettled();
         return reply(200, { project: showProject(findProject(project.id)) });
       }
       case 'GET projects/:id/memory':
@@ -619,13 +671,19 @@ export async function startServer(options: ServerOptions) {
         const project = findProject(id);
         return reply(202, { stopped: runner.stopProject(project.id) });
       }
-      case 'DELETE projects/:id': // Its chats stay, outside any project.
-        db.run('DELETE FROM projects WHERE id = ?', findProject(id).id);
+      case 'DELETE projects/:id': { // Its chats stay, outside any project.
+        const project = findProject(id);
+        const force = url.searchParams.get('force') === '1';
+        if (!force && db.get("SELECT 1 FROM chats WHERE project_id = ? AND copy_status IN ('copying', 'open', 'accepting')", project.id)) {
+          throw new AppError(409, 'unaccepted_work', 'This project has tasks with unaccepted changes. Accept or discard them first, or confirm deletion');
+        }
+        db.run('DELETE FROM projects WHERE id = ?', project.id);
         return reply(200, {});
+      }
       case 'POST projects/:id/coordinator': {
         const project = findProject(id);
         const existing = db.get<{ id: string }>("SELECT id FROM chats WHERE project_id = ? AND role = 'coordinator'", project.id);
-        if (existing) return reply(200, { chat: findChat(existing.id) });
+        if (existing) return reply(200, { chat: publicChat(findChat(existing.id)) });
         if (!existsSync(project.workspace)) {
           throw new AppError(409, 'workspace_missing', "The project's folder was not found. Edit the project to choose another");
         }
@@ -634,40 +692,44 @@ export async function startServer(options: ServerOptions) {
         db.run(
           "INSERT INTO chats (id, title, workspace, project_id, role, created_at, updated_at) VALUES (?, ?, ?, ?, 'coordinator', ?, ?)",
           chatId, project.name, project.workspace, project.id, now, now);
-        return reply(201, { chat: findChat(chatId) });
+        return reply(201, { chat: publicChat(findChat(chatId)) });
       }
       case 'PATCH proposals/:id': {
-        const proposal = db.get<{ id: string; chatId: string; title: string; prompt: string; agent: AgentName; status: string }>(
-          'SELECT id, chat_id AS chatId, title, prompt, agent, status FROM task_proposals WHERE id = ?', id!);
+        const proposal = db.get<{ id: string; chatId: string; title: string; prompt: string; agent: AgentName; status: string; independent: number }>(
+          'SELECT id, chat_id AS chatId, title, prompt, agent, status, independent FROM task_proposals WHERE id = ?', id!);
         if (!proposal) throw new AppError(404, 'not_found', 'This task proposal was not found');
         if (proposal.status !== 'pending') throw new AppError(409, 'invalid_state', 'This task has already been started or dismissed');
         const body = await readJson(req);
         const title = body.title === undefined ? proposal.title : readTitle(body.title);
         const prompt = body.prompt === undefined ? proposal.prompt : (typeof body.prompt === 'string' && body.prompt.trim() && body.prompt.length <= 200_000 ? body.prompt.trim() : (() => { throw bad('Type instructions for the task'); })());
         const agent = body.agent === undefined ? proposal.agent : readAgent(body.agent);
+        const independent = body.independent === undefined ? proposal.independent === 1 : Boolean(body.independent);
         const status = body.status === undefined ? proposal.status : body.status === 'dismissed' ? 'dismissed' : (() => { throw bad('That status is not valid'); })();
-        db.run('UPDATE task_proposals SET title = ?, prompt = ?, agent = ?, status = ? WHERE id = ?', title, prompt, agent, status, proposal.id);
-        return reply(200, {
-          proposal: db.get('SELECT id, run_id AS runId, title, prompt, agent, status, task_chat_id AS taskChatId, created_at AS createdAt FROM task_proposals WHERE id = ?', proposal.id),
-        });
+        db.run('UPDATE task_proposals SET title = ?, prompt = ?, agent = ?, independent = ?, status = ? WHERE id = ?', title, prompt, agent, independent ? 1 : 0, status, proposal.id);
+        const updated = db.get<{ independent: number } & Record<string, unknown>>(
+          'SELECT id, run_id AS runId, title, prompt, agent, status, reason, independent, task_chat_id AS taskChatId, created_at AS createdAt FROM task_proposals WHERE id = ?', proposal.id)!;
+        return reply(200, { proposal: { ...updated, independent: updated.independent === 1 } });
       }
       case 'POST proposals/:id/start': {
-        const proposal = db.get<{ id: string; chatId: string; title: string; prompt: string; agent: AgentName; status: string; taskChatId: string | null }>(
-          'SELECT id, chat_id AS chatId, title, prompt, agent, status, task_chat_id AS taskChatId FROM task_proposals WHERE id = ?', id!);
+        const proposal = db.get<{ id: string; chatId: string; title: string; prompt: string; agent: AgentName; status: string; independent: number; taskChatId: string | null }>(
+          'SELECT id, chat_id AS chatId, title, prompt, agent, status, independent, task_chat_id AS taskChatId FROM task_proposals WHERE id = ?', id!);
         if (!proposal) throw new AppError(404, 'not_found', 'This task proposal was not found');
         if (proposal.status !== 'pending') throw new AppError(409, 'invalid_state', 'This task has already been started or dismissed');
         const body = await readJson(req);
         const title = body.title === undefined ? proposal.title : readTitle(body.title);
         const prompt = body.prompt === undefined ? proposal.prompt : (typeof body.prompt === 'string' && body.prompt.trim() && body.prompt.length <= 200_000 ? body.prompt.trim() : (() => { throw bad('Type instructions for the task'); })());
         const agent = body.agent === undefined ? proposal.agent : readAgent(body.agent);
+        const independent = body.independent === undefined ? proposal.independent === 1 : Boolean(body.independent);
         const parent = findChat(proposal.chatId);
         if (proposal.taskChatId && db.get('SELECT 1 FROM chats WHERE id = ? AND parent_chat_id = ?', proposal.taskChatId, parent.id)) {
           const result = await runner.enqueueOrSend(proposal.taskChatId, agent, { model: null, effort: null }, { text: prompt, attachmentIds: [], queue: true });
           db.run("UPDATE task_proposals SET title = ?, prompt = ?, agent = ?, status = 'started' WHERE id = ?", title, prompt, agent, proposal.id);
+          const updated = db.get<{ independent: number } & Record<string, unknown>>(
+            'SELECT id, run_id AS runId, title, prompt, agent, status, reason, independent, task_chat_id AS taskChatId, created_at AS createdAt FROM task_proposals WHERE id = ?', proposal.id)!;
           return reply(202, {
-            chat: findChat(proposal.taskChatId),
+            chat: publicChat(findChat(proposal.taskChatId)),
             ...result,
-            proposal: db.get('SELECT id, run_id AS runId, title, prompt, agent, status, task_chat_id AS taskChatId, created_at AS createdAt FROM task_proposals WHERE id = ?', proposal.id),
+            proposal: { ...updated, independent: updated.independent === 1 },
           });
         }
         const project = parent.projectId ? findProject(parent.projectId) : null;
@@ -680,17 +742,19 @@ export async function startServer(options: ServerOptions) {
         // Sub-task chats start with network off (0) unless the user turns it on manually.
         db.transaction(() => {
           db.run(
-            "INSERT INTO chats (id, title, workspace, network, project_id, role, parent_chat_id, created_at, updated_at) VALUES (?, ?, ?, 0, ?, 'task', ?, ?, ?)",
-            taskChatId, title, workspace, parent.projectId, parent.id, now, now);
-          db.run("UPDATE task_proposals SET title = ?, prompt = ?, agent = ?, status = 'started', task_chat_id = ? WHERE id = ?",
-            title, prompt, agent, taskChatId, proposal.id);
+            "INSERT INTO chats (id, title, workspace, network, project_id, role, parent_chat_id, copy_independent, created_at, updated_at) VALUES (?, ?, ?, 0, ?, 'task', ?, ?, ?, ?)",
+            taskChatId, title, workspace, parent.projectId, parent.id, independent ? 1 : 0, now, now);
+          db.run("UPDATE task_proposals SET title = ?, prompt = ?, agent = ?, independent = ?, status = 'started', task_chat_id = ? WHERE id = ?",
+            title, prompt, agent, independent ? 1 : 0, taskChatId, proposal.id);
         });
         try {
           const runId = await runner.send(taskChatId, agent, { model: null, effort: null }, { type: 'message', text: prompt, attachmentIds: [] });
+          const updated = db.get<{ independent: number } & Record<string, unknown>>(
+            'SELECT id, run_id AS runId, title, prompt, agent, status, reason, independent, task_chat_id AS taskChatId, created_at AS createdAt FROM task_proposals WHERE id = ?', proposal.id)!;
           return reply(201, {
-            chat: findChat(taskChatId),
+            chat: publicChat(findChat(taskChatId)),
             runId,
-            proposal: db.get('SELECT id, run_id AS runId, title, prompt, agent, status, task_chat_id AS taskChatId, created_at AS createdAt FROM task_proposals WHERE id = ?', proposal.id),
+            proposal: { ...updated, independent: updated.independent === 1 },
           });
         } catch (error) {
           db.transaction(() => {
@@ -744,19 +808,203 @@ export async function startServer(options: ServerOptions) {
       case 'POST chats/:id/fork': {
         const { upToRunId } = await readJson(req);
         if (upToRunId !== undefined && typeof upToRunId !== 'string') throw bad('That answer is not valid');
-        return reply(201, { chat: findChat(forkChat(db, attachments, findChat(id!).id, upToRunId)) });
+        return reply(201, { chat: publicChat(findChat(forkChat(db, attachments, findChat(id!).id, upToRunId))) });
       }
       case 'GET chats/:id/files':
-        return reply(200, await listFiles(findChat(id!).workspace, url.searchParams.get('path')));
+        return reply(200, await listFiles(activeWorkspaceOf(findChat(id!)), url.searchParams.get('path')));
       case 'GET chats/:id/file': {
-        const { type, data } = await readFileInside(findChat(id!).workspace, url.searchParams.get('path'));
+        const { type, data } = await readFileInside(activeWorkspaceOf(findChat(id!)), url.searchParams.get('path'));
         if (type) return void res.writeHead(200, { 'Content-Type': type }).end(data);
         return reply(200, { text: isUtf8(data) && !data.includes(0) ? data.toString('utf8') : null });
       }
       case 'GET chats/:id/preview': {
-        const { data } = await readFileInside(findChat(id!).workspace, url.searchParams.get('path'));
+        const { data } = await readFileInside(activeWorkspaceOf(findChat(id!)), url.searchParams.get('path'));
         const body = isUtf8(data) && !data.includes(0) ? injectPickerScript(data.toString('utf8')) : data;
         return void res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Content-Security-Policy': previewPolicy }).end(body);
+      }
+      case 'GET chats/:id/copy': {
+        const chat = findChat(id!);
+        if (!chat._copyWorkspace || !chat._copyBaseSnapshot || !['open', 'accepting'].includes(chat.copyStatus ?? '')) {
+          return reply(200, {
+            copyStatus: chat.copyStatus,
+            copyReason: chat.copyReason,
+            undoAvailable: chat.undoAvailable,
+            added: [],
+            changed: [],
+            deleted: [],
+            conflicts: [],
+            skippedLarge: [],
+            packageNotice: false,
+          });
+        }
+        if (!existsSync(chat._copyWorkspace)) {
+          db.run("UPDATE chats SET copy_status = 'missing', copy_reason = 'The copy folder of this task was not found' WHERE id = ?", chat.id);
+          return reply(200, {
+            copyStatus: 'missing',
+            copyReason: 'The copy folder of this task was not found',
+            undoAvailable: chat.undoAvailable,
+            added: [],
+            changed: [],
+            deleted: [],
+            conflicts: [],
+            skippedLarge: [],
+            packageNotice: false,
+          });
+        }
+        const info = await inspectCopy({
+          snapshots,
+          realWorkspace: chat.workspace,
+          copyWorkspace: chat._copyWorkspace,
+          baseSnapshot: chat._copyBaseSnapshot,
+        });
+        return reply(200, {
+          copyStatus: chat.copyStatus,
+          copyReason: chat.copyReason,
+          undoAvailable: chat.undoAvailable,
+          added: info.added,
+          changed: info.changed,
+          deleted: info.deleted,
+          conflicts: info.conflicts,
+          skippedLarge: info.skippedLarge,
+          packageNotice: info.packageNotice,
+        });
+      }
+      case 'GET chats/:id/copy-diff': {
+        const chat = findChat(id!);
+        const path = url.searchParams.get('path');
+        if (!path || path.startsWith('/') || path.includes('\0') || path.split('/').includes('..')) throw bad('That file path is not valid');
+        if (!chat._copyWorkspace || !chat._copyBaseSnapshot || !existsSync(chat._copyWorkspace)) {
+          throw new AppError(404, 'copy_missing', 'The copy folder of this task was not found');
+        }
+        const copyNow = await snapshots.take(chat._copyWorkspace, chat.workspace);
+        const result = await snapshots.diff(chat.workspace, chat._copyBaseSnapshot, copyNow.id, path);
+        if (!result) throw new AppError(404, 'not_found', 'This file was not changed in this copy');
+        return reply(200, result);
+      }
+      case 'POST chats/:id/accept': {
+        const chat = findChat(id!);
+        if (db.get("SELECT 1 FROM runs WHERE chat_id = ? AND status IN ('queued', 'running')", chat.id)) {
+          throw new AppError(409, 'run_active', 'Wait for this task to finish or stop it before accepting');
+        }
+        if (!chat._copyWorkspace || !chat._copyBaseSnapshot || !['open', 'accepting'].includes(chat.copyStatus ?? '')) {
+          throw new AppError(409, 'no_copy', 'This task has no open copy to accept');
+        }
+        const body = await readJson(req);
+        const choices: Record<string, 'copy' | 'real'> = {};
+        if (body.choices !== undefined) {
+          if (!body.choices || typeof body.choices !== 'object' || Array.isArray(body.choices)) throw bad('Choices must be an object');
+          for (const [key, value] of Object.entries(body.choices as Record<string, unknown>)) {
+            if (value !== 'copy' && value !== 'real') throw bad(`Invalid choice for ${key}`);
+            choices[key] = value;
+          }
+        }
+        try {
+          const result = await runner.withAcceptLock(chat.workspace, async () => {
+            let startedWriting = false;
+            try {
+              const out = await applyCopyChanges({
+                snapshots,
+                realWorkspace: chat.workspace,
+                copyWorkspace: chat._copyWorkspace!,
+                baseSnapshot: chat._copyBaseSnapshot!,
+                choices,
+                rules,
+                onBeforeWrite: (realSnapshot) => {
+                  startedWriting = true;
+                  // After an accept that stopped halfway, the older point is the one from before any of it.
+                  const point = chat.copyReason && chat._acceptSnapshot ? chat._acceptSnapshot : realSnapshot;
+                  db.run("UPDATE chats SET accept_snapshot = ?, accepted_snapshot = NULL, copy_status = 'accepting', copy_reason = NULL WHERE id = ?", point, chat.id);
+                },
+              });
+              const after = await snapshots.take(chat.workspace);
+              db.run(
+                "UPDATE chats SET copy_workspace = NULL, copy_base_snapshot = NULL, copy_status = 'accepted', copy_reason = NULL, accepted_snapshot = ?, updated_at = ? WHERE id = ?",
+                after.id, Date.now(), chat.id);
+              removeFolderCopy(chat._copyWorkspace);
+              return out;
+            } catch (error) {
+              if (startedWriting) {
+                const detail = error instanceof Error ? error.message : String(error);
+                const after = await snapshots.take(chat.workspace).catch(() => null);
+                db.run(
+                  "UPDATE chats SET copy_status = 'open', accepted_snapshot = ?, copy_reason = ? WHERE id = ?",
+                  after?.id ?? null, `Accept stopped halfway: ${detail}. Use Undo accept to restore the project folder.`, chat.id);
+              }
+              throw error;
+            }
+          });
+          runner.onCopySettled();
+          return reply(200, {
+            accepted: result.accepted,
+            skippedLarge: result.skippedLarge,
+            packageNotice: result.packageNotice,
+            undoAvailable: true,
+          });
+        } catch (error) {
+          if (error instanceof MergeConflictError) {
+            return reply(409, { error: { code: error.code, message: error.message }, conflicts: error.conflicts });
+          }
+          throw error;
+        }
+      }
+      case 'POST chats/:id/undo-accept': {
+        const chat = findChat(id!);
+        if (db.get("SELECT 1 FROM runs WHERE chat_id = ? AND status IN ('queued', 'running')", chat.id)) {
+          throw new AppError(409, 'run_active', 'Wait for this task to finish or stop it first');
+        }
+        if (!chat._acceptSnapshot || !await snapshots.exists(chat.workspace, chat._acceptSnapshot)) {
+          throw new AppError(404, 'not_found', 'The restore point before accept is gone');
+        }
+        await runner.withAcceptLock(chat.workspace, async () => {
+          if (chat._acceptedSnapshot) await undoAccept({ snapshots, realWorkspace: chat.workspace, before: chat._acceptSnapshot!, after: chat._acceptedSnapshot, rules });
+          else { // Protheon closed during the accept, so nothing tells which files it had written.
+            recheckWorkspace(chat.workspace, rules);
+            await snapshots.restore(chat.workspace, await snapshots.take(chat.workspace), chat._acceptSnapshot!);
+          }
+          db.run(
+            `UPDATE chats SET accept_snapshot = NULL, accepted_snapshot = NULL, updated_at = ?,
+               copy_reason = CASE copy_status WHEN 'accepted' THEN 'The accept was undone.' ELSE NULL END,
+               copy_status = CASE copy_status WHEN 'accepted' THEN 'discarded' ELSE copy_status END
+             WHERE id = ?`, Date.now(), chat.id);
+        });
+        return reply(200, { undone: true });
+      }
+      case 'POST chats/:id/discard': {
+        const chat = findChat(id!);
+        if (db.get("SELECT 1 FROM runs WHERE chat_id = ? AND status IN ('queued', 'running')", chat.id)) {
+          throw new AppError(409, 'run_active', 'Stop this task before discarding its copy');
+        }
+        if (chat.copyStatus === 'accepting') throw new AppError(409, 'workspace_busy', 'The changes of this task are being accepted. Wait a moment');
+        if (chat._copyWorkspace) removeFolderCopy(chat._copyWorkspace);
+        db.run(
+          "UPDATE chats SET copy_workspace = NULL, copy_base_snapshot = NULL, copy_status = 'discarded', copy_reason = NULL, updated_at = ? WHERE id = ?",
+          Date.now(), chat.id);
+        runner.onCopySettled();
+        return reply(200, { discarded: true });
+      }
+      case 'POST chats/:id/redo': {
+        const chat = findChat(id!);
+        if (db.get("SELECT 1 FROM runs WHERE chat_id = ? AND status IN ('queued', 'running')", chat.id)) {
+          throw new AppError(409, 'run_active', 'Stop this task before redoing it');
+        }
+        const body = await readJson(req);
+        const lastRun = db.get<{ agent: AgentName }>("SELECT agent FROM runs WHERE chat_id = ? AND kind = 'chat' ORDER BY rowid DESC LIMIT 1", chat.id);
+        // The last message alone may be a small follow-up. The agent has the whole chat.
+        const prompt = body.prompt === undefined ? 'Your changes were discarded, because the project folder has changed. Do this whole task again, starting from the files as they are now.' : readMessage(body.prompt);
+        const agent = body.agent === undefined ? (lastRun?.agent ?? 'codex') : readAgent(body.agent);
+        if (chat.copyStatus === 'accepting') throw new AppError(409, 'workspace_busy', 'The changes of this task are being accepted. Wait a moment');
+        const setCopy = (path: string | null, base: string | null, status: string | null, reason: string | null, independent: boolean) => db.run(
+          'UPDATE chats SET copy_workspace = ?, copy_base_snapshot = ?, copy_status = ?, copy_reason = ?, copy_independent = ? WHERE id = ?',
+          path, base, status, reason, independent ? 1 : 0, chat.id);
+        setCopy(null, null, null, null, true);
+        let runId: string;
+        try {
+          runId = await runner.send(chat.id, agent, { model: null, effort: null }, { type: 'message', text: prompt, attachmentIds: [] }); // The new copy takes the place of the old one.
+        } catch (error) {
+          setCopy(chat._copyWorkspace, chat._copyBaseSnapshot, chat.copyStatus, chat.copyReason, chat.independent);
+          throw error;
+        }
+        return reply(202, { runId });
       }
       case 'GET chats/:id/export': {
         const chat = findChat(id!);
