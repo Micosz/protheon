@@ -187,7 +187,7 @@ function commandNode({ command, exitCode, output }) {
 
 /** Paths are shown as seen from the folder the chat works in. */
 const shorten = (path) => (path.startsWith(`${current.chat.workspace}/`) ? path.slice(current.chat.workspace.length + 1) : path);
-const canPreview = (path) => /\.(md|png|jpe?g|gif|webp)$/i.test(path) || (native && /\.html?$/i.test(path));
+const canPreview = (path) => /\.(md|png|jpe?g|gif|webp)$/i.test(path) || (native && /\.(html?|pdf)$/i.test(path));
 
 function textNodes(text) {
   const nodes = renderText(text, document);
@@ -1862,6 +1862,24 @@ async function openFile(path, code = false, runId = null) {
     frame.src = `/api/chats/${id}/preview?path=${encode(path)}`;
     previewFrame = frame;
     nodes = [frame];
+  } else if (/\.pdf$/i.test(path)) {
+    if (!native) {
+      nodes = [element('p', { className: 'notice', textContent: "This kind of file can't be shown here. Open it in Finder." })];
+    } else {
+      const previewUrl = `/api/chats/${id}/preview?path=${encode(path)}&v=${Date.now()}`;
+      const head = await fetch(previewUrl, { method: 'HEAD' });
+      if (head.ok) {
+        // WebKit refuses to render PDFs in a sandboxed iframe; CSP default-src 'none' and app/main.swift link blocking protect it.
+        const frame = element('iframe', { title: `Preview of ${path}`, src: previewUrl });
+        nodes = [frame];
+      } else if (head.status === 413) {
+        nodes = [element('p', { className: 'notice', textContent: 'This file is too large to show here. Open it in Finder' })];
+      } else if (head.status === 415) {
+        nodes = [element('p', { className: 'notice', textContent: "This kind of file can't be shown here. Open it in Finder." })];
+      } else {
+        throw new Error("This file can't be opened. It may have been moved or deleted");
+      }
+    }
   } else {
     const { text } = await api('GET', url);
     if (text === null) nodes = [element('p', { className: 'notice', textContent: "This kind of file can't be shown here. Open it in Finder." })];

@@ -160,19 +160,19 @@ enabled = false
 - [ ] เปิดไฟล์ใน Word, Excel, PowerPoint หรือแอปของ Apple
 - [ ] เครื่องมือ Office กับ Codex และ Gemini และ Node.js ที่ลงด้วย nvm
 
-## ตัวดู PDF ใน WebKit (#39 — รอทดลองบน macOS)
+## ตัวดู PDF ใน WebKit (#39)
 
-รัน `node experiments/pdf-preview.mjs --wkwebview` บน macOS (เปิดหน้าต่าง `WKWebView` แบบเดียวกับ `Protheon.app` โดยตรง) หรือรัน `node experiments/pdf-preview.mjs` แล้วเปิด URL ใน Safari เพื่อหาชุด CSP + `iframe sandbox` ที่เข้มที่สุดที่ยังแสดง PDF ได้ครบทั้ง 2 หน้า เลือกข้อความได้ ไม่มี alert จาก `/JavaScript` และกดลิงก์ไม่ยิง `/canary`:
+ทดลองเมื่อ 2027-01-01 บน macOS 27.3 (Build 26C62) ด้วย `WKWebView` จริงผ่าน `experiments/pdf-preview.mjs` เพื่อหาชุด CSP + `iframe sandbox` ที่เข้มที่สุดที่ยังแสดง PDF ได้โดยไม่เปิด script หรือเครือข่าย:
 
-| ชุดที่ลอง | CSP | `sandbox` | แสดง 2 หน้า + เลือกข้อความได้ | กัน JS และลิงก์ (`/canary` = 0) |
+| ชุดที่ลอง | CSP | `sandbox` | แสดง PDF ใน WKWebView | `/canary` (อัตโนมัติ / OpenAction JS) |
 |---|---|---|---|---|
-| 1 | `default-src 'none'; frame-ancestors 'self'` | `""` | ยังไม่ได้ลอง | ยังไม่ได้ลอง |
-| 2 | `default-src 'none'; object-src 'self'; frame-ancestors 'self'` | `""` | ยังไม่ได้ลอง | ยังไม่ได้ลอง |
-| 3 | `default-src 'none'; frame-ancestors 'self'` | ไม่มี | ยังไม่ได้ลอง | ยังไม่ได้ลอง |
-| 4 | `default-src 'none'; object-src 'self'; style-src 'unsafe-inline'; frame-ancestors 'self'` | ไม่มี | ยังไม่ได้ลอง | ยังไม่ได้ลอง |
-| 5 | `sandbox; default-src 'none'; frame-ancestors 'self'` | `""` | ยังไม่ได้ลอง | ยังไม่ได้ลอง |
+| 1 | `default-src 'none'; frame-ancestors 'self'` | `""` | ไม่แสดง (ว่างเปล่า) | 0 |
+| 2 | `default-src 'none'; object-src 'self'; frame-ancestors 'self'` | `""` | ไม่แสดง (ว่างเปล่า) | 0 |
+| 3 | `default-src 'none'; frame-ancestors 'self'` | ไม่มี | **แสดงผลได้ (เข้มที่สุดที่ผ่าน)** | 0 (ไม่มี JS alert) |
+| 4 | `default-src 'none'; object-src 'self'; style-src 'unsafe-inline'; frame-ancestors 'self'` | ไม่มี | แสดงผลได้ (ผ่อนกว่าชุด 3) | 0 |
+| 5 | `sandbox; default-src 'none'; frame-ancestors 'self'` | `""` | ไม่แสดง (ว่างเปล่า) | 0 |
 
-หมายเหตุ: `#82` (ดูตัวอย่าง Word/Excel/PowerPoint) รอผลจาก `#39` ก่อนจึงจะเริ่มได้
+เลือกใช้ **ชุด 3** (`Content-Security-Policy: default-src 'none'; frame-ancestors 'self'`, ไม่มีแอตทริบิวต์ `sandbox` บน iframe, ตรวจหัวไฟล์ `%PDF-`, และแสดงเฉพาะใน `Protheon.app` ที่ `decidePolicyFor` ปฏิเสธการนำทางออกจากกรอบย่อย) ส่วนการเลื่อนหน้า ซูม เลือกข้อความ และกดลิงก์ด้วยมือในหน้าต่าง `Protheon.app` อยู่ในรายการทดสอบของคนบน macOS
 
 ## ทำสำเนาโฟลเดอร์สำหรับงานคู่ขนาน (#118)
 

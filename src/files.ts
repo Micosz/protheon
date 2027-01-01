@@ -6,6 +6,7 @@ import { NOFOLLOW_ANY, SKIP } from './snapshot.ts';
 
 const MAX_TEXT = 1024 * 1024;
 const MAX_IMAGE = 20 * 1024 * 1024;
+export const MAX_PDF = 50 * 1024 * 1024;
 const MAX_ENTRIES = 1000;
 /** Not SVG: opened by itself, it could run script. */
 export const images: Record<string, string> = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp' };
@@ -39,14 +40,15 @@ export async function listFiles(workspace: string, path: string | null) {
   }
 }
 
-export async function readFileInside(workspace: string, path: string | null) {
+export async function readFileInside(workspace: string, path: string | null, maxBytes?: number) {
   const name = inside(path);
   const type = images[extname(name).toLowerCase()];
   const file = await open(join(workspace, name), constants.O_RDONLY | constants.O_NONBLOCK | NOFOLLOW_ANY).catch(() => { throw missing(); });
   try {
     const info = await file.stat();
     if (!info.isFile()) throw missing();
-    if (info.size > (type ? MAX_IMAGE : MAX_TEXT)) throw new AppError(413, 'too_large', 'This file is too large to show here. Open it in Finder');
+    const limit = maxBytes ?? (type ? MAX_IMAGE : MAX_TEXT);
+    if (info.size > limit) throw new AppError(413, 'too_large', 'This file is too large to show here. Open it in Finder');
     return { type, data: await file.readFile() };
   } finally {
     await file.close();
