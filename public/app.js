@@ -1358,10 +1358,8 @@ async function goHome(project = null) {
     drawPickers();
   }
   loading++;
-  stream?.close();
   current = null;
   picked = null;
-  lastEvent = 0;
   history.replaceState(null, '', '/');
   closePanel();
   closeFind();
@@ -1372,10 +1370,8 @@ async function goHome(project = null) {
   $('text').focus();
   await loadChats();
   openWater();
-  await listenFromNow();
+  ensureStream();
 }
-/** The first page listens too, so that the list shows what is working. */
-async function listenFromNow() { if (!current) listen(null); }
 
 /* The page with all work */
 
@@ -1451,7 +1447,6 @@ function drawWork() {
 }
 async function goWork() {
   const request = ++loading;
-  stream?.close();
   current = null;
   if (draft.project) Object.assign(draft, { project: null, folder: '' });
   history.replaceState(null, '', '#work');
@@ -1461,7 +1456,7 @@ async function goWork() {
   showPage('work');
   $('work').scrollTop = 0;
   if (innerWidth <= 860) document.body.classList.remove('nav-open');
-  listen(null); // Before the list, so that no change falls between them.
+  ensureStream();
   await loadChats();
 }
 $('open-work').addEventListener('click', guard(goWork));
@@ -1598,7 +1593,6 @@ async function loadLibrary(reset = false) {
 
 async function goLibrary() {
   const request = ++loading;
-  stream?.close();
   current = null;
   if (draft.project) Object.assign(draft, { project: null, folder: '' });
   history.replaceState(null, '', '#library');
@@ -1609,7 +1603,7 @@ async function goLibrary() {
   $('library').scrollTop = 0;
   if (innerWidth <= 860) document.body.classList.remove('nav-open');
   drawLibraryTypes();
-  listen(null);
+  ensureStream();
   await loadChats();
   if (request !== loading) return;
   await loadLibrary(true);
@@ -1822,16 +1816,20 @@ async function openChat(id) {
     for (const turn of [...$('log').children].slice(changed ? -4 : -1)) turn.classList.add('arrive');
   }
   if (innerWidth <= 860) document.body.classList.remove('nav-open');
-  listen(data.latestEventId);
+  lastEvent = Math.max(lastEvent, data.latestEventId ?? 0);
+  ensureStream(data.latestEventId);
   await loadChats();
 }
 
-function listen(after) {
-  stream?.close();
+/** Keeps a single page-level EventSource connection to /api/events and dispatches events to the open view. */
+function ensureStream(after = null) {
   if (document.hidden) return;
-  stream = new EventSource(after === null ? '/api/events' : `/api/events?after=${after}`);
+  if (stream && stream.readyState !== EventSource.CLOSED) return;
+  const cursor = lastEvent || after;
+  stream = new EventSource(cursor ? `/api/events?after=${cursor}` : '/api/events');
   stream.onmessage = guard(async ({ data }) => {
     const event = JSON.parse(data);
+    if (event.id) lastEvent = Math.max(lastEvent, event.id);
     if (event.type === 'agents') {
       applyAgentUpdate(event.payload);
       return;
@@ -1865,7 +1863,11 @@ function listen(after) {
     draw();
   });
   // The browser reconnects by itself, except when the server refuses the session.
-  stream.onerror = guard(async () => { if (stream.readyState === EventSource.CLOSED) await loadChats(); });
+  stream.onerror = guard(async () => { if (stream?.readyState === EventSource.CLOSED) await loadChats(); });
+}
+function closeStream() {
+  stream?.close();
+  stream = null;
 }
 
 /* The files of the chat */
@@ -2723,11 +2725,11 @@ $('stop').addEventListener('click', guard(async () => {
   await api('POST', `runs/${run.id}/stop`);
 }));
 document.addEventListener('visibilitychange', guard(async () => {
-  if (document.hidden) stream?.close();
+  if (document.hidden) closeStream();
   else if (current) await openChat(current.chat.id);
   else {
     await loadChats();
-    await listenFromNow();
+    ensureStream();
     if (!$('library').hidden) await refreshLibrary();
   }
 }));
