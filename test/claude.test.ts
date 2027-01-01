@@ -63,21 +63,11 @@ test('Claude runs on the plan, inside the sandbox, and continues its session', a
   assert.deepEqual([first, second].map((call) => settings(call).sandbox.network.allowedDomains), [['*'], []]);
   assert.equal(settings(first).sandbox.allowUnsandboxedCommands, false);
 
-  // #42: WebFetch enabled only when network is on in chats, removed when switched off, never in reviews, URL logged.
   const toolsOf = ({ args }: any) => args[args.indexOf('--tools') + 1].split(',');
-  assert.ok(toolsOf(first).includes('WebFetch'));
-  assert.ok(settings(first).permissions.allow.includes('WebFetch'));
-  assert.ok(settings(first).permissions.deny.includes('WebFetch(domain:localhost)'));
-  assert.ok(settings(first).permissions.deny.includes('WebFetch(domain:127.*.*.*)'));
-  assert.ok(settings(first).permissions.deny.includes('WebFetch(domain:172.31.*.*)'));
-  assert.deepEqual(events.filter((e: any) => e.type === 'tool').map((e: any) => e.payload), [
-    { id: 't2', name: 'Read', target: 'notes.txt' },
-    { id: 't3', name: 'WebFetch', target: 'https://example.com/docs' },
-  ]);
-  // Second message had network turned back off -> WebFetch completely gone from tools, allow and deny.
-  assert.ok(!toolsOf(second).includes('WebFetch'));
-  assert.ok(!settings(second).permissions.allow.includes('WebFetch'));
-  assert.ok(!settings(second).permissions.deny.some((rule: string) => rule.startsWith('WebFetch(')));
+  for (const call of [first, second]) {
+    assert.ok(!toolsOf(call).includes('WebFetch'));
+    assert.ok(!settings(call).permissions.allow.includes('WebFetch'));
+  }
 
   // Review never gets WebFetch even when chat network is on.
   await app.request('PATCH', `chats/${chat.id}`, { network: true });

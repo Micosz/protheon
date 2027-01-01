@@ -13,7 +13,7 @@ const chosen = { claude: { model: '', effort: '' }, codex: { model: '', effort: 
 const efforts = { low: 'Low', medium: 'Medium', high: 'High', xhigh: 'Extra', max: 'Max' };
 const tools = {
   Read: ['Reading', 'Read'], Glob: ['Finding files', 'Found files'], Grep: ['Searching in files', 'Searched files for'],
-  WebSearch: ['Searching the web', 'Searched the web for'], WebFetch: ['Reading a web page', 'Read'],
+  WebSearch: ['Searching the web', 'Searched the web for'], WebFetch: ['Reading a web page', 'Read'], ReadWebPage: ['Reading a web page', 'Read'],
   Edit: ['Editing', 'Edited'], Write: ['Writing a file', 'Wrote'], NotebookEdit: ['Editing', 'Edited'],
 };
 const native = window.webkit?.messageHandlers?.samut; // Only inside Protheon.app.
