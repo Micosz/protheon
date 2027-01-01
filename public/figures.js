@@ -50,7 +50,7 @@ vec3 lean(vec3 p) {
   return p;
 }
 
-// x: distance. y: 0 body, 1 dark eyes, 2 white marks, 3 limbs.
+// x: distance. y: 0 body, 1 dark eyes, 2 white marks, 3 limbs, 4 leaves.
 vec2 nearer(vec2 a, vec2 b) { return a.x < b.x ? a : b; }
 
 vec2 claude(vec3 p) {
@@ -64,25 +64,32 @@ vec2 claude(vec3 p) {
   return nearer(vec2(d, 0), vec2(box(qe - vec3(.27, 1.02, .35), vec3(.058, max(.13 * (1. - blink), .016), .03), .016), 1));
 }
 
-vec2 codex(vec3 p) {
-  vec3 q = lean(p), s = vec3(abs(q.x), q.yz);
-  float d = ball(q - vec3(0, .98, 0), vec3(.52, .44, .38));
-  d = join(d, length(s - vec3(.42, .84, 0)) - .3, .1);
-  d = join(d, length(q - vec3(-.27, 1.27, -.02)) - .3, .1);
-  d = join(d, length(q - vec3(.2, 1.34, -.02)) - .34, .1);
-  d = join(d, length(q - vec3(.5, 1.08, -.04)) - .26, .1);
-  d = join(d, length(q - vec3(-.52, 1.05, -.04)) - .25, .1);
+float leaf(vec3 p) { // Pointed at both ends, .28 to each side of its middle, and bent back.
+  p.z += p.y * p.y * .9;
+  float d = length(vec2(abs(p.x) + .19, p.y)) - .338;
+  return (length(vec2(max(d + .03, 0.), p.z)) - .03) * .8;
+}
+vec2 codex(vec3 p) { // A seed that has begun to sprout.
+  vec3 q = lean(p), s = vec3(abs(q.x), q.yz), g = vec3(abs(p.x), p.yz);
+  float d = join(ball(q - vec3(0, .68, 0), vec3(.56, .46, .43)), ball(q - vec3(0, .94, 0), vec3(.34, .36, .29)), .3);
   vec2 all = vec2(d, 0);
   float up = busy * .12 * sin(time * 8.4) * sign(q.x);
-  float limbs = min(stick(s, vec3(.62, .72, .08), vec3(.76, .56 + up, .16), .075), min(stick(vec3(abs(p.x), p.yz), vec3(.2, .6, 0), vec3(.21, .12, 0), .088), ball(vec3(abs(p.x), p.yz) - vec3(.22, .075, .06), vec3(.13, .08, .19))));
+  float limbs = min(stick(s, vec3(.5, .62, .08), vec3(.66, .48 + up, .16), .075), min(stick(g, vec3(.2, .4, 0), vec3(.21, .12, 0), .088), ball(g - vec3(.22, .075, .06), vec3(.13, .08, .19))));
   all = nearer(all, vec2(limbs, 3));
-  // The prompt sign is the face. It is pressed on, so it follows the body.
+  // The prompt sign is its eyes: > and _. They are pressed on, so they follow the body.
   float open = max(1. - blink, .12);
-  vec2 f = q.xy - vec2(-.17, 1.03);
+  vec2 f = q.xy - vec2(-.2 + look.x * .04, .8 - look.y * .03);
   f.y = abs(f.y / open);
-  float sign2 = length(f - vec2(.13, 0) - vec2(-.15, .15) * clamp(dot(f - vec2(.13, 0), vec2(-.15, .15)) / .045, 0., 1.)) - .043;
-  sign2 = min(sign2 * mix(open, 1., .4), length(vec2(max(abs(q.x - .2) - .11, 0.), q.y - .87)) - .043);
-  return nearer(all, vec2(max(max(sign2, abs(d) - .022), .05 - q.z), 2));
+  float sign2 = length(f - vec2(.08, 0) - vec2(-.13, .12) * clamp(dot(f - vec2(.08, 0), vec2(-.13, .12)) / .0313, 0., 1.)) - .038;
+  sign2 = min(sign2 * mix(open, 1., .4), length(vec2(max(abs(q.x - .2 - look.x * .04) - .085, 0.), q.y - .74 + look.y * .03)) - .038);
+  all = nearer(all, vec2(max(max(sign2, abs(d) - .022), .05 - q.z), 2));
+  // The sprout sways more than the seed under it.
+  vec3 l = q - vec3(0, 1.27, 0);
+  l.xy = turn(.05 * sin(time * 1.3) + busy * .12 * sin(time * 8.4)) * l.xy;
+  vec3 left = l - vec3(-.18, .27, 0), right = l - vec3(.2, .24, 0);
+  left.xy = turn(.75) * left.xy;
+  right.xy = turn(-.95) * right.xy;
+  return nearer(all, vec2(min(stick(l, vec3(0, -.05, 0), vec3(0, .12, 0), .04), min(leaf(left), leaf(right))), 4));
 }
 
 float star(vec2 p, float r) { // Four points: what four discs at the corners leave free.
@@ -135,7 +142,7 @@ vec3 paint(vec3 p, float part) {
   if (part == 1.) return vec3(.012, .01, .012);
   if (part == 2.) return vec3(.93, .95, 1.);
   if (who == 0) return vec3(.62, .135, .07);
-  if (who == 1) return part == 3. ? vec3(.07, .12, .62) : mix(vec3(.10, .17, .86), vec3(.42, .55, 1.), smoothstep(.55, 1.6, p.y));
+  if (who == 1) return part == 4. ? vec3(.10, .50, .16) : part == 3. ? vec3(.07, .12, .62) : mix(vec3(.10, .17, .86), vec3(.42, .55, 1.), smoothstep(.3, 1.4, p.y));
   vec3 c = mix(vec3(.05, .22, .92), vec3(.34, .15, .80), smoothstep(-.45, .2, p.x + (p.y - 1.) * .5));
   c = mix(c, vec3(.85, .17, .32), smoothstep(.12, .75, p.x + (p.y - 1.) * .5));
   return part == 3. ? c * .75 : c;
