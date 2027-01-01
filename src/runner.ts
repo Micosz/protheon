@@ -7,6 +7,7 @@ import type { Attachments } from './attachments.ts';
 import { blockingOpenTasks, coordinatorPrompt, formatTaskReports, listSubtasks, parseCoordinatorMemory, parseCoordinatorTasks, type CopyStatus, type TaskReport } from './coordinator.ts';
 import { cleanPartialCopies, copyPath, createFolderCopy, removeFolderCopy, type CopyCommand } from './copies.ts';
 import type { Db } from './db.ts';
+import type { DefaultModelScope } from './default-models.ts';
 import { AppError } from './errors.ts';
 import { buildPrompt } from './history.ts';
 import { copyLinks } from './links.ts';
@@ -98,6 +99,7 @@ export function createRunner(options: {
   reportBatchMs?: number;
   now?: () => number;
   canWrite?: () => boolean;
+  defaultModel?: (agent: AgentName, scope: DefaultModelScope) => Promise<string | null>;
   onEvent(event: RunEvent): void;
   onEnd?(run: { chatId: string; status: string }): void;
 }) {
@@ -758,6 +760,16 @@ export function createRunner(options: {
       await saveLinks(job);
       recheckWorkspace(job.workspace, rules);
       if (job.stopReason) return settle(job, { status: 'stopped' });
+      if (job.model === null && options.defaultModel) {
+        const origin = db.get<{ origin: RunOrigin }>('SELECT origin FROM runs WHERE id = ?', job.runId)?.origin;
+        const scope: DefaultModelScope = origin === 'schedule' ? 'schedule' : (job.role === 'coordinator' || job.role === 'task') ? 'coordinator' : 'chat';
+        const resolved = await options.defaultModel(job.agentName, scope);
+        if (job.stopReason) return settle(job, { status: 'stopped' });
+        if (resolved) {
+          job.model = resolved;
+          db.run('UPDATE runs SET model = ? WHERE id = ?', resolved, job.runId);
+        }
+      }
       launch(job);
     } catch (error) {
       releaseCopyLock();

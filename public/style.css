@@ -756,3 +756,35 @@ input[type=radio], input[type=checkbox] { accent-color: var(--water); }
   table { width: 100%; table-layout: fixed; }
   th, td { overflow-wrap: anywhere; word-break: break-word; }
 }
+
+.default-models {
+  display: grid;
+  gap: 10px;
+  margin: 8px 0 14px;
+}
+.default-model-scope {
+  margin: 0;
+  padding: 10px 12px;
+  border: 1px solid var(--rule);
+  border-radius: 10px;
+  background: var(--soft);
+  display: grid;
+  gap: 8px;
+}
+.default-model-scope legend {
+  padding: 0 4px;
+  font-size: 0.85rem;
+  font-weight: 600;
+  color: var(--faint);
+}
+.default-model-row {
+  display: grid;
+  grid-template-columns: 5.5rem minmax(0, 1fr);
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+}
+.default-model-row select {
+  width: 100%;
+  min-width: 0;
+}
