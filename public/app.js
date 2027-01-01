@@ -12,7 +12,8 @@ let models = {}; // What each agent offers. Empty until its CLI has answered.
 const chosen = { claude: { model: '', effort: '' }, codex: { model: '', effort: '' }, gemini: { model: '', effort: '' } };
 const efforts = { low: 'Low', medium: 'Medium', high: 'High', xhigh: 'Extra', max: 'Max' };
 const tools = {
-  Read: ['Reading', 'Read'], Glob: ['Finding files', 'Found files'], Grep: ['Searching in files', 'Searched files for'], WebSearch: ['Searching the web', 'Searched the web for'],
+  Read: ['Reading', 'Read'], Glob: ['Finding files', 'Found files'], Grep: ['Searching in files', 'Searched files for'],
+  WebSearch: ['Searching the web', 'Searched the web for'], WebFetch: ['Reading a web page', 'Read'], ReadWebPage: ['Reading a web page', 'Read'],
   Edit: ['Editing', 'Edited'], Write: ['Writing a file', 'Wrote'], NotebookEdit: ['Editing', 'Edited'],
 };
 const native = window.webkit?.messageHandlers?.samut; // Only inside Protheon.app.
@@ -186,7 +187,7 @@ function commandNode({ command, exitCode, output }) {
 
 /** Paths are shown as seen from the folder the chat works in. */
 const shorten = (path) => (path.startsWith(`${current.chat.workspace}/`) ? path.slice(current.chat.workspace.length + 1) : path);
-const canPreview = (path) => /\.(md|png|jpe?g|gif|webp)$/i.test(path) || (native && /\.html?$/i.test(path));
+const canPreview = (path) => /\.(md|png|jpe?g|gif|webp)$/i.test(path) || (native && /\.(html?|pdf|docx|xlsx|pptx)$/i.test(path));
 
 function textNodes(text) {
   const nodes = renderText(text, document);
@@ -422,6 +423,10 @@ function answerNodes(run, events, messages) {
   if (memProposals.length) {
     nodes.push(element('div', { className: 'proposals' }, ...memProposals.map(memoryCard)));
   }
+  const runRequests = (current.requests ?? []).filter((r) => r.runId === run.id);
+  if (runRequests.length) {
+    nodes.push(permissionCard(run, runRequests));
+  }
   const answer = messages.findLast((message) => message.author !== 'user');
   if (answer && !active(run)) {
     if (isSide(run)) nodes.push(element('p', { className: 'notice', textContent: 'The main task has not seen this. Files may have been changing while it was read.' }));
@@ -433,6 +438,91 @@ function answerNodes(run, events, messages) {
     nodes.push(foot);
   }
   return nodes;
+}
+
+/** Permission card shown under a finished Claude run when a file read or site was refused. */
+function formatRequestBytes(bytes) {
+  if (bytes === null || bytes === undefined) return '';
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1_048_576) return `${Math.round(bytes / 1024)} KB`;
+  return `${(bytes / 1_048_576).toFixed(1)} MB`;
+}
+
+/** In-memory checkbox selections for pending permission cards, kept across redraws until answered or reloaded. */
+const pendingPermissionPicks = new Map();
+
+function permissionCard(run, items) {
+  const pending = items.every((item) => item.status === 'pending');
+  const card = element('section', { className: 'permission-card', ariaLabel: 'Permission request' });
+  // Pressing Enter must never submit or allow anything.
+  card.addEventListener('keydown', (event) => {
+    if (event.key === 'Enter') event.preventDefault();
+  });
+  card.append(element('h4', { textContent: 'Claude was stopped from doing this' }));
+
+  const list = element('ul', { className: 'permission-list' });
+  const validIds = new Set(items.map((item) => item.id));
+  const saved = pending ? pendingPermissionPicks.get(run.id) : null;
+  const selected = new Set(saved ? [...saved].filter((id) => validIds.has(id)) : []);
+  if (!pending || selected.size === 0) pendingPermissionPicks.delete(run.id);
+  else pendingPermissionPicks.set(run.id, selected);
+  let allowBtn = null;
+  let denyBtn = null;
+
+  for (const item of items) {
+    const title = item.kind === 'file' ? 'Read one file' : 'Reach one site';
+    const targetText = item.kind === 'file' ? `${item.target} · ${formatRequestBytes(item.size)}` : item.target;
+    const note = item.kind === 'file'
+      ? 'Claude gets a copy. Its text is sent to Anthropic.'
+      : "Commands may also send this chat's files there.";
+    const statusText = item.status === 'allowed' ? 'Allowed for one run'
+      : item.status === 'denied' ? 'Not allowed'
+      : item.status === 'expired' ? 'Expired' : '';
+
+    const detail = element('div', { className: 'permission-item-body' },
+      element('strong', { textContent: title }),
+      element('code', { className: 'permission-target', textContent: targetText }),
+      element('small', { textContent: note }),
+      ...(statusText ? [element('small', { className: `permission-status ${item.status}`, textContent: statusText })] : []));
+
+    if (pending) {
+      const box = element('input', { type: 'checkbox', checked: selected.has(item.id), disabled: readOnly });
+      box.addEventListener('change', () => {
+        if (box.checked) selected.add(item.id);
+        else selected.delete(item.id);
+        if (selected.size) pendingPermissionPicks.set(run.id, selected);
+        else pendingPermissionPicks.delete(run.id);
+        if (allowBtn) allowBtn.disabled = readOnly || selected.size === 0;
+      });
+      list.append(element('li', {}, element('label', { className: 'permission-item' }, box, detail)));
+    } else {
+      list.append(element('li', { className: 'permission-item answered' }, detail));
+    }
+  }
+  card.append(list);
+
+  if (pending) {
+    denyBtn = element('button', { type: 'button', className: 'quiet', textContent: "Don't allow", disabled: readOnly });
+    allowBtn = element('button', { type: 'button', textContent: 'Allow selected', disabled: readOnly || selected.size === 0 });
+    const submit = (ids) => guard(async () => {
+      denyBtn.disabled = true;
+      allowBtn.disabled = true;
+      try {
+        await api('POST', `runs/${run.id}/requests`, { allow: ids });
+        pendingPermissionPicks.delete(run.id);
+        if (current?.chat.id) await openChat(current.chat.id);
+      } catch (error) {
+        if (current?.chat.id) await openChat(current.chat.id);
+        throw error;
+      }
+    });
+    denyBtn.addEventListener('click', submit([]));
+    allowBtn.addEventListener('click', () => submit([...selected])());
+    card.append(element('footer', { className: 'permission-actions' },
+      element('small', { textContent: 'Only for the next run.' }),
+      element('div', { className: 'permission-buttons' }, denyBtn, allowBtn)));
+  }
+  return card;
 }
 
 /** A side question has its own, because the one in the message box stops the main task. */
@@ -953,6 +1043,13 @@ let picked = null; // { file, data } picked from HTML preview for the next messa
 let picking = false;
 let pickTimer = 0;
 let previewFrame = null;
+let previewAbort = null;
+function cancelPreview() {
+  if (previewAbort) {
+    previewAbort.abort();
+    previewAbort = null;
+  }
+}
 function stopPicking(notifyFrame = true) {
   picking = false;
   clearTimeout(pickTimer);
@@ -1778,6 +1875,7 @@ let shown = { folder: '', file: null, code: false, runId: null, view: 'file', fi
 
 function closePanel() {
   stopPicking(true);
+  cancelPreview();
   previewFrame = null;
   $('panel').hidden = true;
   $('toggle-files').setAttribute('aria-expanded', 'false');
@@ -1853,6 +1951,7 @@ function drawTasksPanel() {
 }
 
 async function openFolder(folder) {
+  cancelPreview();
   const { id, workspace } = current.chat;
   const { entries, more } = await api('GET', `chats/${id}/files?path=${encode(folder)}`);
   if (current?.chat.id !== id) return;
@@ -1870,6 +1969,7 @@ async function openFolder(folder) {
 }
 
 async function openFile(path, code = false, runId = null) {
+  cancelPreview();
   const { id } = current.chat;
   const url = `chats/${id}/file?path=${encode(path)}`;
   let nodes;
@@ -1882,6 +1982,57 @@ async function openFile(path, code = false, runId = null) {
     frame.src = `/api/chats/${id}/preview?path=${encode(path)}`;
     previewFrame = frame;
     nodes = [frame];
+  } else if (/\.pdf$/i.test(path)) {
+    if (!native) {
+      nodes = [element('p', { className: 'notice', textContent: "This kind of file can't be shown here. Open it in Finder." })];
+    } else {
+      const previewUrl = `/api/chats/${id}/preview?path=${encode(path)}&v=${Date.now()}`;
+      const head = await fetch(previewUrl, { method: 'HEAD' });
+      if (head.ok) {
+        // WebKit refuses to render PDFs in a sandboxed iframe; CSP default-src 'none' and app/main.swift link blocking protect it.
+        const frame = element('iframe', { title: `Preview of ${path}`, src: previewUrl });
+        nodes = [frame];
+      } else if (head.status === 413) {
+        nodes = [element('p', { className: 'notice', textContent: 'This file is too large to show here. Open it in Finder' })];
+      } else if (head.status === 415) {
+        nodes = [element('p', { className: 'notice', textContent: "This kind of file can't be shown here. Open it in Finder." })];
+      } else {
+        throw new Error("This file can't be opened. It may have been moved or deleted");
+      }
+    }
+  } else if (/\.(docx|xlsx|pptx)$/i.test(path)) {
+    if (!native) {
+      nodes = [element('p', { className: 'notice', textContent: "This kind of file can't be shown here. Open it in Finder." })];
+    } else {
+      shown = { folder: path.split('/').slice(0, -1).join('/'), file: path, code, runId, view: 'file', fileExists: true };
+      showPanel(path.split('/').at(-1));
+      $('panel-body').replaceChildren(element('p', { className: 'notice', textContent: 'Preparing a preview' }));
+      const controller = new AbortController();
+      previewAbort = controller;
+      const previewUrl = `/api/chats/${id}/preview?path=${encode(path)}&v=${Date.now()}`;
+      let head;
+      try {
+        head = await fetch(previewUrl, { method: 'HEAD', signal: controller.signal });
+      } catch (error) {
+        if (controller.signal.aborted) return;
+        throw error;
+      } finally {
+        if (previewAbort === controller) previewAbort = null;
+      }
+      if (current?.chat.id !== id || shown.file !== path) return;
+      if (head.ok) {
+        const frame = element('iframe', { title: `Preview of ${path}`, src: previewUrl });
+        frame.setAttribute('sandbox', '');
+        nodes = [
+          element('p', { className: 'notice', textContent: 'This is a preview. Open the file in Finder to see it exactly.' }),
+          frame,
+        ];
+      } else if (head.status === 413) {
+        nodes = [element('p', { className: 'notice', textContent: 'This file is too large to show here. Open it in Finder' })];
+      } else {
+        nodes = [element('p', { className: 'notice', textContent: "This kind of file can't be shown here. Open it in Finder." })];
+      }
+    }
   } else {
     const { text } = await api('GET', url);
     if (text === null) nodes = [element('p', { className: 'notice', textContent: "This kind of file can't be shown here. Open it in Finder." })];
@@ -2796,6 +2947,15 @@ function showSettings(settings) {
     return element('li', {}, time, button);
   }));
   if (!settings.backups.length) $('backups').append(element('li', { textContent: 'No backups yet' }));
+  if (settings.officeTools) {
+    const blocked = (settings.officeTools.unavailableAgents ?? []).map((name) => names[name] ?? name);
+    $('office-status').replaceChildren(
+      settings.officeTools.installed
+        ? `Installed. Agents can read these libraries to create .docx, .xlsx and .pptx files without internet.${blocked.length ? ` Not available in ${blocked.join(', ')} (Node.js could not start inside its sandbox).` : ''}`
+        : 'Not installed. To let agents create Word, Excel and PowerPoint files offline, run: ',
+      ...(settings.officeTools.installed ? [] : [element('code', { textContent: settings.officeTools.command })]),
+    );
+  }
 }
 
 /** Errors belong inside the dialog, which covers the page. */

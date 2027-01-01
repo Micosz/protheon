@@ -4,6 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { createCodex } from '../src/codex.ts';
+import { officeFolderName } from '../src/office.ts';
 import { startServer } from '../src/server.ts';
 import { client, testOptions } from './helper.ts';
 
@@ -13,10 +14,12 @@ const dataDir = join(root, `ข้อมูล }, \\ 'x'`);
 let server: Awaited<ReturnType<typeof startServer>> | undefined;
 try {
   mkdirSync(join(root, 'home'));
+  // Proves the sandbox check also verifies Office tools: readable, not writable, sibling unreadable, and Node.js runnable.
+  mkdirSync(join(dataDir, officeFolderName(), 'node_modules'), { recursive: true });
   const isolated = createCodex(dataDir);
   const status = await isolated.check();
   assert.ok(!status.problem || status.problem.code === 'agent_signed_out', status.problem?.message);
-  console.log(`ผ่าน: sandbox ของ ${status.version} รวมถึง path ที่มีช่องว่าง เครื่องหมายคำพูด และภาษาไทย`);
+  console.log(`ผ่าน: sandbox ของ ${status.version} รวมถึง path ที่มีช่องว่าง เครื่องหมายคำพูด ภาษาไทย และโฟลเดอร์ Office (officeOk=${status.officeOk})`);
 
   // Part 2 borrows a signed-in home. It never opens the files in it.
   const signedIn = process.env.SAMUT_TEST_CODEX_HOME ?? join(homedir(), 'Library/Application Support/Samut/codex-home');

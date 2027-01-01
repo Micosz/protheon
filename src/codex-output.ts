@@ -7,6 +7,7 @@ export type AgentOutput =
   | { type: 'tool'; payload: { id: string; name: string; target: string } }
   | { type: 'notice'; payload: { code: string; message: string } }
   | { type: 'usage'; payload: { inputTokens: number; cachedInputTokens: number; outputTokens: number } }
+  | { type: 'denials'; denials: { toolName: string; filePath?: string }[] }
   | { type: 'completed' }
   | { type: 'failed'; message: string };
 

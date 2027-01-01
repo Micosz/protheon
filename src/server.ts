@@ -1,8 +1,8 @@
-import { randomBytes, randomUUID } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync } from 'node:fs';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { join } from 'node:path';
+import { extname, join } from 'node:path';
 import { isUtf8 } from 'node:buffer';
 import { agentNames, type AgentModel, type AgentName, type Agents, type AgentStatus } from './agent.ts';
 import { createAttachments } from './attachments.ts';
@@ -13,16 +13,20 @@ import { openDb } from './db.ts';
 import { pickDefaultModel, readDefaultModels, saveDefaultModels, type DefaultModelScope } from './default-models.ts';
 import { AppError } from './errors.ts';
 import { exportChatMarkdown, exportDisposition } from './export.ts';
-import { fileExistsInside, listFiles, readFileInside } from './files.ts';
+import { fileExistsInside, listFiles, MAX_PDF, readFileInside } from './files.ts';
 import { forkChat } from './fork.ts';
 import { copyRepository, readRepository } from './github.ts';
 import { createLease } from './lease.ts';
 import { readLinks, savedLinks } from './links.ts';
+import { findOfficeTools } from './office.ts';
+import { createOfficePreviewer, MAX_OFFICE_PREVIEW, OFFICE_PREVIEW_EXTENSIONS, officePreviewPolicy, type OfficePreviewConverter } from './office-preview.ts';
 import { injectPickerScript } from './preview-picker.ts';
+import { expireStaleRequests, listChatRequests, readVerifiedApprovedFile, type FileRequestDetail } from './requests.ts';
 import { createRunner, type RunEvent } from './runner.ts';
 import { createScheduler, nextScheduleAt, scheduleColumns, type ScheduleRow } from './schedules.ts';
 import { listSkills } from './skills.ts';
 import { createSnapshots } from './snapshot.ts';
+import { webRequest, type ReadWebPage } from './web-page.ts';
 import { checkWorkspace, defaultForbidden, recheckWorkspace, type WorkspaceRules } from './workspace.ts';
 
 export type ServerOptions = {
@@ -39,6 +43,7 @@ export type ServerOptions = {
   copyTimeoutMs?: number;
   minFreeBytes?: number;
   copyCommand?: CopyCommand;
+  officePreviewConverter?: OfficePreviewConverter;
   reportBatchMs?: number;
   scheduleMs?: number;
   maxSnapshotFile?: number;
@@ -49,6 +54,7 @@ export type ServerOptions = {
   onListen?(loginUrl: string): void;
   /** Run initial agent sandbox checks after the server becomes ready, so the page opens immediately. */
   checkAgentsInBackground?: boolean;
+  readWebPage?: ReadWebPage;
   onRunEnd?(run: { chatId: string; title: string; status: string }): void;
 };
 
@@ -71,6 +77,8 @@ const headers = {
 };
 /** A page made by an agent. It gets an origin of its own, so it cannot use Protheon, and no way to load or send anything. */
 const previewPolicy = "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; base-uri 'none'; form-action 'none'; frame-ancestors 'self'";
+/** A PDF viewed beside the chat inside Protheon.app. WebKit refuses PDFs in a sandboxed iframe; CSP blocks scripts and network. */
+const pdfPolicy = "default-src 'none'; frame-ancestors 'self'";
 const looks: Record<string, string[]> = { theme: ['light', 'dark', 'auto'], sidebar: ['open', 'closed'], figure: ['cloud', 'grass'] }; // The first is the default.
 const files: Record<string, [string, string]> = {
   '/': ['index.html', 'text/html; charset=utf-8'],
@@ -145,6 +153,7 @@ function readOptions({ model, effort }: Record<string, unknown>) {
 export async function startServer(options: ServerOptions) {
   const db = openDb(options.dataDir);
   const backups = createBackups({ db, dataDir: options.dataDir, deviceName: options.deviceName, now: options.now });
+  const officePreview = createOfficePreviewer(options.officePreviewConverter);
   const lease = createLease(backups, options.leaseMs);
   const rules: WorkspaceRules = {
     home: options.home,
@@ -209,9 +218,11 @@ export async function startServer(options: ServerOptions) {
     copyTimeoutMs: options.copyTimeoutMs,
     minFreeBytes: options.minFreeBytes,
     copyCommand: options.copyCommand,
+    readWebPage: options.readWebPage,
     reportBatchMs: options.reportBatchMs,
     now: options.now,
     canWrite: () => lease.state().state !== 'locked' && lease.state().state !== 'choose',
+    officeAvailable: (name) => statuses[name]?.officeOk !== false,
     defaultModel: async (agentName: AgentName, scope: DefaultModelScope) => {
       const defaults = readDefaultModels(db);
       if (!defaults[scope][agentName]) return null;
@@ -376,6 +387,7 @@ export async function startServer(options: ServerOptions) {
       memoryProposals: db.all<{ id: string; runId: string; text: string; status: 'pending' | 'saved' | 'dismissed'; createdAt: number }>(
         'SELECT id, run_id AS runId, text, status, created_at AS createdAt FROM memory_proposals WHERE chat_id = ? ORDER BY rowid', id),
       tasks: chat.role === 'coordinator' ? listSubtasks(db, id) : [],
+      requests: listChatRequests(db, id, (options.now ?? Date.now)()),
       events,
       live: runner.live(id),
       latestEventId: db.get<{ seq: number }>("SELECT seq FROM sqlite_sequence WHERE name = 'run_events'")?.seq ?? 0,
@@ -391,7 +403,7 @@ export async function startServer(options: ServerOptions) {
 
     const always = ['POST status', 'PUT settings', 'PATCH settings', 'POST lease/:id', 'POST runs/:id/stop', 'POST projects/:id/stop'];
     const choosing = lease.state().state === 'choose' && route === 'POST backups/:id';
-    if (req.method !== 'GET' && !always.includes(route) && !choosing) lease.assertWritable();
+    if (req.method !== 'GET' && req.method !== 'HEAD' && !always.includes(route) && !choosing) lease.assertWritable();
 
     switch (route) {
       case 'GET status':
@@ -800,6 +812,12 @@ export async function startServer(options: ServerOptions) {
         const { replaces, queue } = body;
         if (replaces !== undefined && typeof replaces !== 'string') throw bad('That message is not valid');
         const agent = readAgent(body.agent);
+        const webUrl = webRequest(text);
+        if (webUrl !== undefined) {
+          const runId = await runner.send(chat.id, agent, readOptions(body),
+            { type: 'message', text, attachmentIds: body.attachmentIds ?? [], replaces, webUrl });
+          return reply(202, { runId });
+        }
         const result = await runner.enqueueOrSend(chat.id, agent, readOptions(body), { text, attachmentIds: body.attachmentIds ?? [], replaces, queue: Boolean(queue) });
         return reply(202, result);
       }
@@ -842,10 +860,40 @@ export async function startServer(options: ServerOptions) {
         if (type) return void res.writeHead(200, { 'Content-Type': type }).end(data);
         return reply(200, { text: isUtf8(data) && !data.includes(0) ? data.toString('utf8') : null });
       }
-      case 'GET chats/:id/preview': {
-        const { data } = await readFileInside(activeWorkspaceOf(findChat(id!)), url.searchParams.get('path'));
-        const body = isUtf8(data) && !data.includes(0) ? injectPickerScript(data.toString('utf8')) : data;
-        return void res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Content-Security-Policy': previewPolicy }).end(body);
+      case 'GET chats/:id/preview':
+      case 'HEAD chats/:id/preview': {
+        const previewPath = url.searchParams.get('path');
+        const ext = extname(previewPath ?? '').toLowerCase();
+        if (ext === '.html' || ext === '.htm') {
+          const { data } = await readFileInside(activeWorkspaceOf(findChat(id!)), previewPath);
+          const body = isUtf8(data) && !data.includes(0) ? injectPickerScript(data.toString('utf8')) : data;
+          res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Content-Security-Policy': previewPolicy });
+          return void (req.method === 'HEAD' ? res.end() : res.end(body));
+        }
+        if (ext === '.pdf') {
+          const { data } = await readFileInside(activeWorkspaceOf(findChat(id!)), previewPath, MAX_PDF);
+          if (data.length < 5 || data.subarray(0, 5).toString('latin1') !== '%PDF-') {
+            throw new AppError(415, 'unsupported_file', "This kind of file can't be shown here. Open it in Finder.");
+          }
+          res.writeHead(200, { 'Content-Type': 'application/pdf', 'Content-Security-Policy': pdfPolicy });
+          return void (req.method === 'HEAD' ? res.end() : res.end(data));
+        }
+        if (OFFICE_PREVIEW_EXTENSIONS.has(ext)) {
+          const workspace = activeWorkspaceOf(findChat(id!));
+          const { data } = await readFileInside(workspace, previewPath, MAX_OFFICE_PREVIEW);
+          const cacheKey = createHash('sha256').update(workspace).update('\0').update(previewPath ?? '').update('\0').update(data).digest('hex');
+          const abort = new AbortController();
+          const onClose = () => { if (!res.writableEnded) abort.abort(); };
+          req.on('close', onClose);
+          try {
+            const html = await officePreview.convert(ext, data, cacheKey, abort.signal);
+            res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Content-Security-Policy': officePreviewPolicy });
+            return void (req.method === 'HEAD' ? res.end() : res.end(html));
+          } finally {
+            req.off('close', onClose);
+          }
+        }
+        throw new AppError(415, 'unsupported_file', "This kind of file can't be shown here. Open it in Finder.");
       }
       case 'GET chats/:id/copy': {
         const chat = findChat(id!);
@@ -1053,6 +1101,101 @@ export async function startServer(options: ServerOptions) {
         const agent = readAgent(body.agent);
         return reply(202, { runId: await runner.send(run.chat_id, agent, readOptions(body), { type: 'retry', runId: id! }) });
       }
+      case 'POST runs/:id/requests': {
+        const body = await readJson(req);
+        if (!Array.isArray(body.allow) || body.allow.some((v: unknown) => typeof v !== 'string')) {
+          throw bad('Choose which items to allow');
+        }
+        const run = db.get<{ id: string; chatId: string; agent: AgentName; model: string | null; effort: string | null }>(
+          'SELECT id, chat_id AS chatId, agent, model, effort FROM runs WHERE id = ?', id!);
+        if (!run) throw new AppError(404, 'not_found', 'This task was not found');
+        const now = (options.now ?? Date.now)();
+        expireStaleRequests(db, now);
+        const rows = db.all<{ id: string; kind: 'file' | 'site'; target: string; detail: string; status: string }>(
+          'SELECT id, kind, target, detail, status FROM requests WHERE run_id = ? ORDER BY created_at, rowid', run.id);
+        if (!rows.length) throw new AppError(404, 'not_found', 'This request was not found');
+        if (rows.some((r) => r.status !== 'pending')) {
+          throw new AppError(409, 'already_answered', 'This request has already been answered or expired');
+        }
+        const byId = new Map(rows.map((r) => [r.id, r]));
+        const allowSet = new Set<string>();
+        for (const reqId of body.allow as string[]) {
+          if (!byId.has(reqId)) throw bad('That request item was not found');
+          allowSet.add(reqId);
+        }
+
+        if (allowSet.size === 0) {
+          db.run("UPDATE requests SET status = 'denied', answered_at = ? WHERE run_id = ? AND status = 'pending'", now, run.id);
+          return reply(200, { requests: listChatRequests(db, run.chatId, now).filter((r) => r.runId === run.id) });
+        }
+
+        const createdAttachments: string[] = [];
+        const allowedFiles: string[] = [];
+        const allowedSites: string[] = [];
+        const allowedIds: string[] = [];
+        const expiredIds: string[] = [];
+        const deniedIds: string[] = [];
+
+        try {
+          for (const row of rows) {
+            if (!allowSet.has(row.id)) {
+              deniedIds.push(row.id);
+              continue;
+            }
+            if (row.kind === 'file') {
+              const verified = readVerifiedApprovedFile(row.target, JSON.parse(row.detail) as FileRequestDetail, rules);
+              if (!verified) {
+                expiredIds.push(row.id);
+                continue;
+              }
+              const att = attachments.addBuffer(run.chatId, verified.name, verified.data);
+              createdAttachments.push(att.id);
+              allowedFiles.push(verified.name);
+              allowedIds.push(row.id);
+            } else {
+              allowedSites.push(row.target);
+              allowedIds.push(row.id);
+            }
+          }
+
+          if (!allowedIds.length) {
+            db.transaction(() => {
+              for (const rid of expiredIds) db.run("UPDATE requests SET status = 'expired', answered_at = ? WHERE id = ?", now, rid);
+              for (const rid of deniedIds) db.run("UPDATE requests SET status = 'denied', answered_at = ? WHERE id = ?", now, rid);
+            });
+            throw new AppError(409, 'request_expired', 'The file changed before it was allowed, so nothing was shared');
+          }
+
+          db.transaction(() => {
+            for (const rid of allowedIds) db.run("UPDATE requests SET status = 'allowed', answered_at = ? WHERE id = ?", now, rid);
+            for (const rid of expiredIds) db.run("UPDATE requests SET status = 'expired', answered_at = ? WHERE id = ?", now, rid);
+            for (const rid of deniedIds) db.run("UPDATE requests SET status = 'denied', answered_at = ? WHERE id = ?", now, rid);
+          });
+
+          const parts: string[] = [];
+          if (allowedFiles.length) parts.push(`The user allowed you to read ${allowedFiles.join(', ')}. A copy is attached.`);
+          if (allowedSites.length) parts.push(`The user allowed you to reach ${allowedSites.join(', ')} for this run.`);
+          parts.push('Continue.');
+          const prompt = parts.join(' ');
+          const runId = await runner.send(
+            run.chatId, run.agent, { model: run.model, effort: run.effort },
+            { type: 'message', text: prompt, attachmentIds: createdAttachments, allowedHosts: allowedSites },
+          );
+          return reply(202, { runId, requests: listChatRequests(db, run.chatId, now).filter((r) => r.runId === run.id) });
+        } catch (error) {
+          for (const attId of createdAttachments) {
+            try { attachments.remove(attId); } catch {}
+          }
+          if (allowedIds.length) {
+            db.transaction(() => {
+              for (const rid of [...allowedIds, ...expiredIds, ...deniedIds]) {
+                db.run("UPDATE requests SET status = 'pending', answered_at = NULL WHERE id = ?", rid);
+              }
+            });
+          }
+          throw error;
+        }
+      }
       case 'POST runs/:id/stop':
         if (!db.get('SELECT 1 FROM runs WHERE id = ?', id!)) throw new AppError(404, 'not_found', 'This task was not found');
         runner.stop(id!);
@@ -1100,8 +1243,17 @@ export async function startServer(options: ServerOptions) {
         await runner.restore(id!, undo);
         return reply(200, {});
       }
-      case 'GET settings':
-        return reply(200, { ...await backups.status(), defaultModels: readDefaultModels(db) });
+      case 'GET settings': {
+        const installed = Boolean(findOfficeTools(options.dataDir));
+        const unavailableAgents = installed
+          ? agentNames.filter((name) => statuses[name] && !statuses[name]!.problem && statuses[name]!.officeOk === false)
+          : [];
+        return reply(200, {
+          ...await backups.status(),
+          officeTools: { installed, command: 'npm run install-office', unavailableAgents },
+          defaultModels: readDefaultModels(db),
+        });
+      }
       case 'PUT settings': {
         const body = await readJson(req);
         if (typeof body.dailyBackup !== 'boolean') throw bad('That setting is not valid');
@@ -1174,7 +1326,7 @@ export async function startServer(options: ServerOptions) {
     }
     const cookies = (req.headers.cookie ?? '').split(/;\s*/);
     if (!cookies.includes(`samut_${port}=${session}`)) throw new AppError(401, 'no_session', 'Open Protheon again from Terminal');
-    if (req.method !== 'GET' && req.headers.origin !== origin) throw new AppError(403, 'bad_origin', 'The request came from another web page');
+    if (req.method !== 'GET' && req.method !== 'HEAD' && req.headers.origin !== origin) throw new AppError(403, 'bad_origin', 'The request came from another web page');
     if (!ready) throw new AppError(503, 'starting', 'Protheon is starting');
     if (!url.pathname.startsWith('/api/')) throw new AppError(404, 'not_found', 'This page was not found');
     await api(req, res, url);
