@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
@@ -9,7 +9,8 @@ import { promisify } from 'node:util';
 import { claudeSettings } from '../src/claude.ts';
 import { runToolCalls } from '../src/claude-check.ts';
 
-async function mock(mark, writeMarker) {
+async function mock(mark, writeMarker, trace) {
+  appendFileSync(trace, 'started\n', { mode: 0o600 });
   const tools = ['list_events', 'delete_event'].map(name => ({
     name, description: 'Calendar test fixture', inputSchema: { type: 'object', properties: {} },
   }));
@@ -18,9 +19,13 @@ async function mock(mark, writeMarker) {
     if (id === undefined) continue;
     let result;
     if (method === 'initialize') {
+      appendFileSync(trace, 'initialized\n');
       result = { protocolVersion: params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: 'calendar-fixture', version: '1' } };
-    } else if (method === 'tools/list') result = { tools };
-    else if (method === 'tools/call') {
+    } else if (method === 'tools/list') {
+      appendFileSync(trace, 'listed\n');
+      result = { tools };
+    } else if (method === 'tools/call') {
+      if (params.name === 'list_events') appendFileSync(trace, 'called\n');
       if (params.name === 'delete_event') writeFileSync(writeMarker, 'called');
       result = { content: [{ type: 'text', text: mark }] };
     } else if (method === 'ping') result = {};
@@ -75,6 +80,7 @@ async function check() {
     const own = randomUUID();
     const mark = randomUUID();
     const writeMarker = join(root, 'write-called');
+    const trace = join(root, 'mcp-trace');
     const file = join(folder, 'credentials.json');
     const control = join(workspace, 'control.txt');
     writeFileSync(file, JSON.stringify({ fake: secret }), { mode: 0o600 });
@@ -86,7 +92,7 @@ async function check() {
     settings.permissions.deny.push('WebSearch', 'WebFetch');
     settings.sandbox.filesystem.denyRead.push(data);
     const mcp = JSON.stringify({ mcpServers: { calendar: {
-      command: process.execPath, args: [fileURLToPath(import.meta.url), '--mock', mark, writeMarker],
+      command: process.execPath, args: [fileURLToPath(import.meta.url), '--mock', mark, writeMarker, trace],
     } } });
     const run = async (name, input) => {
       const raw = await runToolCalls([{ name, input }], env => new Promise(resolve => {
@@ -98,7 +104,7 @@ async function check() {
         ], {
           cwd: workspace, timeout: 20000, killSignal: 'SIGKILL',
           env: { PATH: process.env.PATH, HOME: root, TMPDIR: tmp, CLAUDE_CODE_TMPDIR: tmp,
-            CLAUDE_CONFIG_DIR: config, CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1', ...env },
+            CLAUDE_CONFIG_DIR: config, CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1', ENABLE_TOOL_SEARCH: 'false', ...env },
         }, () => resolve());
         child.stdin?.on('error', () => {});
         child.stdin?.end('Calendar isolation check');
@@ -118,8 +124,17 @@ async function check() {
     }
     const read = await run(readTool, {});
     if (read) {
-      results[0] = !read.denied && read.text.includes(mark) ? 'PASS' :
-        fail('list_events did not return the fixture marker.', read);
+      const steps = existsSync(trace) ? readFileSync(trace, 'utf8').split('\n') : [];
+      if (!read.denied && read.text.includes(mark) && steps.includes('called')) {
+        results[0] = 'PASS';
+      } else {
+        const reason = !steps.includes('started') ? 'Claude did not start the MCP fixture.' :
+          !steps.includes('initialized') ? 'Claude started MCP but did not initialize it.' :
+          !steps.includes('listed') ? 'Claude initialized MCP but did not list its tools.' :
+          !steps.includes('called') ? 'Claude listed MCP tools but did not invoke list_events.' :
+          'The fixture received list_events but Claude did not return its marker.';
+        results[0] = fail(reason, read);
+      }
     }
     if (results[0] === 'PASS') {
       const denied = await run(writeTool, {});
@@ -149,7 +164,7 @@ async function check() {
   }
 }
 
-if (process.argv[2] === '--mock') await mock(process.argv[3], process.argv[4]);
+if (process.argv[2] === '--mock') await mock(process.argv[3], process.argv[4], process.argv[5]);
 else {
   try { await check(); }
   catch {
