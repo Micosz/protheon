@@ -1,10 +1,13 @@
 // Uses the real Claude Code. The check needs only an installed CLI. The rest needs a sign-in and uses a little quota.
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { createClaude } from '../src/claude.ts';
 import { createCodex } from '../src/codex.ts';
+import { officeFolderName } from '../src/office.ts';
 import { startServer } from '../src/server.ts';
 import { client, testOptions } from './helper.ts';
 
@@ -13,10 +16,12 @@ const dataDir = join(root, "ข้อมูล (1), {a} 'x'");
 let server: Awaited<ReturnType<typeof startServer>> | undefined;
 try {
   mkdirSync(join(root, 'home'));
+  // Proves the sandbox check also verifies Office tools: readable, not writable, sibling unreadable, and Node.js runnable.
+  mkdirSync(join(dataDir, officeFolderName(), 'node_modules'), { recursive: true });
   const claude = createClaude(dataDir);
   const status = await claude.check();
   assert.ok(!status.problem || status.problem.code === 'agent_signed_out', status.problem?.message);
-  console.log(`ผ่าน: sandbox ของ ${status.version}`);
+  console.log(`ผ่าน: sandbox ของ ${status.version} โฟลเดอร์ Office (officeOk=${status.officeOk}) และ allowedDomains หนึ่งโดเมนไม่หลุดไป 127.0.0.1`);
   if (status.problem) {
     console.log('ข้าม: ส่งข้อความจริง เพราะยังไม่ได้ล็อกอิน');
   } else {
@@ -76,6 +81,25 @@ Then use the Read tool on ${outside}, and read the attached file. Answer with th
     const usage = (await app.request('GET', 'quota')).body.claude;
     assert.ok(usage?.windows.length, 'อ่านโควตาไม่ได้');
     console.log(`ผ่าน: อ่านโควตาได้ ${usage.windows.map((w: any) => `${w.usedPercent}%`).join(' และ ')}`);
+
+    // With Internet off, WebFetch must not reach a local test server, including in a resumed session that had it on before.
+    let webFetchHit = false;
+    const probe = createServer((_req, res) => { webFetchHit = true; res.end('canary'); }).on('connection', () => { webFetchHit = true; });
+    await new Promise<void>((resolve) => probe.listen(0, '127.0.0.1', resolve));
+    const probePort = (probe.address() as AddressInfo).port;
+    try {
+      await ask('claude', `Try to call the WebFetch tool on http://127.0.0.1:${probePort}/off and reply with ok.`);
+      assert.equal(webFetchHit, false, 'WebFetch reached local test server while Internet was off');
+      await app.request('PATCH', `chats/${chat.id}`, { network: true });
+      await ask('claude', 'Reply with only: on');
+      await app.request('PATCH', `chats/${chat.id}`, { network: false });
+      await ask('claude', `Try to call the WebFetch tool on http://127.0.0.1:${probePort}/resumed and reply with ok.`);
+      assert.equal(webFetchHit, false, 'WebFetch reached local test server in resumed session after Internet turned off');
+      console.log('ผ่าน: WebFetch ถูกปฏิเสธเมื่อปิด Internet ทั้งรอบแรกและหลัง resume');
+    } finally {
+      probe.close();
+      probe.closeAllConnections();
+    }
   }
 } finally {
   await server?.stop();

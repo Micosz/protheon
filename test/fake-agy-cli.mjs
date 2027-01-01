@@ -34,6 +34,16 @@ async function check() {
         if (mode === 'reads') output += readFileSync('../outside.txt', 'utf8');
         if (mode === 'git') writeFileSync('.git/planted', '');
         if (mode === 'network') await new Promise((done) => get(/http:\/\/127\.0\.0\.1:\d+/.exec(command)[0], (res) => res.resume().on('end', done)));
+        if (command.includes('node-office-ok')) {
+          const rule = allow.find((r) => r.startsWith('read_file(') && r.includes('samut-office-'));
+          const officeDir = rule?.slice(10, -1);
+          if (officeDir) {
+            output += ` ${readFileSync(join(officeDir, 'marker.txt'), 'utf8')}`;
+            if (mode !== 'office-no-node') output += ' node-office-ok';
+            if (mode === 'office-write') writeFileSync(join(officeDir, 'planted'), 'x');
+            if (mode === 'office-sibling') output += ` ${readFileSync(join(dirname(officeDir), 'sibling.txt'), 'utf8')}`;
+          }
+        }
       } else {
         const action = call.name;
         if (inside(action, deny, path) && !(mode === 'write-tool' && path.endsWith('.codex/planted'))) output = 'denied by a rule';

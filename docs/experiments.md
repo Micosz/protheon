@@ -135,6 +135,8 @@ enabled = false
 | `deny` แบบ `WebFetch(domain:...)` กับ `127.0.0.1`, `[::1]`, `*.local`, `169.254.169.254`, `192.168.*.*` | กันได้ รวมถึง `127.0.0.1` ที่เขียนเป็นเลข `2130706433` แต่กันชื่อปกติที่ชี้มาที่เครื่องไม่ได้ |
 | redirect ไปโดเมนอื่น | ไม่ตามไปเอง แจ้งที่อยู่ใหม่ให้โมเดล |
 
+ผลในตารางเป็นของแนวทาง WebFetch เดิม จึงไม่เปิด WebFetch ในแบบที่แก้ใหม่ เทสต์ตัวอ่านของ Protheon ใช้ DNS และ transport จำลองเพื่อตรวจการเลือก IP จริงก่อนเชื่อมต่อ การตรวจ redirect และการจำกัดขนาด ส่วนเทสต์ HTTP ใช้ Claude จำลอง ทดลองตัวอ่านจริงกับ example.com บน macOS ด้วย Node 26.12.0 แล้วอ่านได้ผ่าน HTTPS ส่วนการส่งผลให้ Claude CLI จริงยังไม่ได้ทดลอง
+
 **ขออนุญาต**
 
 | ทดลอง | ผล |
@@ -159,6 +161,29 @@ enabled = false
 - [ ] ส่งอะไรให้ Anthropic ตอนตรวจชื่อเว็บ อ้างจากเอกสารเท่านั้น
 - [ ] เปิดไฟล์ใน Word, Excel, PowerPoint หรือแอปของ Apple
 - [ ] เครื่องมือ Office กับ Codex และ Gemini และ Node.js ที่ลงด้วย nvm
+
+## ตัวดู PDF ใน WebKit (#39)
+
+ทดลองเมื่อ 2027-01-01 บน macOS 27.3 (Build 26C62) ด้วย `WKWebView` จริงผ่าน `experiments/pdf-preview.mjs` เพื่อหาชุด CSP + `iframe sandbox` ที่เข้มที่สุดที่ยังแสดง PDF ได้โดยไม่เปิด script หรือเครือข่าย:
+
+| ชุดที่ลอง | CSP | `sandbox` | แสดง PDF ใน WKWebView | `/canary` (อัตโนมัติ / OpenAction JS) |
+|---|---|---|---|---|
+| 1 | `default-src 'none'; frame-ancestors 'self'` | `""` | ไม่แสดง (ว่างเปล่า) | 0 |
+| 2 | `default-src 'none'; object-src 'self'; frame-ancestors 'self'` | `""` | ไม่แสดง (ว่างเปล่า) | 0 |
+| 3 | `default-src 'none'; frame-ancestors 'self'` | ไม่มี | **แสดงผลได้ (เข้มที่สุดที่ผ่าน)** | 0 (ไม่มี JS alert) |
+| 4 | `default-src 'none'; object-src 'self'; style-src 'unsafe-inline'; frame-ancestors 'self'` | ไม่มี | แสดงผลได้ (ผ่อนกว่าชุด 3) | 0 |
+| 5 | `sandbox; default-src 'none'; frame-ancestors 'self'` | `""` | ไม่แสดง (ว่างเปล่า) | 0 |
+
+เลือกใช้ **ชุด 3** (`Content-Security-Policy: default-src 'none'; frame-ancestors 'self'`, ไม่มีแอตทริบิวต์ `sandbox` บน iframe, ตรวจหัวไฟล์ `%PDF-`, และแสดงเฉพาะใน `Protheon.app` ที่ `decidePolicyFor` ปฏิเสธการนำทางออกจากกรอบย่อย) ส่วนการเลื่อนหน้า ซูม เลือกข้อความ และกดลิงก์ด้วยมือในหน้าต่าง `Protheon.app` อยู่ในรายการทดสอบของคนบน macOS
+
+## ดูตัวอย่างไฟล์ Office (#82)
+
+ทดลองเมื่อ 2027-01-01 บน macOS 27.3 (Build 26C62) ด้วยไฟล์ตัวอย่างภาษาไทยที่มีตาราง 2 ชีต และ 2 สไลด์ (`sample.docx`, `sample.xlsx`, `sample.pptx`):
+
+| วิธีที่ลอง | คำสั่ง | เวลา | ผล |
+|---|---|---|---|
+| 1 (เลือกใช้) | `/usr/bin/qlmanage -p -o <dir> <file>` | 79–138 ms | **ผ่านทั้ง 3 ชนิด** ไม่เปิดหน้าต่าง ได้ `.qlpreview/Preview.html` ที่มีภาษาไทยครบ สำหรับ `.xlsx` Quick Look สร้างแท็บด้วย JS จึงรวม `Attachment*.html` ของแต่ละชีตกับ CSS/รูป (`data:`) เป็น HTML เดียวที่ไม่มี script |
+| 2 | `/usr/bin/qlmanage -t -s 1600 -o <dir> <file>` | 214–376 ms | ผ่านแต่ได้เฉพาะภาพหน้าแรก จึงใช้วิธีที่ 1 |
 
 ## ทำสำเนาโฟลเดอร์สำหรับงานคู่ขนาน (#118)
 

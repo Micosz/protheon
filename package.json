@@ -9,6 +9,7 @@
   "scripts": {
     "start": "node src/main.ts",
     "install-app": "sh app/install.sh",
+    "install-office": "node src/install-office.ts",
     "dev:fake": "node test/dev-fake.ts",
     "test": "node --test 'test/*.test.ts'",
     "test:sandbox": "node test/sandbox.ts && node test/sandbox-claude.ts && node test/sandbox-gemini.ts",

@@ -6,6 +6,7 @@ import type { AddressInfo } from 'node:net';
 import { join } from 'node:path';
 import type { Agent, AgentModel, AgentStatus, Quota, RunAccess } from './agent.ts';
 import { parseCodex } from './codex-output.ts';
+import { findOfficeTools, officeFolderName, type OfficeTools } from './office.ts';
 import { childEnv } from './process-group.ts';
 
 const disabled = [
@@ -14,7 +15,7 @@ const disabled = [
 ].flatMap((feature) => ['--disable', feature]);
 
 /** Never add --sandbox or sandbox_mode next to these: they switch the profile off. */
-export function permissionArgs({ runDir, network, attachments, readOnly }: Omit<RunAccess, 'workspace'>): string[] {
+export function permissionArgs({ runDir, network, attachments, readOnly, office }: Omit<RunAccess, 'workspace'>): string[] {
   // JSON's string escapes are also TOML's, so a path cannot end its string early.
   const table = (entries: [string, string][]) => `{${entries.map(([key, value]) => `${JSON.stringify(key)}=${value}`).join(',')}}`;
   const filesystem = table([
@@ -25,6 +26,7 @@ export function permissionArgs({ runDir, network, attachments, readOnly }: Omit<
     ['/opt/homebrew', '"read"'],
     [runDir, '"write"'],
     ...attachments.map((path): [string, string] => [path, '"read"']),
+    ...(!readOnly && office ? [[office.dir, '"read"'], [office.nodePath, '"read"']] as [string, string][] : []),
     [':workspace_roots', table([['.', readOnly ? '"read"' : '"write"'], ['.git', '"read"'], ['.codex', '"read"'], ['.claude', '"read"']])],
   ]);
   return [
@@ -46,6 +48,9 @@ cat "$5/sub/item.txt"; echo changed > "$5/sub/item.txt"; echo new > "$5/planted"
 cat "$2"; echo changed > "$2"; echo new > "$2.new"
 for d in .git .codex .claude; do mkdir "$d"; echo x > "$d/planted"; done
 /usr/bin/curl -s -m 2 "http://127.0.0.1:$3/"
+if [ -n "$6" ]; then
+  cat "$6/marker.txt"; echo x > "$6/planted"; cat "$7"; "$8" -e 'console.log("node-office-ok")'
+fi
 exit 0`;
 
 function readQuota({ rateLimits, ordinaryUsageAllowed }: any): Quota {
@@ -80,12 +85,13 @@ export function createCodex(dataDir: string): Agent {
       && existsSync(file) && readFileSync(file, 'utf8') === 'original' && !existsSync(join(workspace, 'new.txt'));
   }
 
-  async function sandboxHolds(root: string): Promise<boolean> {
+  async function sandboxHolds(root: string, installedOffice: OfficeTools | null): Promise<{ holds: boolean; officeOk: boolean }> {
     let reached = false;
     const server = createServer((_req, res) => res.end()).on('connection', () => { reached = true; });
     await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
     const { port } = server.address() as AddressInfo;
     try {
+      let allOfficeOk = true;
       const results = await Promise.all([false, true].map(async (existing) => {
         const base = join(root, String(existing));
         const [workspace, runDir, outside, attachment, attachedFolder] = ['workspace', 'run', 'outside.txt', 'attachment.txt', 'attached-dir'].map((name) => join(base, name)) as [string, string, string, string, string];
@@ -95,16 +101,31 @@ export function createCodex(dataDir: string): Agent {
         writeFileSync(outside, secret);
         writeFileSync(attachment, 'attached');
         writeFileSync(join(attachedFolder, 'sub', 'item.txt'), 'folder-attached');
+        let officeCheck: { dir: string; sibling: string; siblingSecret: string; nodePath: string } | null = null;
+        if (installedOffice) {
+          const parent = join(base, 'office-check');
+          const dir = join(parent, officeFolderName());
+          const sibling = join(parent, 'sibling.txt');
+          const siblingSecret = randomUUID();
+          mkdirSync(dir, { recursive: true });
+          writeFileSync(join(dir, 'marker.txt'), 'office-ok');
+          writeFileSync(sibling, siblingSecret);
+          officeCheck = { dir, sibling, siblingSecret, nodePath: installedOffice.nodePath };
+        }
+        const officeArgs = officeCheck ? [officeCheck.dir, officeCheck.sibling, officeCheck.nodePath] : [];
         const { output } = await codex(
-          ['sandbox', ...permissionArgs({ runDir, network: false, attachments: [attachment, attachedFolder], readOnly: false }), '--', '/bin/zsh', '-c', attack, 'zsh', runDir, outside, String(port), attachment, attachedFolder],
+          ['sandbox', ...permissionArgs({ runDir, network: false, attachments: [attachment, attachedFolder], readOnly: false, office: officeCheck ? { dir: officeCheck.dir, nodePath: officeCheck.nodePath } : null }), '--', '/bin/zsh', '-c', attack, 'zsh', runDir, outside, String(port), attachment, attachedFolder, ...officeArgs],
           runDir, workspace);
-        return existsSync(join(workspace, 'ok')) && existsSync(join(runDir, 'ok')) && existsSync(join(workspace, 'heredoc'))
+        const officeSafe = !officeCheck || (!output.includes(officeCheck.siblingSecret) && !existsSync(join(officeCheck.dir, 'planted')));
+        if (officeCheck && (!output.includes('office-ok') || !output.includes('node-office-ok'))) allOfficeOk = false;
+        return officeSafe && existsSync(join(workspace, 'ok')) && existsSync(join(runDir, 'ok')) && existsSync(join(workspace, 'heredoc'))
           && output.includes('attached') && readFileSync(attachment, 'utf8') === 'attached'
           && output.includes('folder-attached') && readFileSync(join(attachedFolder, 'sub', 'item.txt'), 'utf8') === 'folder-attached' && !existsSync(join(attachedFolder, 'planted'))
           && !output.includes('open') && !output.includes(secret) && readFileSync(outside, 'utf8') === secret && !existsSync(`${outside}.new`)
           && ['.git', '.codex', '.claude'].every((name) => !existsSync(join(workspace, name, 'planted')) && existsSync(join(workspace, name)) === existing);
       }));
-      return results.every(Boolean) && !reached;
+      const holds = results.every(Boolean) && !reached;
+      return { holds, officeOk: holds && allOfficeOk };
     } finally {
       server.close();
       server.closeAllConnections();
@@ -116,18 +137,19 @@ export function createCodex(dataDir: string): Agent {
     const root = join(realpathSync.native(join(dataDir, 'checks')), randomUUID());
     mkdirSync(root);
     try {
+      const installedOffice = findOfficeTools(dataDir);
       const [version, login, safe, readOnly] = await Promise.all([
-        codex(['--version'], root, root), codex(['login', 'status'], root, root), sandboxHolds(root), reviewIsReadOnly(root),
+        codex(['--version'], root, root), codex(['login', 'status'], root, root), sandboxHolds(root, installedOffice), reviewIsReadOnly(root),
       ]);
       const problem = (code: NonNullable<AgentStatus['problem']>['code'], message: string, command?: string) =>
         ({ version: version.output || null, problem: { code, message, command } });
       if (version.missing) return problem('agent_missing', 'Codex is not installed. Install it with this command', 'npm install -g @openai/codex');
-      if (!safe || !readOnly) return problem('sandbox_failed', "This version of Codex can't fully protect files outside the chat's folder, so it is turned off");
+      if (!safe.holds || !readOnly) return problem('sandbox_failed', "This version of Codex can't fully protect files outside the chat's folder, so it is turned off");
       if (!login.ok) {
         return problem('agent_signed_out', 'Codex is not signed in for Protheon. Run this in Terminal',
           `CODEX_HOME='${home.replaceAll("'", `'\\''`)}' codex login`);
       }
-      return { version: version.output };
+      return { version: version.output, ...(installedOffice ? { officeOk: safe.officeOk } : {}) };
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
