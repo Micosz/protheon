@@ -39,8 +39,10 @@
         <button id="check-again" type="button">Check again</button>
       </section>
       <div id="quota" aria-label="Usage"></div>
-      <button id="open-memory" type="button"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M5 4.5h10v11H5zM7.5 8h5M7.5 11.5h3.5"/></svg>Memory</button>
-      <button id="open-settings" type="button"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 6h7M14 6h3M3 14h3M10 14h7M12 4v4M8 12v4"/></svg>Settings</button>
+      <footer>
+        <button id="open-memory" type="button"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M5 4.5h10v11H5zM7.5 8h5M7.5 11.5h3.5"/></svg>Memory</button>
+        <button id="open-settings" type="button"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 6h7M14 6h3M3 14h3M10 14h7M12 4v4M8 12v4"/></svg>Settings</button>
+      </footer>
     </nav>
 
     <div id="edge"></div>
@@ -147,7 +149,7 @@
           <button id="attach-folder" class="icon" type="button" aria-label="Attach folder" title="Attach folder"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M2.5 5h5l1.5 2h8.5v8.5h-15zM10 9.5v4M8 11.5h4"/></svg></button>
           <input id="folder-files" type="file" webkitdirectory multiple hidden>
           <button id="folder" class="chip" type="button"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M2.500 5h5l1.500 2h8.500v8.500h-15z"/></svg><span id="folder-name"></span></button>
-          <label class="chip" title="Let commands that the agent runs use the internet"><input id="network" class="unseen" type="checkbox"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 17a7 7 0 1 0 0-14 7 7 0 0 0 0 14zM3 10h14M10 3c4.500 4.500 4.500 9.500 0 14M10 3c-4.500 4.500-4.500 9.500 0 14"/></svg>Internet</label>
+          <label class="chip" title="Let the agent read web pages and let its commands use the internet. The agent may send what it reads in this folder."><input id="network" class="unseen" type="checkbox"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 17a7 7 0 1 0 0-14 7 7 0 0 0 0 14zM3 10h14M10 3c4.500 4.500 4.500 9.500 0 14M10 3c-4.500 4.500-4.500 9.500 0 14"/></svg>Internet</label>
           <span class="space"></span>
           <button id="tune" class="chip" type="button" popovertarget="tuner" title="Model and effort"><span id="tuned"></span><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M6 11.500l4-4 4 4"/></svg></button>
           <fieldset id="agents"><legend class="unseen">Send to</legend></fieldset>
@@ -250,6 +252,11 @@
         <label><input type="radio" name="theme" value="dark"> Night</label>
         <label><input type="radio" name="theme" value="auto"> Same as this computer</label>
       </fieldset>
+      <fieldset id="figure">
+        <legend>Codex figure</legend>
+        <label><input type="radio" name="figure" value="cloud"> Cloud</label>
+        <label><input type="radio" name="figure" value="grass"> Grass flower</label>
+      </fieldset>
       <h3>Backups</h3>
       <label for="backup-folder">Backup folder</label>
       <div class="pick"><input id="backup-folder" autocomplete="off" spellcheck="false" aria-describedby="backup-help"><button type="button" data-pick="backup-folder" hidden>Choose…</button></div>
@@ -261,6 +268,8 @@
       <div class="actions"><button id="settings-close" type="button">Close</button><button id="backup-now" type="button">Back up now</button><button type="submit">Save</button></div>
       <h3 id="backups-title">Saved backups</h3>
       <ul id="backups" aria-labelledby="backups-title"></ul>
+      <h3>Word, Excel and PowerPoint tools</h3>
+      <p id="office-status" class="notice"></p>
     </form>
   </dialog>
 

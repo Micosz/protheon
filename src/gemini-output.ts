@@ -1,6 +1,6 @@
 import { MAX_OUTPUT, type AgentOutput } from './codex-output.ts';
 
-const tools: Record<string, string> = { read_file: 'Read', write_file: 'Write', edit_file: 'Edit', search_web: 'WebSearch' };
+const tools: Record<string, string> = { read_file: 'Read', write_file: 'Write', edit_file: 'Edit', search_web: 'WebSearch', read_url: 'WebFetch' };
 const refused: Record<string, string> = { read_file: "read a file outside this chat's folder", write_file: "change a file outside this chat's folder" };
 
 export function createGeminiParser() {
@@ -39,7 +39,7 @@ export function createGeminiParser() {
     if (ended) open.delete(id); else open.set(id, '');
     const { parameters, output, error } = step.tool_info ?? {};
     if (step.tool_name !== 'run_command') {
-      return first ? [{ type: 'tool', payload: { id, name: tools[step.tool_name] ?? String(step.tool_name), target: String(parameters?.Path ?? parameters?.query ?? '').slice(0, 1000) } }] : [];
+      return first ? [{ type: 'tool', payload: { id, name: tools[step.tool_name] ?? String(step.tool_name), target: String(parameters?.url ?? parameters?.Url ?? parameters?.URL ?? parameters?.Path ?? parameters?.query ?? '').slice(0, 1000) } }] : [];
     }
     const payload = { id, command: String(parameters?.CommandLine) };
     if (!ended) return first ? [{ type: 'command', payload }] : [];

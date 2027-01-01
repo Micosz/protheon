@@ -12,7 +12,8 @@ let models = {}; // What each agent offers. Empty until its CLI has answered.
 const chosen = { claude: { model: '', effort: '' }, codex: { model: '', effort: '' }, gemini: { model: '', effort: '' } };
 const efforts = { low: 'Low', medium: 'Medium', high: 'High', xhigh: 'Extra', max: 'Max' };
 const tools = {
-  Read: ['Reading', 'Read'], Glob: ['Finding files', 'Found files'], Grep: ['Searching in files', 'Searched files for'], WebSearch: ['Searching the web', 'Searched the web for'],
+  Read: ['Reading', 'Read'], Glob: ['Finding files', 'Found files'], Grep: ['Searching in files', 'Searched files for'],
+  WebSearch: ['Searching the web', 'Searched the web for'], WebFetch: ['Reading a web page', 'Read'],
   Edit: ['Editing', 'Edited'], Write: ['Writing a file', 'Wrote'], NotebookEdit: ['Editing', 'Edited'],
 };
 const native = window.webkit?.messageHandlers?.samut; // Only inside Protheon.app.
@@ -501,9 +502,11 @@ const atEnd = () => $('log').scrollHeight - $('log').scrollTop - $('log').client
 const follows = () => atEnd() && !found.length; // Someone who looks for words is reading, so new text must not move the page.
 
 let figures; // Made with the first answer. Null where they can't be drawn, and then the name is written.
+let codexFigure = 'codex';
+const figureOf = (agent) => agent === 'codex' ? codexFigure : agent;
 function speaker(run, label) {
   if (figures === undefined) figures = createFigures();
-  const figure = figures?.(run.agent, active(run));
+  const figure = figures?.(figureOf(run.agent), active(run));
   if (figure) {
     figure.title = names[run.agent];
     // Only the first answer of each agent gets the large one.
@@ -1035,12 +1038,12 @@ function drawComposer() {
 }
 
 function drawPickers() {
-  const available = agents.filter((item) => item.available);
-  if (!available.some(({ name }) => name === agent) && available.length) agent = available[0].name;
-  $('agents').replaceChildren($('agents').querySelector('legend'), ...agents.map(({ name, available: ready, problem }) => {
-    const input = element('input', { type: 'radio', name: 'agent', value: name, className: 'unseen', checked: name === agent, disabled: !ready });
+  const usable = agents.filter((item) => item.available || item.checking);
+  if (!usable.some(({ name }) => name === agent) && usable.length) agent = usable[0].name;
+  $('agents').replaceChildren($('agents').querySelector('legend'), ...agents.map(({ name, available: ready, checking, problem }) => {
+    const input = element('input', { type: 'radio', name: 'agent', value: name, className: 'unseen', checked: name === agent, disabled: !ready && !checking });
     input.addEventListener('change', () => { agent = name; drawPickers(); });
-    return element('label', { className: name, title: problem?.message ?? '' }, input, names[name]);
+    return element('label', { className: name, title: checking ? 'Checking…' : problem?.message ?? '' }, input, names[name]);
   }));
   drawTuner();
   drawLimit();
@@ -1195,8 +1198,8 @@ function openApp() {
   const timer = setInterval(() => {
     const dt = (performance.now() - last) / 1000;
     last = performance.now();
-    if (ready < 0.7) ready += (0.7 - ready) * (1 - Math.exp(-dt / 0.75)); // Nobody knows how long the agents need, so it slows down.
-    const pace = shown < 0.7 ? 0.85 : 1.35;
+    if (ready < 0.7) ready += (0.7 - ready) * (1 - Math.exp(-dt / 0.25));
+    const pace = shown < 0.7 ? 0.28 : 0.42;
     shown = calm.matches || hurry ? ready : Math.min(ready, shown + dt / pace);
     $('loading').firstElementChild.textContent = String(Math.floor(shown * 99)).padStart(2, '0');
     $('loading').ariaValueNow = Math.floor(shown * 100);
@@ -1216,7 +1219,7 @@ function openApp() {
     leave() {
       stop();
       document.body.classList.remove('entering');
-      setTimeout(() => { document.body.classList.remove('wide'); $('loading').hidden = true; }, calm.matches ? 0 : 1700);
+      setTimeout(() => { document.body.classList.remove('wide'); $('loading').hidden = true; }, calm.matches ? 0 : 900);
     },
   };
 }
@@ -1308,7 +1311,7 @@ function drawWork() {
   if (figures && castKey !== workCastKey) {
     workCastKey = castKey;
     $('work-cast').replaceChildren(...['claude', 'codex', 'gemini'].flatMap((name) => {
-      const node = figures(name, busyAgents.has(name));
+      const node = figures(figureOf(name), busyAgents.has(name));
       if (!node) return [];
       node.title = names[name];
       return [node];
@@ -1712,6 +1715,10 @@ function listen(after) {
   stream = new EventSource(after === null ? '/api/events' : `/api/events?after=${after}`);
   stream.onmessage = guard(async ({ data }) => {
     const event = JSON.parse(data);
+    if (event.type === 'agents') {
+      applyAgentUpdate(event.payload);
+      return;
+    }
     if (event.chatId !== current?.chat.id) {
       if (event.type === 'status') {
         await loadChats();
@@ -2614,7 +2621,8 @@ const resetLabel = (time) => {
   const date = new Date(time);
   const now = new Date();
   const sameDay = date.getFullYear() === now.getFullYear() && date.getMonth() === now.getMonth() && date.getDate() === now.getDate();
-  return `Resets ${date.toLocaleString('en-GB', sameDay ? { timeStyle: 'short' } : { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}`;
+  const day = sameDay ? '' : `${date.toLocaleDateString('en-GB', { day: 'numeric', month: 'short' })} `; // Joined here: Safari puts a wide "at" between them.
+  return day + date.toLocaleTimeString('en-GB', { timeStyle: 'short' });
 };
 async function loadModels() {
   models = await api('GET', 'models');
@@ -2626,7 +2634,8 @@ async function showQuota() {
   quotaReadAt = Date.now();
   quotas = await api('GET', 'quota');
   drawLimit();
-  $('quota').replaceChildren(...agents.filter((item) => item.available).map(({ name }) => {
+  $('quota').replaceChildren(...agents.filter((item) => item.available || item.checking).map(({ name, checking }) => {
+    if (checking) return element('section', { className: name }, element('h2', { textContent: names[name] }), element('p', { textContent: 'Checking…' }));
     const windows = quotas[name]?.windows ?? [];
     return element('section', { className: name }, element('h2', { textContent: names[name] }),
       ...windows.map(({ minutes, usedPercent, resetsAt }) => {
@@ -2635,8 +2644,8 @@ async function showQuota() {
         return element('p', { title: resetsAt ? `Resets ${when(resetsAt)}` : '' },
           element('span', { textContent: span(minutes) }),
           meter,
-          element('span', { className: 'pct', textContent: `${percent}%` }),
-          ...(resetsAt ? [element('small', { className: 'reset', textContent: resetLabel(resetsAt) })] : []));
+          element('span', { className: percent >= 80 ? 'pct high' : 'pct', textContent: `${percent}%` }),
+          ...(resetsAt ? [element('small', { className: 'reset' }, element('span', { className: 'unseen', textContent: 'Resets ' }), resetLabel(resetsAt))] : []));
       }),
       ...(windows.length ? [] : [element('p', { textContent: 'Usage unknown' })]));
   }));
@@ -2704,6 +2713,18 @@ function setTheme(value = theme) {
 dusk.addEventListener('change', () => setTheme());
 $('theme').addEventListener('change', guard(async (event) => setTheme((await api('PATCH', 'settings', { theme: event.target.value })).theme)));
 
+function setFigure(value) {
+  const old = codexFigure;
+  codexFigure = value === 'grass' ? 'grass' : 'codex';
+  for (const input of $('figure').querySelectorAll('input')) input.checked = input.value === value;
+  if (old === codexFigure) return;
+  for (const node of document.querySelectorAll(`.figure[data-name=${old}]`)) {
+    const next = figures(codexFigure, node.dataset.busy === 'true');
+    if (next) node.replaceWith(Object.assign(next, { className: node.className, title: node.title }));
+  }
+}
+$('figure').addEventListener('change', guard(async (event) => setFigure((await api('PATCH', 'settings', { figure: event.target.value })).figure)));
+
 function showSettings(settings) {
   $('backup-folder').value = settings.backupFolder ?? '';
   $('daily').checked = settings.dailyBackup;
@@ -2720,6 +2741,15 @@ function showSettings(settings) {
     return element('li', {}, time, button);
   }));
   if (!settings.backups.length) $('backups').append(element('li', { textContent: 'No backups yet' }));
+  if (settings.officeTools) {
+    const blocked = (settings.officeTools.unavailableAgents ?? []).map((name) => names[name] ?? name);
+    $('office-status').replaceChildren(
+      settings.officeTools.installed
+        ? `Installed. Agents can read these libraries to create .docx, .xlsx and .pptx files without internet.${blocked.length ? ` Not available in ${blocked.join(', ')} (Node.js could not start inside its sandbox).` : ''}`
+        : 'Not installed. To let agents create Word, Excel and PowerPoint files offline, run: ',
+      ...(settings.officeTools.installed ? [] : [element('code', { textContent: settings.officeTools.command })]),
+    );
+  }
 }
 
 /** Errors belong inside the dialog, which covers the page. */
@@ -2916,6 +2946,29 @@ $('check-again').addEventListener('click', guard(async () => {
   }
 }));
 
+function applyAgentUpdate(status) {
+  const readyAgents = showAgents(status);
+  guardQuietly(showQuota)();
+  guardQuietly(loadModels)();
+  if (!agents.some((item) => item.checking) && !readyAgents.length) {
+    showProblem('No agent is ready yet. The bottom of the sidebar says what to do');
+  } else if (readyAgents.length) {
+    showProblem('');
+  }
+}
+
+async function waitForBackgroundChecks() {
+  while (agents.some((item) => item.checking)) {
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    if (!agents.some((item) => item.checking)) break;
+    try {
+      applyAgentUpdate(await api('GET', 'status'));
+    } catch {
+      break;
+    }
+  }
+}
+
 if (native) {
   document.documentElement.classList.add('native');
   $('workspace-help').textContent = 'Leave this empty and Protheon makes a new folder in ~/Samut.';
@@ -2929,15 +2982,17 @@ await guard(async () => {
   }
   let available;
   try {
-    opening?.step(0.1, 'Checking Claude, Codex and Gemini');
+    opening?.step(0.25, 'Loading Protheon');
     const status = await whenReady();
     setTheme(status.theme);
+    setFigure(status.figure);
     document.body.classList.toggle('nav-closed', status.sidebar === 'closed');
     available = showAgents(status);
-    guard(showQuota)();
-    guardQuietly(loadModels)();
-    opening?.step(0.85, 'Fetching your chats');
-    await loadChats();
+    opening?.step(0.65, 'Loading your chats');
+    await Promise.all([
+      loadChats(),
+      Promise.race([document.fonts?.ready ?? Promise.resolve(), new Promise((resolve) => setTimeout(resolve, 350))]),
+    ]);
     await opening?.step(1, 'Ready');
     $('app').hidden = false;
     const wanted = chats.find((chat) => `#${chat.id}` === location.hash);
@@ -2945,6 +3000,9 @@ await guard(async () => {
   } finally {
     opening?.leave();
   }
-  if (!available.length) showProblem('No agent is ready yet. The bottom of the sidebar says what to do');
+  guardQuietly(showQuota)();
+  guardQuietly(loadModels)();
+  if (agents.some((item) => item.checking)) void waitForBackgroundChecks();
+  else if (!available.length) showProblem('No agent is ready yet. The bottom of the sidebar says what to do');
   await native?.postMessage({ do: 'ready' });
 })();

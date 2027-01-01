@@ -10,6 +10,7 @@ import type { Db } from './db.ts';
 import { AppError } from './errors.ts';
 import { buildPrompt } from './history.ts';
 import { copyLinks } from './links.ts';
+import { findOfficeTools, officePrompt } from './office.ts';
 import { childEnv, killTree, signalGroup, startTime, stopLeftover } from './process-group.ts';
 import { isExtraUsageNotice, quotaLimitReason } from './quota-guard.ts';
 import { useSkills } from './skills.ts';
@@ -98,6 +99,7 @@ export function createRunner(options: {
   reportBatchMs?: number;
   now?: () => number;
   canWrite?: () => boolean;
+  officeAvailable?: (agent: AgentName) => boolean;
   onEvent(event: RunEvent): void;
   onEnd?(run: { chatId: string; status: string }): void;
 }) {
@@ -787,7 +789,10 @@ export function createRunner(options: {
     const { prompt_seq } = db.get<{ prompt_seq: number | null }>('SELECT prompt_seq FROM runs WHERE id = ?', runId)!;
     const attachmentItems = prompt_seq === null ? [] : options.attachments.items(chatId, prompt_seq);
     const attachments = attachmentItems.map((item) => item.path);
-    const { file, args, env, cleanUp, input } = agent.command({ sessionId: resumed, workspace: job.workspace, runDir, network: Boolean(readChat(chatId)!.network), attachments, model: job.model, effort: job.effort, readOnly: job.readOnly });
+    const office = job.kind === 'chat' && !job.readOnly && (!options.officeAvailable || options.officeAvailable(agentName))
+      ? findOfficeTools(options.dataDir)
+      : null;
+    const { file, args, env, cleanUp, input } = agent.command({ sessionId: resumed, workspace: job.workspace, runDir, network: Boolean(readChat(chatId)!.network), attachments, model: job.model, effort: job.effort, readOnly: job.readOnly, office });
     const text = db.get<{ text: string }>('SELECT text FROM messages WHERE chat_id = ? AND seq = ?', chatId, prompt_seq)?.text ?? REVIEW;
     const asked = prompt_seq === null ? [] : db.all<{ text: string }>("SELECT text FROM messages m JOIN runs r ON r.id = m.run_id WHERE m.chat_id = ? AND author = 'user' AND seq <= ? AND replaced_at IS NULL AND (r.kind != 'side' OR r.id = ?) ORDER BY seq", chatId, prompt_seq, runId);
     const skills = useSkills(rules.home, asked.map((message) => message.text), runDir);
@@ -800,7 +805,7 @@ export function createRunner(options: {
         ? `${text}\n\nFiles attached to this message (read-only):\n${attachmentItems.map((item) => (
           item.files !== null ? `- ${item.path}/ (folder, ${item.files} ${item.files === 1 ? 'file' : 'files'})` : `- ${item.path}`
         )).join('\n')}`
-        : text) + (job.kind === 'side' ? SIDE : '') + coord + job.links + skills,
+        : text) + (job.kind === 'side' ? SIDE : '') + coord + job.links + officePrompt(office) + skills,
     });
 
     if (!job.launched) {

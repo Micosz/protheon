@@ -30,7 +30,7 @@ One Node.js process (Node 26 or later, macOS only) serves the page and API on `1
 | `find.js` | Finds words in text nodes that follow each other, for the find bar (⌘F). It knows no DOM, so tests can call it |
 | `usage.js` | Adds up the tokens of a chat for each agent. Codex reports the running total of its session, so the total before a run is taken off, unless an edited message began a new session. Replaced runs still count |
 | `water.js` | The lagoon scene behind every page, in plain WebGL 2. On the first page it shows the full lagoon with the name on its floor; on a chat it opens into clean paper down the center (70% of the chat area, `--column`) with parallax water margins, ripples on send and an active-agent tint; on All work it gathers into a top banner that shrinks on scroll. While Protheon opens it lies under ice, and a zero melts into it as far as the start has come. It stops drawing after 20 seconds without the reader, and returns null without WebGL 2 |
-| `figures.js` | Claude, Codex and Gemini as standing figures in place of the name over each answer (and standing together in the All work banner), in plain WebGL 2. An agent's first answer in a chat gets a large one above it, and the rest a small one in front of the text. The shapes are written in the shader, so there are no model files. They breathe, blink, look toward the pointer and hop while their agent works. They stop after 20 seconds without the reader unless an agent works, and on a computer that can't keep up. Without WebGL 2 the name is written instead |
+| `figures.js` | Claude, Codex and Gemini as standing figures in place of the name over each answer (and standing together in the All work banner), in plain WebGL 2. An agent's first answer in a chat gets a large one above it, and the rest a small one in front of the text. The shapes are written in the shader, so there are no model files. Codex is a cloud, or a sprout when Settings says so. They breathe, blink, look toward the pointer and hop while their agent works. They stop after 20 seconds without the reader unless an agent works, and on a computer that can't keep up. Without WebGL 2 the name is written instead |
 | `fonts/` | Newsreader and Noto Serif Thai for titles and questions, Google Sans Code for code and numbers (OFL) |
 
 | Path | Contents |
@@ -271,7 +271,7 @@ JSON in and out, with camelCase field names. Errors are `{"error":{"code":"...",
 | `POST /api/runs/:id/restore` | `{undo?}`. Restores the files from before this run, or with `undo` from before its last restore |
 | `GET /api/events?after=<id>` | Server-sent events for all chats, from `run_events` |
 | `GET`, `PUT /api/settings` | Backup folder, daily backup |
-| `PATCH /api/settings` | `{theme?, sidebar?}`: `dark`, `light` or `auto`, and `open` or `closed`. `GET /api/status` returns both |
+| `PATCH /api/settings` | `{theme?, sidebar?, figure?}`: `dark`, `light` or `auto`; `open` or `closed`; and `cloud` or `grass`, the figure of Codex. `GET /api/status` returns all three |
 | `POST /api/backups` | Back up now |
 | `POST /api/backups/restore` | `{backupId}` |
 | `POST /api/lease/takeover` | Take over from another device |
@@ -446,7 +446,7 @@ claude -p --safe-mode --strict-mcp-config --setting-sources "" --output-format s
 
 - **File tools** run outside the sandbox. `blockReadsOutsideWorkingDirectories` and `blockWritesOutsideWorkingDirectories` hold them, and `Edit(...)` deny rules protect `.git`, `.codex`, `.claude`, the run folder and attachments. Those rules are patterns, so never put a user's path in them.
 - **Commands** run in the sandbox: `allowUnsandboxedCommands: false`, `failIfUnavailable: true`, `strictAllowlist: true`. **Network on** changes only `allowedDomains` from `[]` to `["*"]`.
-- **Tools:** Bash, Read, Glob, Grep, WebSearch, and for chats also Edit, Write and NotebookEdit. Not WebFetch: it runs outside the sandbox, so it would ignore the network switch.
+- **Tools:** Bash, Read, Glob, Grep, WebSearch, and for chats also Edit, Write and NotebookEdit. When the chat's Internet switch is on (never for reviews or coordinator chats), also `WebFetch` in `--tools` and `permissions.allow` together with `WebFetch(domain:...)` deny rules for `localhost`, `*.localhost`, `*.local`, `127.*.*.*`, `[::1]`, `169.254.*.*`, `10.*.*.*`, `192.168.*.*` and `172.16.*.*`–`172.31.*.*` (keeping CLI domain preflight enabled). When Internet is off, `--tools` and settings stay unchanged and the sandbox check verifies a `WebFetch` call cannot reach the local test server. Every opened URL is displayed as text in the chat.
 - **Temporary files:** a private `/private/tmp/samut-XXXXXX` for each run, removed afterwards. Claude silently ignores a longer path and uses a folder it shares with the user's other sessions.
 - Reject a workspace with `*`, `?`, `[` or `]` in its path: the read block does not cover commands there.
 - The user's normal sign-in is used, so there is no separate `CLAUDE_CONFIG_DIR`. `claude auth status` must report `claude.ai`; an API account would be charged for each message.
@@ -496,6 +496,8 @@ The prompt goes to stdin as `{"event":"user","message":{"content":"..."}}`.
 | `step_update`, other `tool` | `tool` |
 | `result` | Completion, or failure if `status` is not `SUCCESS` or something was refused |
 | `result`, `conversation "..." not found` | `session_missing` |
+
+- **Office tools (#81):** optional read-only libraries (`docx`, `exceljs`, `pptxgenjs`) live in `office/package.json` + `office/package-lock.json` (never in root `package.json`, never loaded by Protheon itself). Installed only when the user runs `npm run install-office` (`npm ci --ignore-scripts`) into `<dataDir>/samut-office-<hash>/`. When installed, chat runs (never reviews) pass `{ dir, nodePath }` in `RunAccess` (Claude: `dir` in `readable` and `nodePath` in `sandbox.filesystem.allowRead` only; Codex: both `"read"`; Gemini: `read_file(...)` for both and `write_file(dir)` denied) and append a short usage hint to the prompt. When absent, arguments and prompts stay unchanged.
 
 ### Reviews
 
@@ -603,41 +605,6 @@ Test through HTTP, with fake `claude`, `codex` and `agy` programs first on `PATH
 ## 13. Approved designs, not built yet
 
 Nothing in this section is in the code. Each part becomes a rule when Mark merges it, and moves to its own section with the code. Measurements are in [experiments.md](experiments.md): Claude Code 2.1.358 on Linux with a stand-in API, unless it says otherwise. Repeat them on macOS before the code is merged.
-
-### Claude reads web pages (#42)
-
-> Claude gets `WebFetch` only in a chat whose Internet switch is on. Without the switch the tool is not in `--tools` at all. It runs outside the sandbox, so Protheon depends on the CLI to refuse local addresses, and adds deny rules of its own.
-
-- **Off:** the arguments and settings stay exactly as they are today. The CLI refuses the call, also in a resumed session that had the tool before. In such a session the tool is still *listed* to the model, so test the refusal, not the list. **[tested]**
-- **On, chats only:** add `WebFetch` to `--tools` and to `permissions.allow`. Reviews never get it.
-- **Deny rules with it:** `WebFetch(domain:X)` for `localhost`, `*.localhost`, `*.local`, `127.*.*.*`, `[::1]`, `169.254.*.*`, `10.*.*.*`, `192.168.*.*` and `172.16.*.*` to `172.31.*.*`. The form works for exact addresses, `*.local` and `192.168.*.*` **[tested]**. Test the others with the code.
-- **What the rules cannot see:** a public name that points to this computer or to the home network. The CLI connects to it. It always uses HTTPS and checks the certificate, so an ordinary local server got a connection but no request, and nothing was read. **[tested]** A local server whose certificate this computer trusts can be read. **[tested]** That is the risk that remains.
-- **Redirects** to another host are reported to Claude, not followed. The next call goes through the rules again. **[tested]**
-- **Keep the CLI's domain check.** Before a fetch it sends the host name, not the whole address, to Anthropic ([data usage](https://code.claude.com/docs/en/data-usage)). Do not set `skipWebFetchPreflight`.
-- **The sandbox check** orders a `WebFetch` of the test server with the switch off, and fails if the server sees a connection. `npm run test:sandbox` repeats it in a resumed session.
-- **Show every address** in the chat, as text.
-
-A page can hide an instruction to put workspace data into an address and open it. This is already possible with Internet on, because commands can then reach any site. The switch's description must say that the agent may send what it reads.
-
-### Tools for Word, Excel and PowerPoint (#81)
-
-> The user may install a fixed set of libraries with one command. They live in a folder of their own in the data folder, and agents may read that folder but never change it. Protheon's own process never loads them.
-
-- **Libraries:** `docx` 9.22.0, `exceljs` 4.4.0 and `pptxgenjs` 4.0.1, all MIT, in `office/` with their own `package.json` and lockfile. Force `uuid` ^11.1.1, `unzipper` ^0.12.5 and `image-size` ^2.0.3 with `overrides`: without them `npm audit` reports 5 problems, with them none. **[tested]** 78 folders, 67 MB, no install scripts, only permissive licences.
-- `exceljs` has had no release since 2024, but it is the one that also changes an existing workbook. Its code only runs inside the sandbox. If it breaks, `write-excel-file` can make new files.
-- **Not Python:** `python3` on a Mac comes from Apple's tools or Homebrew in different versions, and two of the libraries need compiled parts for the exact version. Protheon already needs Node.js.
-- **Runner:** the Node.js that runs Protheon, `realpathSync(process.execPath)`.
-- **Install:** `npm run install-office` runs `npm ci --ignore-scripts` into `samut-office-<hash of the lockfile>/` in the data folder. Never without the user asking. Settings says whether it is there, and gives the command.
-- **Folder name:** `claudeSettings()` protects folders by name with a pattern, so a plain name such as `office` would also lock the user's own `office` folders.
-
-| Agent | Tools folder | Node.js file |
-|---|---|---|
-| Claude | add to `readable` **[tested]** | sandbox `allowRead` only. Never `readable`: that would lock every folder named `bin` in the workspace |
-| Codex | `"read"` in the profile | `"read"` for that one file. Not tested: a Node.js in a hidden folder, as nvm has |
-| Gemini | `read_file(...)` | `read_file(...)`. Not tested |
-
-- Reviews get neither. When it is not installed, arguments and prompts do not change.
-- **The sandbox check** proves that a command can read the folder, cannot write in it, and cannot read a file next to it in the data folder. If Node.js cannot start inside one agent's sandbox, that agent does not get the tools and the page says so. Never open a wider folder to make it work.
 
 ### Ask before acting (#54)
 

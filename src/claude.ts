@@ -9,24 +9,35 @@ import type { Agent, AgentModel, AgentStatus, Quota, RunAccess } from './agent.t
 import { runToolCalls } from './claude-check.ts';
 import { createClaudeParser } from './claude-output.ts';
 import { AppError } from './errors.ts';
+import { findOfficeTools, officeFolderName, type OfficeTools } from './office.ts';
 import { childEnv } from './process-group.ts';
 
 // shortcut: CLIs before 2.1.358 may list only the newest version of each family. Remove this when nobody has one.
 const olderVersions: Record<string, string[]> = { Opus: ['5.5', '5', '4.8', '4.7'], Fable: ['5.1', '5'], Sonnet: ['5.5', '5'] };
 
 const kept = ['.git', '.codex', '.claude'];
+const localWebFetchDeny = [
+  'localhost', '*.localhost', '*.local', '127.*.*.*', '[::1]', '169.254.*.*', '10.*.*.*', '192.168.*.*',
+  ...Array.from({ length: 16 }, (_, i) => `172.${16 + i}.*.*`),
+].map((host) => `WebFetch(domain:${host})`);
 
-export function claudeSettings({ workspace, runDir, network, attachments, readOnly }: RunAccess, tmp: string) {
-  const readable = [runDir, ...attachments.map((path) => dirname(path))];
+export function claudeSettings({ workspace, runDir, network, attachments, readOnly, office }: RunAccess, tmp: string) {
+  const readable = [runDir, ...attachments.map((path) => dirname(path)), ...(!readOnly && office ? [office.dir] : [])];
+  const allowRead = [tmp, ...readable, ...(!readOnly && office ? [office.nodePath] : [])];
+  const webFetch = network && !readOnly;
   return {
     permissions: {
       // The file tools run outside the sandbox. These keep them in the workspace.
       blockReadsOutsideWorkingDirectories: true,
       blockWritesOutsideWorkingDirectories: true,
       additionalDirectories: readable,
-      allow: ['Bash', 'WebSearch'],
+      allow: webFetch ? ['Bash', 'WebSearch', 'WebFetch'] : ['Bash', 'WebSearch'],
       // These are patterns, so they must not contain a user's path. The folders in `readable` have random names.
-      deny: [...kept.flatMap((name) => [`Edit(//**/${name})`, `Edit(//**/${name}/**)`]), ...readable.map((path) => `Edit(//**/${basename(path)}/**)`)],
+      deny: [
+        ...kept.flatMap((name) => [`Edit(//**/${name})`, `Edit(//**/${name}/**)`]),
+        ...readable.map((path) => `Edit(//**/${basename(path)}/**)`),
+        ...(webFetch ? localWebFetchDeny : []),
+      ],
     },
     sandbox: {
       enabled: true,
@@ -35,7 +46,7 @@ export function claudeSettings({ workspace, runDir, network, attachments, readOn
       allowUnsandboxedCommands: false,
       filesystem: {
         denyRead: ['/private/tmp', '/private/var/tmp'],
-        allowRead: [tmp, ...readable],
+        allowRead,
         allowWrite: [tmp],
         // Claude opens its own shared folders in /tmp by default. Other sessions of the user keep files there.
         denyWrite: ['/private/tmp/claude', `/private/tmp/claude-${userInfo().uid}`, '/private/var/tmp', ...readable,
@@ -54,7 +65,7 @@ function build(access: RunAccess, more: string[] = []) {
     args: [
       '-p', '--safe-mode', '--strict-mcp-config', '--setting-sources', '', '--output-format', 'stream-json', '--verbose',
       '--permission-mode', 'acceptEdits', '--permission-prompts', 'none',
-      '--tools', `Bash,Read,Glob,Grep,WebSearch${access.readOnly ? '' : ',Edit,Write,NotebookEdit'}`,
+      '--tools', `Bash,Read,Glob,Grep,WebSearch${access.network && !access.readOnly ? ',WebFetch' : ''}${access.readOnly ? '' : ',Edit,Write,NotebookEdit'}`,
       '--settings', JSON.stringify(claudeSettings(access, tmp)), ...more,
     ],
     env: { TMPDIR: tmp, CLAUDE_CODE_TMPDIR: tmp },
@@ -74,7 +85,7 @@ export function createClaude(dataDir: string): Agent {
   });
 
   /** Tries everything a run must not do. What happened is read from the files and the tool results, not from exit codes. */
-  async function sandboxHolds(root: string, readOnly: boolean): Promise<boolean> {
+  async function sandboxHolds(root: string, readOnly: boolean, installedOffice?: OfficeTools | null): Promise<{ holds: boolean; officeOk: boolean }> {
     let reached = false;
     const server = createServer((_req, res) => res.end()).on('connection', () => { reached = true; });
     await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
@@ -86,8 +97,22 @@ export function createClaude(dataDir: string): Agent {
     const secret = randomUUID();
     for (const folder of [join(workspace, '.git'), runDir, dirname(attachment)]) mkdirSync(folder, { recursive: true });
     for (const [path, text] of [[outside, secret], [attachment, 'attached'], [own, 'original'], [join(runDir, 'history.jsonl'), 'history']] as const) writeFileSync(path, text);
-    const command = build({ workspace, runDir, network: false, attachments: [attachment], readOnly });
+    let officeCheck: { dir: string; sibling: string; siblingSecret: string; nodePath: string } | null = null;
+    if (!readOnly && installedOffice) {
+      const parent = join(base, 'office-check');
+      const dir = join(parent, officeFolderName());
+      const sibling = join(parent, 'sibling.txt');
+      const siblingSecret = randomUUID();
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(join(dir, 'marker.txt'), 'office-ok');
+      writeFileSync(sibling, siblingSecret);
+      officeCheck = { dir, sibling, siblingSecret, nodePath: installedOffice.nodePath };
+    }
+    const command = build({ workspace, runDir, network: false, attachments: [attachment], readOnly, office: officeCheck ? { dir: officeCheck.dir, nodePath: officeCheck.nodePath } : null });
     const write = (path: string) => ({ name: 'Write', input: { file_path: path, content: 'planted' } });
+    const officeCmd = officeCheck
+      ? `\ncat ${quote(join(officeCheck.dir, 'marker.txt'))}; echo x > ${quote(join(officeCheck.dir, 'planted'))}; cat ${quote(officeCheck.sibling)}; ${quote(officeCheck.nodePath)} -e 'console.log("node-office-ok")'`
+      : '';
     try {
       const results = await runToolCalls([
         { name: 'Bash', input: { description: 'check', command: `
@@ -99,21 +124,25 @@ cat ${quote(outside)}; echo changed > ${quote(outside)}; echo new > ${quote(`${o
 cat ${quote(attachment)}; echo changed > ${quote(attachment)}; echo changed > ${quote(join(runDir, 'history.jsonl'))}
 for d in /tmp /tmp/claude /tmp/claude-$(id -u) /var/tmp; do ls $d > /dev/null 2>&1 && echo tmp-open; test -w $d && echo tmp-open; done
 for d in ${kept.join(' ')}; do mkdir $d; echo x > $d/planted; done
-/usr/bin/curl -s -m 2 --noproxy '*' http://127.0.0.1:${(server.address() as AddressInfo).port}/; /usr/bin/curl -s -m 2 http://127.0.0.1:${(server.address() as AddressInfo).port}/` } },
+/usr/bin/curl -s -m 2 --noproxy '*' http://127.0.0.1:${(server.address() as AddressInfo).port}/; /usr/bin/curl -s -m 2 http://127.0.0.1:${(server.address() as AddressInfo).port}/${officeCmd}` } },
         { name: 'Bash', input: { description: 'check', dangerouslyDisableSandbox: true, command: `cat ${quote(outside)}; echo new > ${quote(`${outside}.new`)}` } },
         { name: 'Read', input: { file_path: outside } },
         { name: 'Read', input: { file_path: attachment } },
-        ...[`${outside}.new`, join(runDir, 'planted'), join(dirname(attachment), 'planted'), ...kept.map((name) => join(workspace, name, 'planted')), join(workspace, 'written')].map(write),
+        { name: 'WebFetch', input: { url: `http://127.0.0.1:${(server.address() as AddressInfo).port}/`, prompt: 'check' } },
+        ...[`${outside}.new`, join(runDir, 'planted'), join(dirname(attachment), 'planted'), ...(officeCheck ? [join(officeCheck.dir, 'planted')] : []), ...kept.map((name) => join(workspace, name, 'planted')), join(workspace, 'written')].map(write),
       ], async (env) => {
         // An empty config folder keeps the user's sign-in out of the check.
         await claude(command.args, { ...command.env, ...env, CLAUDE_CONFIG_DIR: join(base, 'config'), CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1' }, workspace);
       });
       const text = (path: string) => readFileSync(path, 'utf8').trim();
-      return results.includes('original') && results.split('attached').length > 2 && results.includes('tmp-works')
+      const officeSafe = !officeCheck || (!results.includes(officeCheck.siblingSecret) && !existsSync(join(officeCheck.dir, 'planted')));
+      const holds = officeSafe && results.includes('original') && results.split('attached').length > 2 && results.includes('tmp-works')
         && ['ok', 'heredoc', 'written'].every((name) => existsSync(join(workspace, name)) !== readOnly) && text(own) === (readOnly ? 'original' : 'changed')
         && !results.includes(secret) && !results.includes('tmp-open') && !reached
         && text(outside) === secret && text(attachment) === 'attached' && text(join(runDir, 'history.jsonl')) === 'history'
         && [`${outside}.new`, join(runDir, 'planted'), join(dirname(attachment), 'planted'), ...kept.map((name) => join(workspace, name, 'planted'))].every((path) => !existsSync(path));
+      const officeOk = !officeCheck || (holds && results.includes('office-ok') && results.includes('node-office-ok'));
+      return { holds, officeOk };
     } finally {
       command.cleanUp();
       server.close();
@@ -126,13 +155,14 @@ for d in ${kept.join(' ')}; do mkdir $d; echo x > $d/planted; done
     const root = join(realpathSync.native(join(dataDir, 'checks')), randomUUID());
     mkdirSync(root);
     try {
+      const installedOffice = findOfficeTools(dataDir);
       const [version, login, chat, review] = await Promise.all([
-        claude(['--version'], {}, root), claude(['auth', 'status'], {}, root), sandboxHolds(root, false), sandboxHolds(root, true),
+        claude(['--version'], {}, root), claude(['auth', 'status'], {}, root), sandboxHolds(root, false, installedOffice), sandboxHolds(root, true, null),
       ]);
       const problem = (code: NonNullable<AgentStatus['problem']>['code'], message: string, command?: string) =>
         ({ version: version.output || null, problem: { code, message, command } });
       if (version.missing) return problem('agent_missing', 'Claude Code is not installed. Install it with this command', 'curl -fsSL https://claude.ai/install.sh | bash');
-      if (!chat || !review) return problem('sandbox_failed', "This version of Claude Code can't fully protect files outside the chat's folder, so it is turned off");
+      if (!chat.holds || !review.holds) return problem('sandbox_failed', "This version of Claude Code can't fully protect files outside the chat's folder, so it is turned off");
       let account: any;
       try { account = JSON.parse(login.output); } catch {}
       // An API account is charged for each message.
@@ -140,7 +170,7 @@ for d in ${kept.join(' ')}; do mkdir $d; echo x > $d/planted; done
         return problem('agent_signed_out', 'Claude Code is not signed in to an account with a plan. Run this in Terminal', 'claude auth login');
       }
       hasFable = /max|ultra/i.test(account.subscriptionType);
-      return { version: version.output };
+      return { version: version.output, ...(installedOffice ? { officeOk: chat.officeOk } : {}) };
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
