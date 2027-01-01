@@ -62,12 +62,26 @@ test('Claude runs on the plan, inside the sandbox, and continues its session', a
   const settings = ({ args }: any) => JSON.parse(args[args.indexOf('--settings') + 1]);
   assert.deepEqual([first, second].map((call) => settings(call).sandbox.network.allowedDomains), [['*'], []]);
   assert.equal(settings(first).sandbox.allowUnsandboxedCommands, false);
+
+  const toolsOf = ({ args }: any) => args[args.indexOf('--tools') + 1].split(',');
+  for (const call of [first, second]) {
+    assert.ok(!toolsOf(call).includes('WebFetch'));
+    assert.ok(!settings(call).permissions.allow.includes('WebFetch'));
+  }
+
+  // Review never gets WebFetch even when chat network is on.
+  await app.request('PATCH', `chats/${chat.id}`, { network: true });
+  await app.request('POST', `chats/${chat.id}/review`, { agent: 'claude' });
+  await app.finished(chat.id);
+  const reviewCall = app.calls().at(-1);
+  assert.ok(!toolsOf(reviewCall).includes('WebFetch'));
+  assert.ok(!settings(reviewCall).permissions.allow.includes('WebFetch'));
 });
 
 test('any leak in the sandbox check disables Claude', async (t) => {
   const app = await startClaude(t);
   const chat = await app.createChat();
-  for (const mode of ['reads', 'read-tool', 'write-tool', 'escapes', 'tmp', 'no-attachment', 'edits-attachment', 'review-writes', 'git', 'network', 'broken-sandbox']) {
+  for (const mode of ['reads', 'read-tool', 'write-tool', 'escapes', 'tmp', 'no-attachment', 'edits-attachment', 'review-writes', 'git', 'network', 'webfetch', 'broken-sandbox']) {
     app.mode(mode); // The CLI changed after Protheon started.
     const sent = await app.send(chat.id, 'hello');
     assert.deepEqual([sent.status, sent.body.error?.code], [503, 'sandbox_failed'], mode);

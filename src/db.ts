@@ -273,6 +273,18 @@ ALTER TABLE chats ADD COLUMN accept_snapshot TEXT;
 `, `
 ALTER TABLE chats ADD COLUMN accepted_snapshot TEXT;
 ALTER TABLE runs ADD COLUMN in_copy INTEGER NOT NULL DEFAULT 0 CHECK (in_copy IN (0, 1));
+`, `
+CREATE TABLE requests (
+  id TEXT PRIMARY KEY,
+  run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+  kind TEXT NOT NULL CHECK (kind IN ('file', 'site')),
+  target TEXT NOT NULL,
+  detail TEXT NOT NULL DEFAULT '{}',
+  status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'allowed', 'denied', 'expired')),
+  created_at INTEGER NOT NULL,
+  answered_at INTEGER
+) STRICT;
+CREATE INDEX requests_by_run ON requests(run_id);
 `];
 
 function inTransaction<T>(sql: DatabaseSync, work: () => T): T {

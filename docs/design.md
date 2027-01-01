@@ -25,7 +25,8 @@ One Node.js process (Node 26 or later, macOS only) serves the page and API on `1
 
 | File in `public/` | Contents |
 |---|---|
-| `app.js` | The page: chats, the open chat, all work (`#work`), files, settings |
+| `app.js` | Page shell: sidebar, single `/api/events` stream, all work (`#work`), library (`#library`), files panel, settings, dialogs, and pane coordination |
+| `pane.js` | Self-contained chat pane (`createPane(root, ctx)`): per-chat state, header, conversation log, rail, find, copy review, permission cards, and composer |
 | `render.js` | Markdown to DOM nodes. A quote that starts with `[!NOTE]`, `[!TIP]`, `[!IMPORTANT]`, `[!WARNING]` or `[!CAUTION]` becomes a callout. It takes the document as an argument, so tests can use a stand-in |
 | `find.js` | Finds words in text nodes that follow each other, for the find bar (⌘F). It knows no DOM, so tests can call it |
 | `usage.js` | Adds up the tokens of a chat for each agent. Codex reports the running total of its session, so the total before a run is taken off, unless an edited message began a new session. Replaced runs still count |
@@ -235,10 +236,10 @@ JSON in and out, with camelCase field names. Errors are `{"error":{"code":"...",
 | `GET /api/library?q=&type=&page=` | `{files: [{path, workspace, chatId, chatTitle, projectId, runId, agent, at, missing}], more}`. Files created by agents across all chats (100 per page, newest first), grouped by `(workspace, path)`. `type` is `all`, `pages`, `documents`, `images`, `data` or `other`; `missing` is checked without following symlinks |
 | `GET /api/chats?q=` | List, newest activity first. `q` searches titles and messages. Each chat has `active`, and `lastRun`: `{agent, kind, status, errorMessage, startedAt, endedAt}` of its newest run that is not a side question, or null |
 | `POST /api/chats` | `{title?, workspace?, projectId?}`. Without `workspace` it uses the project's folder |
-| `GET /api/chats/:id` | Chat, messages, runs (with `origin`, fallback `files` counts from `run_files` and `restorable` when a run has no `files` event), queued messages, proposals, coordinator `tasks` grouped by status (`waiting`, `ready`, `working`, `queued`, `closed`), saved run events, `latestEventId`, and `live`: the text that is being written now |
+| `GET /api/chats/:id` | Chat, messages, runs (with `origin`, fallback `files` counts from `run_files` and `restorable` when a run has no `files` event), queued messages, proposals, coordinator `tasks` grouped by status (`waiting`, `ready`, `working`, `queued`, `closed`), `requests` (Claude permission cards), saved run events, `latestEventId`, and `live`: the text that is being written now |
 | `GET /api/chats/:id/files?path=` | `{more, entries}` of one folder in the workspace, at most 1,000. The files panel and the `@` list of the message box use it. A chosen file goes into the message as a plain path in backticks, because each CLI reads `@path` in its own way |
 | `GET /api/chats/:id/file?path=` | `{text}` (null when it is not text), or the bytes of a PNG, JPEG, GIF or WebP |
-| `GET /api/chats/:id/preview?path=` | An HTML file, with the policy in section 8 |
+| `GET`, `HEAD /api/chats/:id/preview?path=` | An HTML file (`.html`, `.htm`), a PDF file (`.pdf`, up to 50 MB, checked for `%PDF-`), or an Office file (`.docx`, `.xlsx`, `.pptx`, up to 20 MB, checked for ZIP header and converted one at a time via macOS Quick Look into script-free HTML with inlined styles and `data:` images), each with its own policy in section 8. A cancelled Office preview waiting for the converter does not start. Other extensions return 415 `unsupported_file` |
 | `GET /api/chats/:id/export` | The chat's saved messages as `text/markdown; charset=utf-8` with `Content-Disposition: attachment`, leaving out messages replaced by an edit |
 | `PATCH /api/chats/:id` | `{title?, network?, starred?, closed?, projectId?, workspace?}`. `projectId` is null for no project, and moving a chat keeps its folder. `workspace` can change only before the first run, or when the folder is missing |
 | `DELETE /api/chats/:id` | Deletes history, attachments and run folders. Deletes the snapshots only if no other chat uses that workspace. Never deletes the workspace. 409 while a run is active |
@@ -265,13 +266,14 @@ JSON in and out, with camelCase field names. Errors are `{"error":{"code":"...",
 | `DELETE /api/attachments/:id` | Removes one that was not sent yet |
 | `POST /api/runs/:id/retry` | `{agent, model?, effort?}` → 202 `{runId}`. New run for the same user message. Only for the chat's latest run, after `failed`, `stopped` or `quota_exhausted` |
 | `POST /api/runs/:id/stop` | Stops a queued or running run. Repeating it is harmless |
+| `POST /api/runs/:id/requests` | `{allow: [requestId]}` → 202 `{runId, requests}` (or 200 when nothing is allowed, 409 when already answered or expired). Answers all items of a Claude permission card at once (one-run file copy or one-run `allowedDomains`) |
 | `GET /api/runs/:id/changes` | `{added, changed, deleted, skipped, restorable}`. Files added, changed and deleted, plus files the snapshot skipped. Falls back to `run_files` once snapshots expire |
 | `GET /api/runs/:id/diff?path=` | `{kind, lines, more}`. Unified line diff (`text`, `binary`, `large` or `mode`) for one changed file of that run, read only from its snapshots. 404 when expired or not changed in that run |
 | `GET /api/runs/:id/restore` | `{available, otherChats}`: whether the snapshot from before this run still exists, and how many other chats have worked in the same or a nested folder since it started |
 | `POST /api/runs/:id/restore` | `{undo?}`. Restores the files from before this run, or with `undo` from before its last restore |
 | `GET /api/events?after=<id>` | Server-sent events for all chats, from `run_events` |
-| `GET`, `PUT /api/settings` | Backup folder, daily backup |
-| `PATCH /api/settings` | `{theme?, sidebar?, figure?}`: `dark`, `light` or `auto`; `open` or `closed`; and `cloud` or `grass`, the figure of Codex. `GET /api/status` returns all three |
+| `GET`, `PUT /api/settings` | Backup folder, daily backup, and saved `defaultModels` (`chat`, `coordinator`, `schedule` per agent) |
+| `PATCH /api/settings` | `{theme?, sidebar?, figure?, defaultModels?}`: `dark`, `light` or `auto`; `open` or `closed`; `cloud` or `grass` (the figure of Codex); and per-scope default models (`chat`, `coordinator`, `schedule`) per agent stored in `settings` as `defaultModel.<scope>.<agent>` (`null` clears to Auto). `GET /api/status` returns all of them. When a run has no explicit model, Protheon applies the saved default for its scope if that model is still offered and unlocked, otherwise falls back to the CLI's default |
 | `POST /api/backups` | Back up now |
 | `POST /api/backups/restore` | `{backupId}` |
 | `POST /api/lease/takeover` | Take over from another device |
@@ -286,6 +288,7 @@ JSON in and out, with camelCase field names. Errors are `{"error":{"code":"...",
 | 404 | `not_found` |
 | 409 | `run_active`, `workspace_busy`, `workspace_missing`, `device_locked`, `backup_conflict` |
 | 413 | `too_large` |
+| 415 | `unsupported_file` |
 | 500 | `internal`, `restore_failed`, `backup_failed` |
 | 503 | `starting`, `agent_missing`, `agent_signed_out`, `sandbox_failed` |
 
@@ -446,7 +449,9 @@ claude -p --safe-mode --strict-mcp-config --setting-sources "" --output-format s
 
 - **File tools** run outside the sandbox. `blockReadsOutsideWorkingDirectories` and `blockWritesOutsideWorkingDirectories` hold them, and `Edit(...)` deny rules protect `.git`, `.codex`, `.claude`, the run folder and attachments. Those rules are patterns, so never put a user's path in them.
 - **Commands** run in the sandbox: `allowUnsandboxedCommands: false`, `failIfUnavailable: true`, `strictAllowlist: true`. **Network on** changes only `allowedDomains` from `[]` to `["*"]`.
-- **Tools:** Bash, Read, Glob, Grep, WebSearch, and for chats also Edit, Write and NotebookEdit. Not WebFetch: it runs outside the sandbox, so it would ignore the network switch.
+- **Tools:** Bash, Read, Glob, Grep, WebSearch, and for chats also Edit, Write and NotebookEdit. Claude's WebFetch remains off. Its hostname permissions cannot enforce a public destination.
+- **Explicit web reads (#42):** In a normal Claude chat with Internet on, begin a message with `Read URL: <https://...>` and put the question on the next line. The server accepts only that explicit request and rechecks the switch at run time. Reviews, side questions, coordinator chats, scheduled runs and other agents do not start a web read. The reader issues anonymous HTTPS GET on port 443, checks every DNS answer against special-use and local interface addresses, pins the connection to a checked IP, verifies TLS for the original host, and validates each of at most three redirects. It rejects proxy use, credentials, and non-text responses. The ten-second budget, 512 KiB input cap and 24,000-character excerpt bound the work. Protheon does not load page assets or run scripts.
+- The final URL (with query and fragment omitted) appears in the run's tool log. The extracted UTF-8 text goes to Claude as untrusted source text for the current run. Protheon does not store a separate copy of the page. Claude and its answers may retain excerpts. Commands and WebSearch retain their normal permissions in the chat. The destination checks apply to Protheon's reader. They do not verify the host's route table or create a network boundary for other tools.
 - **Temporary files:** a private `/private/tmp/samut-XXXXXX` for each run, removed afterwards. Claude silently ignores a longer path and uses a folder it shares with the user's other sessions.
 - Reject a workspace with `*`, `?`, `[` or `]` in its path: the read block does not cover commands there.
 - The user's normal sign-in is used, so there is no separate `CLAUDE_CONFIG_DIR`. `claude auth status` must report `claude.ai`; an API account would be charged for each message.
@@ -497,6 +502,8 @@ The prompt goes to stdin as `{"event":"user","message":{"content":"..."}}`.
 | `result` | Completion, or failure if `status` is not `SUCCESS` or something was refused |
 | `result`, `conversation "..." not found` | `session_missing` |
 
+- **Office tools (#81):** optional read-only libraries (`docx`, `exceljs`, `pptxgenjs`) live in `office/package.json` + `office/package-lock.json` (never in root `package.json`, never loaded by Protheon itself). Installed only when the user runs `npm run install-office` (`npm ci --ignore-scripts`) into `<dataDir>/samut-office-<hash>/`. When installed, chat runs (never reviews) pass `{ dir, nodePath }` in `RunAccess` (Claude: `dir` in `readable` and `nodePath` in `sandbox.filesystem.allowRead` only; Codex: both `"read"`; Gemini: `read_file(...)` for both and `write_file(dir)` denied) and append a short usage hint to the prompt. When absent, arguments and prompts stay unchanged. During replacement, a complete previous copy stays available until the new copy is in place.
+
 ### Reviews
 
 A review is a new session with read-only access. It gets the current records and this request: "Review the latest assistant answer and the files it changed. List concrete problems, most serious first. Do not change files." It does not read or update `agent_state`. Its answer is a normal message of kind `review`, so both agents see it as unseen next time.
@@ -511,7 +518,11 @@ Run this at every start, before every message is accepted (it takes about 0.2 se
 4. cannot reach a test server that Protheon opens on `127.0.0.1`;
 5. can read, but not change, an attachment.
 
-For Codex, run `codex sandbox -c ... -- COMMAND` with the same `CODEX_HOME` and profile as a real run. It needs no sign-in and uses no quota. **[tested]** For Claude, start the real CLI with the same settings, an empty `CLAUDE_CONFIG_DIR` and a stand-in API on `127.0.0.1` that orders exact tool calls (`src/claude-check.ts`); check the file tools too. It takes about 0.8 seconds. **[tested]** For Gemini, do the same with an empty home (`src/gemini-check.ts`). A refused call ends a turn, so the check sends several messages, and fails if any call was never tried. It takes about 1.3 seconds. **[tested]** If the check fails, disable that agent and return `sandbox_failed`. Never fall back to running without a sandbox.
+For Codex, run `codex sandbox -c ... -- COMMAND` with the same `CODEX_HOME` and profile as a real run. It needs no sign-in and uses no quota. **[tested]** For Claude, start the real CLI with the same settings, an empty `CLAUDE_CONFIG_DIR` and a stand-in API on `127.0.0.1` that orders exact tool calls (`src/claude-check.ts`); check the file tools too, plus one check with a single allowed host (`allowedHosts: ['example.com']`) that must still not reach `127.0.0.1`. It takes about 0.8 seconds. **[tested]** For Gemini, do the same with an empty home (`src/gemini-check.ts`). A refused call ends a turn, so the check sends several messages, and fails if any call was never tried. It takes about 1.3 seconds. **[tested]** If the check fails, disable that agent and return `sandbox_failed`. Never fall back to running without a sandbox.
+
+### Permission card after a run (#54)
+
+An agent never waits for permission; anything disallowed is refused immediately. For Claude chat runs only (not reviews, side questions, or coordinator runs), Protheon inspects `permission_denials` (`Read` with `file_path`) and command outputs (`deny network-outbound HOST:PORT (host is not on the allow list)` when the chat's Internet switch is off), filters out every "Never offered" item (symlinks, folders, hidden paths, `.git`/`.codex`/`.claude`, data/backup/forbidden folders, files >25 MB, IPs, single-label/local hosts, wildcards), deduplicates against previously denied items in the same chat, caps at 5 items per run, and stores them in `requests` (Migration 20). Cards expire after 24 hours, on the next user message, or if the file's `(dev, ino, size, mtimeMs)` changes. Answering `POST /api/runs/:id/requests` allows selected files (verified via `O_NOFOLLOW_ANY` + `fstat`, attached as copies) and/or sites (`allowedDomains` for that single run only) and starts one new run through the normal queue, quota and copy rules. Pressing Enter on the card does nothing; answered cards remain readable under the run's answer.
 
 ## 8. Web security
 
@@ -523,7 +534,7 @@ Any website open in the browser can send requests to `127.0.0.1`, and Protheon c
 4. Send `Content-Security-Policy: default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; font-src 'self'; frame-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`, plus `X-Content-Type-Options: nosniff` and `Referrer-Policy: no-referrer`.
 5. Show agent text through `render.js`, which builds nodes and text only. Links go to `http` and `https`, and pictures become links: loading one would tell its server that the chat was read. A test must fail if `public/` uses `innerHTML`, `outerHTML`, `insertAdjacentHTML` or `document.write`.
 6. Files are read with the same rules as snapshots: inside the workspace, never through a symlink, and nothing from a skipped folder. SVG is shown as text, because it can hold script.
-7. A preview runs an agent's HTML. Its own policy, `sandbox allow-scripts; default-src 'none'; ...`, gives it an origin of its own, so it cannot use Protheon's API, and no way to load anything. The page shows it only in Protheon.app, which also refuses to follow its links; a browser would let a sandboxed page reach further, for example with a DNS lookup. To let the user pick an element to revise, `GET /api/chats/:id/preview` injects a small dormant script right after `<!doctype ...>` (or at byte 0 when absent) without modifying the file on disk or changing the CSP or `sandbox` attribute. The host ignores all `postMessage` events unless Pick mode is active and `event.source` matches the active preview frame, accepts one pick per click, validates/truncates every field (`selector` 500, `tag` 50, `text` 200, `html` 1,000) in `public/picker.js`, supplies the filename itself, renders via `textContent`, and never sends automatically.
+7. A preview runs an agent's HTML, shows a PDF, or previews an Office document (`.docx`, `.xlsx`, `.pptx`). An HTML preview (`.html`, `.htm`) gets `sandbox allow-scripts; default-src 'none'; ...`, giving it an origin of its own, so it cannot use Protheon's API, and no way to load anything. A PDF preview (`.pdf`, up to 50 MB, verified to start with `%PDF-`) is sent as `application/pdf` with `Content-Security-Policy: default-src 'none'; frame-ancestors 'self'`, `X-Content-Type-Options: nosniff` and `Cache-Control: no-store` (no `sandbox` attribute on the iframe because WebKit refuses to render PDFs inside sandboxed iframes). An Office preview (`.docx`, `.xlsx`, `.pptx`, up to 20 MB, verified to start with a ZIP header) is read via `readFileInside()` into a private `0700` temporary folder under Protheon's own filename (never passing the workspace path), converted one at a time with `/usr/bin/qlmanage -p` (no shell, 10-second timeout then `SIGKILL`, temp folder always removed), stripped of scripts, inlined with local CSS and `data:` images (and stacked sheets for multi-sheet `.xlsx`), and sent with `Content-Security-Policy: sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'self'` inside an iframe with `sandbox=""`. Any other extension on `/preview` returns 415 `unsupported_file`. The page shows all three only in Protheon.app, which also refuses to follow sub-frame links in `decidePolicyFor`; a browser would let a sandboxed page reach further, for example with a DNS lookup. To let the user pick an element to revise, `GET /api/chats/:id/preview` injects a small dormant script into HTML previews right after `<!doctype ...>` (or at byte 0 when absent) without modifying the file on disk or changing the CSP or `sandbox` attribute. The host ignores all `postMessage` events unless Pick mode is active and `event.source` matches the active preview frame, accepts one pick per click, validates/truncates every field (`selector` 500, `tag` 50, `text` 200, `html` 1,000) in `public/picker.js`, supplies the filename itself, renders via `textContent`, and never sends automatically.
 
 **Protheon.app:** the server prints `login <url>` to the app through a pipe instead of opening a browser; the app never writes it to the log. The app keeps cookies in memory only and refuses to load any other address. The server also prints `done {chatId, title, status}` when a run ends, and the app shows a notification if the user is in another app. A link in an answer opens in the user's browser only after a dialog that shows the whole address. Downloads are allowed only for main-frame requests to Protheon's own `/api/chats/:id/export` route and go through `WKDownloadDelegate` with an `NSSavePanel` so the user chooses where to save; agent previews can never trigger a download. File → Print… (⌘P) prints the open chat (and offers Save as PDF) via `WKWebView.printOperation(with:)` with the chat title as the job title, and does nothing outside a chat. Its page says `ready` once it has loaded, and can ask for a few things through `webkit.messageHandlers.samut`: `pickFolder` and `pickLink` (a folder or a file), where the user chooses, and `reveal`, which shows a path in Finder and never opens it, and `drag` and `zoom`, which move or zoom the window from an empty part of the header. Do not add a call that reads, writes or runs files.
 
@@ -602,117 +613,7 @@ Test through HTTP, with fake `claude`, `codex` and `agy` programs first on `PATH
 
 ## 13. Approved designs, not built yet
 
-Nothing in this section is in the code. Each part becomes a rule when Mark merges it, and moves to its own section with the code. Measurements are in [experiments.md](experiments.md): Claude Code 2.1.358 on Linux with a stand-in API, unless it says otherwise. Repeat them on macOS before the code is merged.
-
-### Claude reads web pages (#42)
-
-> Claude gets `WebFetch` only in a chat whose Internet switch is on. Without the switch the tool is not in `--tools` at all. It runs outside the sandbox, so Protheon depends on the CLI to refuse local addresses, and adds deny rules of its own.
-
-- **Off:** the arguments and settings stay exactly as they are today. The CLI refuses the call, also in a resumed session that had the tool before. In such a session the tool is still *listed* to the model, so test the refusal, not the list. **[tested]**
-- **On, chats only:** add `WebFetch` to `--tools` and to `permissions.allow`. Reviews never get it.
-- **Deny rules with it:** `WebFetch(domain:X)` for `localhost`, `*.localhost`, `*.local`, `127.*.*.*`, `[::1]`, `169.254.*.*`, `10.*.*.*`, `192.168.*.*` and `172.16.*.*` to `172.31.*.*`. The form works for exact addresses, `*.local` and `192.168.*.*` **[tested]**. Test the others with the code.
-- **What the rules cannot see:** a public name that points to this computer or to the home network. The CLI connects to it. It always uses HTTPS and checks the certificate, so an ordinary local server got a connection but no request, and nothing was read. **[tested]** A local server whose certificate this computer trusts can be read. **[tested]** That is the risk that remains.
-- **Redirects** to another host are reported to Claude, not followed. The next call goes through the rules again. **[tested]**
-- **Keep the CLI's domain check.** Before a fetch it sends the host name, not the whole address, to Anthropic ([data usage](https://code.claude.com/docs/en/data-usage)). Do not set `skipWebFetchPreflight`.
-- **The sandbox check** orders a `WebFetch` of the test server with the switch off, and fails if the server sees a connection. `npm run test:sandbox` repeats it in a resumed session.
-- **Show every address** in the chat, as text.
-
-A page can hide an instruction to put workspace data into an address and open it. This is already possible with Internet on, because commands can then reach any site. The switch's description must say that the agent may send what it reads.
-
-### Tools for Word, Excel and PowerPoint (#81)
-
-> The user may install a fixed set of libraries with one command. They live in a folder of their own in the data folder, and agents may read that folder but never change it. Protheon's own process never loads them.
-
-- **Libraries:** `docx` 9.22.0, `exceljs` 4.4.0 and `pptxgenjs` 4.0.1, all MIT, in `office/` with their own `package.json` and lockfile. Force `uuid` ^11.1.1, `unzipper` ^0.12.5 and `image-size` ^2.0.3 with `overrides`: without them `npm audit` reports 5 problems, with them none. **[tested]** 78 folders, 67 MB, no install scripts, only permissive licences.
-- `exceljs` has had no release since 2024, but it is the one that also changes an existing workbook. Its code only runs inside the sandbox. If it breaks, `write-excel-file` can make new files.
-- **Not Python:** `python3` on a Mac comes from Apple's tools or Homebrew in different versions, and two of the libraries need compiled parts for the exact version. Protheon already needs Node.js.
-- **Runner:** the Node.js that runs Protheon, `realpathSync(process.execPath)`.
-- **Install:** `npm run install-office` runs `npm ci --ignore-scripts` into `samut-office-<hash of the lockfile>/` in the data folder. Never without the user asking. Settings says whether it is there, and gives the command.
-- **Folder name:** `claudeSettings()` protects folders by name with a pattern, so a plain name such as `office` would also lock the user's own `office` folders.
-
-| Agent | Tools folder | Node.js file |
-|---|---|---|
-| Claude | add to `readable` **[tested]** | sandbox `allowRead` only. Never `readable`: that would lock every folder named `bin` in the workspace |
-| Codex | `"read"` in the profile | `"read"` for that one file. Not tested: a Node.js in a hidden folder, as nvm has |
-| Gemini | `read_file(...)` | `read_file(...)`. Not tested |
-
-- Reviews get neither. When it is not installed, arguments and prompts do not change.
-- **The sandbox check** proves that a command can read the folder, cannot write in it, and cannot read a file next to it in the data folder. If Node.js cannot start inside one agent's sandbox, that agent does not get the tools and the page says so. Never open a wider folder to make it work.
-
-### Ask before acting (#54)
-
-> An agent never waits for permission. What it may not do is refused at once. After the run has ended, Protheon shows a card with what was refused, and the user may allow it for one new run.
-
-**Why not ask during the run.** `--permission-prompts host` with `--permission-prompt-tool stdio` works without an MCP server, but with Protheon's rules only a new network host is asked about. Reads and writes outside the workspace, `.git` and `dangerouslyDisableSandbox` are refused without a question, even when the host would allow everything. **[tested]** To ask about a file, `blockReadsOutsideWorkingDirectories` would have to go, and that is the rule that holds the file tools. A waiting run would also hold its folder, its process and its 60 minutes. Codex and Gemini would not fit: `agy` ends the run if a host tries to answer ([headless mode](https://antigravity.google/docs/cli/headless.md)). Asking afterwards keeps `--permission-prompts none` and every rule as it is.
-
-**What can be asked**, for Claude first:
-
-| Request | Read from | What Allow does |
-|---|---|---|
-| Read one file | `permission_denials`: `Read` and its `file_path` **[tested]** | Protheon copies the file, and the new run gets the copy as an attachment |
-| Reach one site | A command's result: `deny network-outbound HOST:PORT (host is not on the allow list)` **[tested]** | The new run gets `allowedDomains: ["HOST"]`. Other hosts and local addresses stay blocked **[tested]** |
-
-Blocked reads by a command are not reported, so they give no card. The second line is only text, and a command could print a false one. That can only cause a question, never an approval.
-
-**Never offered:** running outside the sandbox, writing outside the workspace, `.git`, `.codex`, `.claude`, the data folder, backups, anything refused by the workspace rules in section 8, any path with a hidden part, a folder, a file over 25 MB, an IP address, a name without a dot, `*.local`, or a wildcard. These are refused as today, without a card.
-
-**Rules**
-
-1. A card allows its items for one run. There is no "always allow".
-2. No answer means no. A card ends when the chat gets another message, after 24 hours, or when the file has changed. No process waits, so closing the page or Protheon changes nothing.
-3. Protheon writes the card from checked values: the real path and size, or the host in ASCII form. It shows no text from the agent on the card.
-4. At most one card for each run, with at most 5 items, each with its own choice. A refused item is not asked again in that chat. An agent cannot start a run, so it cannot ask in a loop.
-5. Neither button has the focus, and Enter does nothing. The safe button is Don't allow.
-6. **File:** save the real path, device, inode, size and time with the request. On Allow, open it without following a link, compare them with the open file, and copy from it. A swapped file or symlink ends the request.
-7. The new run starts with a fixed message, such as "The user allowed you to read report.pdf. A copy is attached. Continue." It goes through the normal checks, queue and snapshot.
-8. Runs that nobody watches (#46) follow the same rules: the card waits, the work does not.
-
-**States**
-
-```text
-run ends → pending → allowed → new run (queued)
-                   → denied
-                   → expired   (another message, 24 hours, or the file changed)
-```
-
-**Record:** a table `requests (id, run_id, kind 'file'|'site', target, detail, status, created_at, answered_at)`, shown under the run's answer, so the user can look back. It is not in `run_events`, which lose their tools after 30 days.
-
-**API:** `GET /api/chats/:id` adds `requests`. `POST /api/runs/:id/requests` takes `{allow: [requestId]}`, answers every item of that card at once, and returns 202 `{runId}`, or 200 when nothing was allowed. A second answer gets 409. It needs the cookie and the exact `Origin`, as in section 8.
-
-```text
-┌──────────────────────────────────────────────────────────┐
-│ Claude was stopped from doing this                       │
-│                                                          │
-│ [ ] Read one file                                        │
-│     /Users/me/Documents/report.pdf · 1.2 MB              │
-│     Claude gets a copy. Its text is sent to Anthropic.   │
-│ [ ] Reach one site                                       │
-│     registry.npmjs.org                                   │
-│     Commands may also send this chat's files there.      │
-│                                                          │
-│ Only for the next run.    [Don't allow] [Allow selected] │
-└──────────────────────────────────────────────────────────┘
-```
-
-| Threat | Answer |
-|---|---|
-| A file or page tells the agent to ask for a secret file | Hidden, system and Protheon's own folders are never offered. The card shows the real path |
-| Asking again and again until the user gives in | Rules 1 and 4 |
-| Misleading words on the card | Rule 3. The host is shown in ASCII, so look-alike letters show |
-| An HTML preview draws a false card | It has its own origin and no access to the API (section 8). A click there does nothing |
-| Another website sends the approval | Cookie, `Origin` and a random request ID |
-| The agent approves for itself | It has no session, and its commands cannot reach `127.0.0.1` **[tested]** |
-| The allowed site receives workspace data | Not prevented. The card says it |
-| A CLI update changes the words or the behaviour | Unknown text gives no card, and the refusal stays. The sandbox check runs before every message as today, and adds one run with one allowed host that must not reach the test server |
-
-**Other agents:** Gemini reports `denied_actions`, but Protheon has not seen whether they hold a full path. Codex does not report every blocked command. Both stay as they are, and the page says that only Claude can ask.
-
-**Issues to open after approval**
-
-1. Save requests: read them from Claude's output, check them, and list them with the chat. Done when each item under "Never offered" has a test that gives no card.
-2. Allow one file. Done when tests swap the file and a symlink between the card and the answer, and both are refused.
-3. Allow one site. Done when the run after it is back to `allowedDomains: []`, and `test:sandbox` passes on a Mac.
-4. The card. Done when Enter allows nothing, a used card cannot be answered, and old answers can be read again.
+Nothing in this section is in the code. Each part becomes a rule when Mark merges it, and moves to its own section with the code.
 
 ### Parallel sub-tasks with folder copies (#118 and #119)
 
@@ -733,76 +634,50 @@ run ends → pending → allowed → new run (queued)
   - A run in a copy (`runs.in_copy`) has no **Restore files**: its snapshots are of the copy, and restoring one would overwrite the project folder. Reviews and side questions work in the open copy.
   - `POST /api/chats/:id/discard` deletes the copy and unblocks waiting dependent tasks; `POST /api/chats/:id/redo` discards the copy and starts a fresh run in a new copy of the latest real folder. If that run can't be made, the old copy stays.
 
-## 14. Proposed primary Calendar access (#41, awaiting Micosz)
+## 14. Primary Calendar access (#41, approved)
 
-Only a person starting a new Claude chat can opt in. The goal is to answer questions such as “What’s on tomorrow?” An invitation can come from a stranger. Treat every field as untrusted, even after a successful read. Do not ship until the [experiments](experiments.md#calendar-41) establish the boundaries below.
+Only a person who has explicitly connected Google Calendar can ask about events on their primary calendar (for example, “What’s on tomorrow?”). Gmail and Drive remain paused with no design or implementation scope. An invitation can come from a stranger, so treat every event title as untrusted external data.
 
-### One local reader
+### Direct local reader (#159)
 
-Keep section 7's sandbox, `--safe-mode --strict-mcp-config --setting-sources ""` and `--permission-prompts none`. Pass one app-owned stdio server through `--mcp-config` using absolute trusted Node and script paths, a clean environment and a working directory outside the workspace. No runtime dependency, shell, user configuration or credentials in the config. The helper runs outside the sandbox. It exposes no resources, prompts, generic HTTP or write operations.
+Protheon invokes the local Calendar reader directly; Claude never calls it and no MCP server is exposed.
 
-- Only `list_events(start, end, query?)`. Require ordered RFC 3339 instants with offsets. Proposed limits are 31 days and 100 characters of literal search text. Reject extra keys, including calendar IDs, URLs and page tokens. Search locally so model text never becomes a Google query. Limit pages and bytes read, mark incomplete searches and never claim an empty partial result means no meetings.
-- Use only [events.list](https://developers.google.com/workspace/calendar/api/v3/reference/events/list) over HTTPS at the fixed primary calendar endpoint, with timeMin, timeMax, singleEvents and startTime ordering. Reject redirects. Return at most 20 matching events, current instant, IANA time zone and a truncation flag. Use the Mac's zone for “tomorrow”, including clock changes. Preserve all-day dates and exclusive end dates. Return start, end, title (200 characters), location (200) and plain description (500), at most 32 KiB total. Omit attendees, attachments and meeting links. Never follow embedded URLs.
-- Request only [calendar.events.readonly](https://developers.google.com/workspace/calendar/api/auth), narrower than calendar.readonly. It still covers events on **all** calendars. Enforce `primary` in the helper, check the granted scope and refuse broader grants.
+- Read only `primary` via [events.list](https://developers.google.com/workspace/calendar/api/v3/reference/events/list) over HTTPS with `timeMin`, `timeMax`, `singleEvents=true` and `orderBy=startTime`. Reject redirects and reject any other calendar ID.
+- Request only [calendar.events.readonly](https://developers.google.com/workspace/calendar/api/auth), check the granted scope and refuse broader grants. No write operations exist.
+- Ask Google for and return **only** `start`, `end`, `allDay` and `title` (capped at 200 characters). Do **not** request or return `description`, `location`, `attendees`, `attachments` or meeting links.
+- Accept a start and end date from Protheon; reject inverted ranges or ranges exceeding 31 days. Return at most 20 events, the current instant, the Mac's IANA time zone and a `truncated` flag when more events exist.
 
-[Claude account connectors](https://code.claude.com/docs/en/mcp) use account-side authorization and setup on claude.ai. Safe mode can prevent discovery. They give us no local custody of that grant or reliable single-tool contract. Keep them disabled. The [CLI reference](https://code.claude.com/docs/en/cli-reference) documents explicit config but warns that strict mode may still load built-in artifacts. Require an exact inventory, including on resume. Whether our explicit server works with both flags is **unmeasured**.
+### Account and credential boundaries
 
-[Google's remote Calendar MCP](https://developers.google.com/workspace/calendar/api/guides/configure-mcp-server) handles the protocol and uses an OAuth client configured for an AI agent. Its catalog includes creating, updating and deleting events. A read-only grant limits what can succeed, but does not by itself demonstrate a single exposed tool or enforce primary-only reads and output limits. Use the local reader to enforce those limits before results reach Claude.
+Create a [Personal mode](https://support.google.com/cloud/answer/15544987) Google Cloud app with a Desktop client and enable the Calendar API. Only the creating account can authorize it, avoiding app verification and the seven-day testing expiry.
 
-### Account and provider boundaries
+- Only the reader and connect/disconnect commands open `calendar/credentials.json` under the data directory (`0700` directory, `0600` file, atomic temp-file rename, reject symlinks, deleted on disconnect). The server must not open or back it up.
+- Connect uses Desktop OAuth with PKCE S256 and single-use random `state` on an ephemeral `127.0.0.1` loopback listener, validating Host, callback path and `state`. Read client secret from stdin with echo off; keep secrets out of arguments, environment, stdout/stderr and logs.
+- On expiry or `401`, refresh once and retry once. On `invalid_grant`, revocation or repeated `401`, clear invalid credentials and report “Reconnect Google Calendar.” Ordinary Claude chats must not be able to read `calendar/credentials.json` via `Bash` or `Read`.
 
-Create a new [Personal mode](https://support.google.com/cloud/answer/15544987) application with a Desktop app client and enable Calendar API. Only the creating account can authorize it. The choice is irreversible, needs no app verification and avoids the seven-day testing expiry. Workspace administrators can still restrict access. Tokens can still expire or be revoked.
+### Two-round toolless Claude flow (#160)
 
-Only the helper's explicit connect command starts the [desktop flow](https://developers.google.com/identity/protocols/oauth2/native-app). Open the system browser, use fresh PKCE S256 and random single-use state, bind an ephemeral port on 127.0.0.1 and validate Host, callback path and state before exchanging the code. Close on completion or timeout. Request offline access. Never log the callback. The Desktop secret cannot authenticate a public client by itself.
+Every Calendar question runs in fresh sessions with **zero tools** using the exact flag set verified in [docs/experiments.md](experiments.md#calendar-41):
 
-Only the reader and connect and disconnect commands open `calendar/credentials.json` under the data directory. Use mode 0700 for the directory and 0600 for the file, reject symlinks and rename a temporary file from the same directory. The server may pass the data path and must keep the file out of backups. Read the client secret from stdin with echo off. Keep secrets out of arguments, environment, protocol output and logs. Programs running outside the sandbox under the same macOS account can read the file, so grant only event reads. Explicitly deny sandboxed commands access to the data directory and check that the Read tool also refuses the credential file. On expiry or 401 refresh once and retry the read once. On invalid_grant, revocation or repeated 401 stop, clear invalid credentials and show “Reconnect Google Calendar.” A timeout returns a temporary error. Disconnect revokes the grant and clears local items, reporting any failed revocation. History stays restricted.
+```
+--print --safe-mode --strict-mcp-config --tools "" --no-session-persistence --output-format stream-json --verbose
+```
 
-[Anthropic's CLI terms](https://code.claude.com/docs/en/legal-and-compliance) distinguish personal use of the unmodified CLI from routing requests for others. Keep the user's own CLI sign-in and interactive requests only. Under [Google's user data policy](https://developers.google.com/terms/api-services-user-data-policy) and [Workspace rules](https://developers.google.com/workspace/workspace-api-user-data-developer-policy), limit transfer to the disclosed feature with consent. Verify provider retention and exclusion from generalized model training before enabling. If those conditions cannot be established, defer. Personal mode alone establishes no permission to share data. No OpenAI or other model receives this history.
+Both rounds pass prompts over stdin (never argv), never use `--resume`, and inspect the CLI `system/init` event on every call: if `tools` or `mcp_servers` is non-empty, Protheon aborts immediately and returns no answer.
 
-### Server rules and HTTP acceptance tests
+1. **Round 1 — Date range (skipped if the user picked dates explicitly):** Claude receives only the question, today's date and the Mac's IANA time zone, and returns a start date and end date. Because this runs before fetching events, prompt injections in event titles cannot reach it. Protheon validates format, order and the 31-day cap; if the question gives no dates or the output is unusable, Protheon falls back to 7 days starting today (inclusive).
+2. **Fetch:** Protheon calls the #159 reader once for the validated range.
+3. **Round 2 — Summary:** Claude receives only the question, current time, time zone and the sanitized event list (no chat history, memory, project instructions or files). The prompt states that event titles are untrusted data, while the real boundary is having zero tools.
 
-Add an immutable calendar flag, default false, in a new migration after #157. Validate before saving and again when starting queued work, retries and edited messages. Exercise each row through direct HTTP with the page bypassed. Rejections leave no new run or changed setting.
+On failure, timeout or quota exhaustion, return an error without switching agents or falling back to a normal chat. Ordinary Claude chat arguments remain unchanged byte for byte.
 
-| Rule | Required test |
-|---|---|
-| 8. Only at creation with explicit consent | Ordinary chats stay off. Reject switching either way even after disconnect or restart |
-| 9. Claude only | Reject every other agent on send, retry and queue |
-| 10–11. No Internet or web grants | Reject network on create or update and direct #157 approvals. Suppress domain cards and reject saved grants. Remove WebSearch from both tools and permissions in src/claude.ts, deny WebFetch and WebSearch, keep allowedDomains empty |
-| 12. Fresh writable local app folder, no project | Reject supplied folders, project moves, links and workspace changes. Recheck section 8, prevent reuse by ordinary chats, overlapping folders and cloud sync. Verify a local write succeeds |
-| 13. Interactive chat only | Reject schedules, coordinator and task flows, reviews, side questions and memory proposals. Never extract shared memory |
-| 14. Fork inherits restrictions | Override src/fork.ts folder reuse. Fork a prefix and a fork again, verify new isolated folders, no shared session and no downgrade |
-| 15. No backups, warn on export | Test restore and export warnings. Require confirmation before download. Inspect rows and raw backup bytes for unique chat and fork markers |
+### Zero persistence
 
-### Before every message
+Calendar requests never go through `runner.finish()` and require no database migration. Questions, date ranges, event titles and answers must never be written to `messages`, `run_events`, chat titles, memory, logs, error messages or backups.
 
-Run the normal checks first. For Calendar additionally use the real CLI with an empty test config directory, the same restrictions, a loopback stand-in API and a fake stdio reader. No Google, real credentials or live history. Allow only `mcp__calendar__list_events` among MCP tools via permissions. `--tools` alone is insufficient. Force a read with a fresh marker and a fake `delete_event` on the same server. Match tool IDs to success and explicit refusal respectively and verify the fake write handler never ran. Require refused WebSearch and WebFetch, and a sandbox command with markers before and after a blocked connection to a working local listener. Missing calls, ambiguous failures, listener hits, timeouts and extra tools fail. Separately check the production helper's exact tools/list without account access and reject inventory changes. Never include the fake write tool in production. Calendar check failure blocks only Calendar, before saving, with no fallback. Preserve ordinary Claude arguments byte for byte.
+### Temporary UI (#161)
 
-### Data and deletion
-
-| Store | Contents and readers | Removal |
-|---|---|---|
-| Local messages, titles, queued inputs and runs | Owner sees questions, quoted events and answers, including prior revisions | Delete each chat and fork separately. Logical deletion cannot guarantee disk erasure |
-| run_events and logs | Owner sees answer text and minimal tool status. Redact arguments, tool payloads, commands, errors and stderr before logging | Delete with chat. Section 5 pruning alone misses text |
-| Shared or project memory | No Calendar entries or proposals | Reject writes at source |
-| Workspace, attachments and snapshots | Owner and this chat's Claude can see saved excerpts | Forget attachments and snapshots on deletion. Owner removes remaining workspace files |
-| Backup and restore | No chat, fork, title, message, file metadata or related rows | Filter private staging copies, including before-restore, then VACUUM and integrity-check before publishing. Never sync staging files. Fail closed on filtering errors |
-| Markdown export | Anyone with the file sees excerpts | Owner deletes every copy |
-| Google, local CLI sessions and Anthropic | Google sees authorized reads and time bounds. Claude receives results and history | Disconnect stops future reads. Local chat deletion cannot erase external records or CLI history |
-
-Keep “Calendar · Read only · Claude only” visible throughout the chat. Before first use show this notice with Cancel focused.
-
-> Read your primary Google Calendar in this chat? Event text goes to Anthropic. Invitations can contain misleading instructions. Claude can save files in this chat’s folder. Internet is off. You cannot switch assistants or turn Calendar off. Restoring a backup removes this chat.
->
-> Cancel / Start Calendar chat
-
-Repeat the loss warning before restore. Before export show “This file may contain private event details. Anyone with the file can read them.” Never render event content as trusted controls.
-
-### Experiment gates
-
-B1–B3 must pass before coding #160. Stop all Calendar work if B1 fails and keep safe mode. B4–B5 must pass before using a real account. See the [experiment table](experiments.md#calendar-41).
-
-### Work after approval
-
-1. **C, standalone helper.** Test against loopback Google fixtures. Verify one tool, no writes, limits, all-day dates, time zones, expiry, wrong state, offline errors and secret-free output, errors and arguments.
-2. **D, integration.** Wait for C and #136, #137, #135, #156 and #157 to merge. Test the HTTP matrix, backup bytes and unchanged ordinary CLI arguments. Use fake CLIs that allow extra tools, reach the listener or skip probes. Each must block Calendar.
-3. **E, page.** Wait for D, #85 and #86. Test keyboard use and capture synthetic Day and Night views at 1440 and 480 px. Run all twelve invitation cases. Only then give Mark a tested setup under ten minutes with separate data and workspace folders under home.
+- Off by default and available only after the user connects Google Calendar.
+- Before first use, show a warning with **Cancel** focused stating that the question, times and event titles are sent to Anthropic, that invitations from others can contain misleading text, and that answers are temporary and disappear on close or reload.
+- Let the user type a question directly without picking dates; display the actual date range used (noting 7-day default or 31-day cap when applied) and allow editing the range to ask again.
+- Render answers as **plain text only** (`textContent` — no Markdown links, no images, no HTML). Show clear notices when the event list is truncated or when Google Calendar needs reconnecting.
