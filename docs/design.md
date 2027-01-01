@@ -526,9 +526,9 @@ An agent never waits for permission; anything disallowed is refused immediately.
 
 ### Calendar reader prototype (#159)
 
-This is separate from the app and the Claude adapter. Run `node src/calendar-cli.ts connect DATA_DIR CLIENT_ID` from a terminal and enter the client secret at the hidden stdin prompt. Use `node src/calendar-cli.ts disconnect DATA_DIR` to revoke access and delete the local credentials. The `serve DATA_DIR` command advertises only `list_events`. Credentials stay in `calendar/credentials.json` under the data directory. The macOS account owner and other programs running as that user outside the sandbox can read this file. Keep it out of backups. B1–B3 must pass before #160, and B4–B5 before using a real account.
+This is separate from the app and the Claude adapter. Run `node src/calendar-cli.ts connect DATA_DIR CLIENT_ID` from a terminal and enter the client secret at the hidden stdin prompt. Use `node src/calendar-cli.ts disconnect DATA_DIR` to revoke access and delete the local credentials. Protheon calls `read DATA_DIR START END` and `status DATA_DIR` directly (no MCP). Credentials stay in `calendar/credentials.json` under the data directory (`0700`/`0600`, atomic rename, no symlinks). The macOS account owner and other programs running as that user outside the sandbox can read this file. Keep it out of backups.
 
-`test/calendar.test.ts` wires the reader to `src/calendar-google.ts` with a test-only in-memory grant and loopback HTTP transport. It tests desktop PKCE and state, primary-only reads, one refresh, revocation and disconnect. Search stays local. Read at most four pages of 50 events and 512 KiB each, return at most 20 matches in 32 KiB of JSON, and flag incomplete results. All-day end dates are exclusive.
+`test/calendar.test.ts` wires `src/calendar-reader.ts` and `src/calendar-cli.ts` to `src/calendar-google.ts` with loopback HTTP transport. It tests desktop PKCE and state, primary-only reads, time/allDay/title-only fields (no location or description), 31-day range cap, one refresh, revocation and disconnect. Read at most four pages of 50 events and 512 KiB each, return at most 20 events in 32 KiB of JSON, and flag incomplete results. All-day end dates are exclusive.
 
 ## 8. Web security
 

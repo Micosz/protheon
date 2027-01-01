@@ -4,7 +4,7 @@ import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readFi
 import { isAbsolute, join, resolve } from 'node:path';
 import { promisify } from 'node:util';
 import { calendarGoogle, type Client, type Grant } from './calendar-google.ts';
-import { calendarMcp, Reconnect } from './calendar-mcp.ts';
+import { CalendarRangeError, CalendarSetupRequired, readCalendarEvents, Reconnect } from './calendar-reader.ts';
 
 type Credentials = { client: Client; grant: Grant };
 
@@ -82,11 +82,16 @@ export function calendarCredentials(dataDir: string) {
 
 export async function calendarCommand(args: string[], secret: () => Promise<string>,
     open: (url: URL) => Promise<void>, request: typeof fetch,
-    input: NodeJS.ReadableStream, write: (line: string) => void) {
-  const [action, dataDir, clientId] = args;
-  if (!dataDir || (action === 'connect' ? args.length !== 3 || !clientId :
-    args.length !== 2 || (action !== 'disconnect' && action !== 'serve'))) throw new Error();
-  const credentials = calendarCredentials(dataDir);
+    write: (line: string) => void) {
+  const [action, dataDir] = args;
+  const valid = Boolean(dataDir) && (
+    (action === 'connect' && args.length === 3 && Boolean(args[2])) ||
+    (action === 'disconnect' && args.length === 2) ||
+    (action === 'status' && args.length === 2) ||
+    (action === 'read' && args.length === 4 && Boolean(args[2]) && Boolean(args[3]))
+  );
+  if (!valid) throw new Error();
+  const credentials = calendarCredentials(dataDir!);
   function google(client: Client, current?: Credentials) {
     return calendarGoogle(client, {
       async load() { return current?.grant; },
@@ -105,16 +110,32 @@ export async function calendarCommand(args: string[], secret: () => Promise<stri
     if (credentials.read()) throw new Error();
     const value = await secret();
     if (!value || value.length > 4096) throw new Error();
-    await google({ id: clientId!, secret: value }).connect(open);
+    await google({ id: args[2]!, secret: value }).connect(open);
   } else if (action === 'disconnect') {
     const stored = credentials.read();
     if (stored) await google(stored.client, stored).disconnect();
+  } else if (action === 'status') {
+    let connected = false;
+    try { connected = Boolean(credentials.read()); } catch { connected = false; }
+    write(JSON.stringify({ ok: true, connected }));
   } else {
-    await calendarMcp(input, write, params => {
-      const stored = credentials.read();
-      if (!stored) throw new Reconnect();
-      return google(stored.client, stored).read(params);
-    });
+    try {
+      const data = await readCalendarEvents({ start: args[2], end: args[3] }, (params) => {
+        const stored = credentials.read();
+        if (!stored) throw new Reconnect();
+        return google(stored.client, stored).read(params);
+      });
+      write(JSON.stringify({ ok: true, data }));
+    } catch (error) {
+      const [code, message] = error instanceof Reconnect
+        ? ['reconnect', 'Reconnect Google Calendar.']
+        : error instanceof CalendarSetupRequired
+          ? ['setup_required', 'Check Google Calendar setup and make sure the Calendar API is enabled.']
+          : error instanceof CalendarRangeError
+            ? ['invalid_range', 'Invalid time range.']
+            : ['unavailable', 'Calendar unavailable. Try again later.'];
+      write(JSON.stringify({ ok: false, code, message }));
+    }
   }
 }
 
@@ -149,7 +170,7 @@ if (import.meta.main) {
   try {
     await calendarCommand(process.argv.slice(2), readSecret,
       async url => { await promisify(execFile)('/usr/bin/open', [url.href]); },
-      fetch, process.stdin, line => process.stdout.write(line + '\n'));
+      fetch, line => process.stdout.write(line + '\n'));
   } catch (error) {
     process.stderr.write(process.argv[2] === 'disconnect' ?
       'Could not disconnect. Check local credentials and access in your Google Account.\n' :

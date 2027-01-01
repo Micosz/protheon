@@ -1,7 +1,7 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { CalendarSetupRequired, Reconnect, type ReadPage } from './calendar-mcp.ts';
+import { CalendarSetupRequired, Reconnect, type ReadPage } from './calendar-reader.ts';
 
 const scope = 'https://www.googleapis.com/auth/calendar.events.readonly';
 export type Client = { id: string; secret: string };
