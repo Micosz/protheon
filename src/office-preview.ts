@@ -156,11 +156,13 @@ export function createOfficePreviewer(converter: OfficePreviewConverter = defaul
     if (!OFFICE_PREVIEW_EXTENSIONS.has(ext) || !isOfficeZip(data)) {
       throw new AppError(415, 'unsupported_file', "This kind of file can't be shown here. Open it in Finder.");
     }
+    if (signal?.aborted) throw new AppError(499, 'aborted', 'Preview cancelled');
     const now = Date.now();
     const cached = cache.get(cacheKey);
     if (cached && cached.expiresAt > now) return cached.html;
 
     return runExclusive(async () => {
+      if (signal?.aborted) throw new AppError(499, 'aborted', 'Preview cancelled');
       const again = cache.get(cacheKey);
       if (again && again.expiresAt > Date.now()) return again.html;
 
@@ -175,6 +177,7 @@ export function createOfficePreviewer(converter: OfficePreviewConverter = defaul
         writeFileSync(inputPath, data, { mode: 0o600 });
 
         await converter(inputPath, outDir, signal);
+        if (signal?.aborted) throw new AppError(499, 'aborted', 'Preview cancelled');
 
         const entry = readdirSync(outDir).find((name) => name.endsWith('.qlpreview'));
         if (!entry) throw new AppError(422, 'preview_failed', "This kind of file can't be shown here. Open it in Finder.");
