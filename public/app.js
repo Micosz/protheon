@@ -187,7 +187,7 @@ function commandNode({ command, exitCode, output }) {
 
 /** Paths are shown as seen from the folder the chat works in. */
 const shorten = (path) => (path.startsWith(`${current.chat.workspace}/`) ? path.slice(current.chat.workspace.length + 1) : path);
-const canPreview = (path) => /\.(md|png|jpe?g|gif|webp)$/i.test(path) || (native && /\.(html?|pdf)$/i.test(path));
+const canPreview = (path) => /\.(md|png|jpe?g|gif|webp)$/i.test(path) || (native && /\.(html?|pdf|docx|xlsx|pptx)$/i.test(path));
 
 function textNodes(text) {
   const nodes = renderText(text, document);
@@ -954,6 +954,13 @@ let picked = null; // { file, data } picked from HTML preview for the next messa
 let picking = false;
 let pickTimer = 0;
 let previewFrame = null;
+let previewAbort = null;
+function cancelPreview() {
+  if (previewAbort) {
+    previewAbort.abort();
+    previewAbort = null;
+  }
+}
 function stopPicking(notifyFrame = true) {
   picking = false;
   clearTimeout(pickTimer);
@@ -1758,6 +1765,7 @@ let shown = { folder: '', file: null, code: false, runId: null, view: 'file', fi
 
 function closePanel() {
   stopPicking(true);
+  cancelPreview();
   previewFrame = null;
   $('panel').hidden = true;
   $('toggle-files').setAttribute('aria-expanded', 'false');
@@ -1833,6 +1841,7 @@ function drawTasksPanel() {
 }
 
 async function openFolder(folder) {
+  cancelPreview();
   const { id, workspace } = current.chat;
   const { entries, more } = await api('GET', `chats/${id}/files?path=${encode(folder)}`);
   if (current?.chat.id !== id) return;
@@ -1850,6 +1859,7 @@ async function openFolder(folder) {
 }
 
 async function openFile(path, code = false, runId = null) {
+  cancelPreview();
   const { id } = current.chat;
   const url = `chats/${id}/file?path=${encode(path)}`;
   let nodes;
@@ -1878,6 +1888,39 @@ async function openFile(path, code = false, runId = null) {
         nodes = [element('p', { className: 'notice', textContent: "This kind of file can't be shown here. Open it in Finder." })];
       } else {
         throw new Error("This file can't be opened. It may have been moved or deleted");
+      }
+    }
+  } else if (/\.(docx|xlsx|pptx)$/i.test(path)) {
+    if (!native) {
+      nodes = [element('p', { className: 'notice', textContent: "This kind of file can't be shown here. Open it in Finder." })];
+    } else {
+      shown = { folder: path.split('/').slice(0, -1).join('/'), file: path, code, runId, view: 'file', fileExists: true };
+      showPanel(path.split('/').at(-1));
+      $('panel-body').replaceChildren(element('p', { className: 'notice', textContent: 'Preparing a preview' }));
+      const controller = new AbortController();
+      previewAbort = controller;
+      const previewUrl = `/api/chats/${id}/preview?path=${encode(path)}&v=${Date.now()}`;
+      let head;
+      try {
+        head = await fetch(previewUrl, { method: 'HEAD', signal: controller.signal });
+      } catch (error) {
+        if (controller.signal.aborted) return;
+        throw error;
+      } finally {
+        if (previewAbort === controller) previewAbort = null;
+      }
+      if (current?.chat.id !== id || shown.file !== path) return;
+      if (head.ok) {
+        const frame = element('iframe', { title: `Preview of ${path}`, src: previewUrl });
+        frame.setAttribute('sandbox', '');
+        nodes = [
+          element('p', { className: 'notice', textContent: 'This is a preview. Open the file in Finder to see it exactly.' }),
+          frame,
+        ];
+      } else if (head.status === 413) {
+        nodes = [element('p', { className: 'notice', textContent: 'This file is too large to show here. Open it in Finder' })];
+      } else {
+        nodes = [element('p', { className: 'notice', textContent: "This kind of file can't be shown here. Open it in Finder." })];
       }
     }
   } else {

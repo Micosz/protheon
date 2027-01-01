@@ -1,4 +1,4 @@
-import { randomBytes, randomUUID } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync } from 'node:fs';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -18,6 +18,7 @@ import { copyRepository, readRepository } from './github.ts';
 import { createLease } from './lease.ts';
 import { readLinks, savedLinks } from './links.ts';
 import { findOfficeTools } from './office.ts';
+import { createOfficePreviewer, MAX_OFFICE_PREVIEW, OFFICE_PREVIEW_EXTENSIONS, officePreviewPolicy, type OfficePreviewConverter } from './office-preview.ts';
 import { injectPickerScript } from './preview-picker.ts';
 import { createRunner, type RunEvent } from './runner.ts';
 import { createScheduler, nextScheduleAt, scheduleColumns, type ScheduleRow } from './schedules.ts';
@@ -39,6 +40,7 @@ export type ServerOptions = {
   copyTimeoutMs?: number;
   minFreeBytes?: number;
   copyCommand?: CopyCommand;
+  officePreviewConverter?: OfficePreviewConverter;
   reportBatchMs?: number;
   scheduleMs?: number;
   maxSnapshotFile?: number;
@@ -147,6 +149,7 @@ function readOptions({ model, effort }: Record<string, unknown>) {
 export async function startServer(options: ServerOptions) {
   const db = openDb(options.dataDir);
   const backups = createBackups({ db, dataDir: options.dataDir, deviceName: options.deviceName, now: options.now });
+  const officePreview = createOfficePreviewer(options.officePreviewConverter);
   const lease = createLease(backups, options.leaseMs);
   const rules: WorkspaceRules = {
     home: options.home,
@@ -852,6 +855,21 @@ export async function startServer(options: ServerOptions) {
           }
           res.writeHead(200, { 'Content-Type': 'application/pdf', 'Content-Security-Policy': pdfPolicy });
           return void (req.method === 'HEAD' ? res.end() : res.end(data));
+        }
+        if (OFFICE_PREVIEW_EXTENSIONS.has(ext)) {
+          const workspace = activeWorkspaceOf(findChat(id!));
+          const { data } = await readFileInside(workspace, previewPath, MAX_OFFICE_PREVIEW);
+          const cacheKey = createHash('sha256').update(workspace).update('\0').update(previewPath ?? '').update('\0').update(data).digest('hex');
+          const abort = new AbortController();
+          const onClose = () => { if (!res.writableEnded) abort.abort(); };
+          req.on('close', onClose);
+          try {
+            const html = await officePreview.convert(ext, data, cacheKey, abort.signal);
+            res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Content-Security-Policy': officePreviewPolicy });
+            return void (req.method === 'HEAD' ? res.end() : res.end(html));
+          } finally {
+            req.off('close', onClose);
+          }
         }
         throw new AppError(415, 'unsupported_file', "This kind of file can't be shown here. Open it in Finder.");
       }
