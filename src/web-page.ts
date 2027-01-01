@@ -131,3 +131,9 @@ export const readWebPage = createWebPageReader();
 export function webRequest(text: string) {
   return /^Read URL:[ \t]*(\S*)/i.exec(text)?.[1];
 }
+
+/** Finds the first HTTPS link anywhere in a message so Claude chats with Internet on can read it automatically. */
+export function autoWebRequest(text: string) {
+  const match = /https:\/\/[^\s<>]+/i.exec(text);
+  return match?.[0].replace(/[)\],.;:>"']+$/, '') || undefined;
+}
