@@ -1102,7 +1102,8 @@ function drawTuner() {
   $('efforts').hidden = !levels.length;
   $('efforts').replaceChildren($('efforts').querySelector('legend'), ...['', ...levels].map((level) => option('effort', level, efforts[level] ?? 'Auto')));
   if (focused) $(focused)?.focus();
-  $('tuned').textContent = [mine.model ? modelName(mine.model) : standard ? nameOf(standard) : 'Model', efforts[mine.effort]].filter(Boolean).join(' · ');
+  const shown = (mine.model ? modelName(mine.model) : standard ? nameOf(standard) : 'Model').replace(`${names[agent]} `, ''); // The switch beside it names the agent.
+  $('tuned').textContent = [shown, efforts[mine.effort]].filter(Boolean).join(' · ');
 }
 /** Opens upward from its button, inside the window. */
 function placeTuner() {
@@ -2020,6 +2021,13 @@ $('folder').addEventListener('click', guard(async () => {
   await chooseFolder();
 }));
 $('reveal').addEventListener('click', guard(() => native.postMessage({ do: 'reveal', path: current.chat.workspace })));
+if (native) {
+  const interactive = 'button, a, input, select, textarea, details, summary, [role=button]';
+  $('bar').addEventListener('mousedown', (event) => {
+    if (event.button !== 0 || event.detail > 2 || event.target.closest(interactive)) return;
+    void native.postMessage({ do: event.detail === 2 ? 'zoom' : 'drag' }).catch(() => {});
+  });
+}
 /** Protheon.app sends these: "open folder" or a folder dropped on its Dock icon, and a click on a notification. */
 window.addEventListener('samut-folder', guard(async ({ detail }) => {
   if (readOnly || document.querySelector('dialog[open]')) return;
@@ -2602,12 +2610,20 @@ document.addEventListener('keydown', (event) => {
 /* Quota, devices and settings */
 
 const span = (minutes) => (minutes % 1440 ? `${Math.round(minutes / 60)} h` : `${minutes / 1440} d`);
+const resetLabel = (time) => {
+  const date = new Date(time);
+  const now = new Date();
+  const sameDay = date.getFullYear() === now.getFullYear() && date.getMonth() === now.getMonth() && date.getDate() === now.getDate();
+  return `Resets ${date.toLocaleString('en-GB', sameDay ? { timeStyle: 'short' } : { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}`;
+};
 async function loadModels() {
   models = await api('GET', 'models');
   drawTuner();
   if (current) draw();
 }
+let quotaReadAt = 0;
 async function showQuota() {
+  quotaReadAt = Date.now();
   quotas = await api('GET', 'quota');
   drawLimit();
   $('quota').replaceChildren(...agents.filter((item) => item.available).map(({ name }) => {
@@ -2616,9 +2632,13 @@ async function showQuota() {
       ...windows.map(({ minutes, usedPercent, resetsAt }) => {
         const percent = Math.round(usedPercent);
         const meter = element('meter', { min: 0, max: 100, value: percent, ariaLabel: `${percent}% used` });
-        return element('p', { title: resetsAt ? `Resets ${when(resetsAt)}` : '' }, element('span', { textContent: span(minutes) }), meter, element('span', { textContent: `${percent}%` }));
+        return element('p', { title: resetsAt ? `Resets ${when(resetsAt)}` : '' },
+          element('span', { textContent: span(minutes) }),
+          meter,
+          element('span', { className: 'pct', textContent: `${percent}%` }),
+          ...(resetsAt ? [element('small', { className: 'reset', textContent: resetLabel(resetsAt) })] : []));
       }),
-      ...(windows.length ? [] : [element('p', { textContent: name === 'claude' ? 'Usage shows after Claude answers' : 'Usage unknown' })]));
+      ...(windows.length ? [] : [element('p', { textContent: 'Usage unknown' })]));
   }));
 }
 
@@ -2668,6 +2688,9 @@ function showLease(lease) {
   draw();
 }
 setInterval(guardQuietly(async () => { if (!document.hidden && !$('app').hidden) showLease((await api('GET', 'status')).lease); }), 15_000);
+const refreshQuota = guardQuietly(async () => { if (!document.hidden && !$('app').hidden && Date.now() - quotaReadAt > 110_000) await showQuota(); });
+setInterval(refreshQuota, 120_000); // Not faster: each read starts every agent's program for seconds.
+document.addEventListener('visibilitychange', refreshQuota);
 
 let theme = 'light';
 const dusk = matchMedia('(prefers-color-scheme: dark)');

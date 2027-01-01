@@ -6,7 +6,10 @@ import WebKit
 /** The page fills the whole window, so this strip at the top is what moves it. */
 final class DragStrip: NSView {
   override var mouseDownCanMoveWindow: Bool { true }
-  override func mouseUp(with event: NSEvent) { if event.clickCount == 2 { window?.performZoom(nil) } }
+  override func mouseDown(with event: NSEvent) {
+    if event.clickCount == 2 { window?.performZoom(nil) }
+    else { window?.performDrag(with: event) }
+  }
 }
 
 final class App: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDelegate, WKDownloadDelegate, WKScriptMessageHandlerWithReply,
@@ -234,7 +237,7 @@ final class App: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDele
 
   func webViewWebContentProcessDidTerminate(_ web: WKWebView) { web.reload() }
 
-  /// The page says when it is ready, and may ask for three things only: a folder the user picks, a file or folder to link, and showing a path in Finder.
+  /// The page says when it is ready, and may ask only for a folder the user picks, a file or folder to link, showing a path in Finder, and moving or zooming the window.
   func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage,
                              replyHandler: @escaping (Any?, String?) -> Void) {
     let from = message.frameInfo.securityOrigin
@@ -250,6 +253,13 @@ final class App: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDele
       pickFolder(orFile: true) { replyHandler($0 ?? "", nil) }
     } else if body["do"] == "reveal", let path = body["path"] {
       NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)]) // Shows it, never runs it.
+      replyHandler("", nil)
+    } else if body["do"] == "drag" {
+      // The message arrives late, so the user may have let go already.
+      if NSEvent.pressedMouseButtons & 1 == 1, let event = NSApp.currentEvent { window.performDrag(with: event) }
+      replyHandler("", nil)
+    } else if body["do"] == "zoom" {
+      window.performZoom(nil)
       replyHandler("", nil)
     } else {
       replyHandler(nil, "refused")

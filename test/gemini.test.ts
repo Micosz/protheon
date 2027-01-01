@@ -3,7 +3,7 @@ import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, writeFile
 import { delimiter, join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { createGemini } from '../src/gemini.ts';
+import { createGemini, parseGeminiQuota } from '../src/gemini.ts';
 import { startServer } from '../src/server.ts';
 import { fakeCodex } from './fake-agent.ts';
 import { client, tempFolder, testOptions } from './helper.ts';
@@ -118,6 +118,30 @@ test('a lost session is rebuilt, and a refused action or an error is not a finis
   await app.until(chat.id, (data) => data.live === 'ได้รับ: ');
   await app.request('POST', `runs/${runId}/stop`);
   assert.deepEqual((await app.finished(chat.id)).messages.at(-1).text, 'ได้รับ: ');
+});
+
+test('Gemini quota parses agy usage --json for Gemini Models only and serves GET /api/quota', async (t) => {
+  assert.equal(parseGeminiQuota('not json'), null);
+  assert.equal(parseGeminiQuota(JSON.stringify({ command: { data: { groups: [{ name: 'Claude and GPT models', buckets: [{ id: '3p-5h', window: '5h', remaining_fraction: 0 }] }] } } })), null);
+
+  const app = await startGemini(t);
+  const { status, body } = await app.request('GET', 'quota');
+  assert.equal(status, 200);
+  assert.deepEqual(body.gemini, {
+    exhausted: false,
+    windows: [
+      { minutes: 300, usedPercent: 4.5, resetsAt: Date.parse('2026-12-31T18:03:50Z') },
+      { minutes: 10080, usedPercent: 57.1, resetsAt: Date.parse('2027-01-03T22:58:18Z') },
+    ],
+  });
+
+  app.mode('quota-exhausted');
+  const exhausted = (await app.request('GET', 'quota')).body.gemini;
+  assert.equal(exhausted.exhausted, true);
+  assert.equal(exhausted.windows[0].usedPercent, 100);
+
+  app.mode('quota-bad');
+  assert.equal((await app.request('GET', 'quota')).body.gemini, null);
 });
 
 test('the models come from the CLI, one for all its effort levels', async (t) => {

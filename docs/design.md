@@ -26,10 +26,10 @@ One Node.js process (Node 26 or later, macOS only) serves the page and API on `1
 | File in `public/` | Contents |
 |---|---|
 | `app.js` | The page: chats, the open chat, all work (`#work`), files, settings |
-| `render.js` | Markdown to DOM nodes. It takes the document as an argument, so tests can use a stand-in |
+| `render.js` | Markdown to DOM nodes. A quote that starts with `[!NOTE]`, `[!TIP]`, `[!IMPORTANT]`, `[!WARNING]` or `[!CAUTION]` becomes a callout. It takes the document as an argument, so tests can use a stand-in |
 | `find.js` | Finds words in text nodes that follow each other, for the find bar (⌘F). It knows no DOM, so tests can call it |
 | `usage.js` | Adds up the tokens of a chat for each agent. Codex reports the running total of its session, so the total before a run is taken off, unless an edited message began a new session. Replaced runs still count |
-| `water.js` | The lagoon scene behind every page, in plain WebGL 2. On the first page it shows the full lagoon with the name on its floor; on a chat it opens into clean paper down the center with parallax water margins, ripples on send and an active-agent tint; on All work it gathers into a top banner that shrinks on scroll. While Protheon opens it lies under ice, and a zero melts into it as far as the start has come. It stops drawing after 20 seconds without the reader, and returns null without WebGL 2 |
+| `water.js` | The lagoon scene behind every page, in plain WebGL 2. On the first page it shows the full lagoon with the name on its floor; on a chat it opens into clean paper down the center (70% of the chat area, `--column`) with parallax water margins, ripples on send and an active-agent tint; on All work it gathers into a top banner that shrinks on scroll. While Protheon opens it lies under ice, and a zero melts into it as far as the start has come. It stops drawing after 20 seconds without the reader, and returns null without WebGL 2 |
 | `figures.js` | Claude, Codex and Gemini as standing figures in place of the name over each answer (and standing together in the All work banner), in plain WebGL 2. An agent's first answer in a chat gets a large one above it, and the rest a small one in front of the text. The shapes are written in the shader, so there are no model files. They breathe, blink, look toward the pointer and hop while their agent works. They stop after 20 seconds without the reader unless an agent works, and on a computer that can't keep up. Without WebGL 2 the name is written instead |
 | `fonts/` | Newsreader and Noto Serif Thai for titles and questions, Google Sans Code for code and numbers (OFL) |
 
@@ -224,7 +224,7 @@ JSON in and out, with camelCase field names. Errors are `{"error":{"code":"...",
 | Request | Does |
 |---|---|
 | `GET /api/status` | Agents (installed, signed in, sandbox check), lease and backup state |
-| `GET /api/quota` | Quota of each agent, or null. Separate because reading it can take seconds |
+| `GET /api/quota` | Quota of each agent, or null. Separate because reading it can take seconds. The page reads it at the start, after each run, and about every 2 minutes while it is in view |
 | `GET /api/models` | The models each agent offers, each with its family, version, effort levels and whether the plan locks it. Empty when its CLI does not say |
 | `POST /api/status` | Checks the agents again, then returns the same as `GET` |
 | `GET /api/skills` | `{skills: [{name, description}]}`, read from disk each time |
@@ -465,7 +465,7 @@ claude -p --safe-mode --strict-mcp-config --setting-sources "" --output-format s
 | `result` | `usage` and completion, or failure if `is_error` |
 | `result` with `resume_target_not_found` | `session_missing` |
 
-Quota comes only with an answer, so the last windows are kept in `claude-quota.json` in the data folder and shown after a restart, until they reset.
+Quota is read with the `get_usage` control request, which sends no message to a model. The Agent SDK calls it experimental, so the last windows, from it or from an answer, are kept in `claude-quota.json` in the data folder and shown until they reset when it gives nothing.
 
 ### Gemini
 
@@ -486,7 +486,7 @@ The prompt goes to stdin as `{"event":"user","message":{"content":"..."}}`.
 - **Network on** moves `read_url(*)` from `deny` to `allow`. Commands still cannot reach `127.0.0.1`, where `agy` itself listens.
 - Reject a workspace with `*`, `?`, `[`, `]`, `{` or `}` in its path: a rule may read them as a pattern.
 - Never use `--dangerously-skip-permissions`.
-- **Quota** is not shown: `agy usage --json` exists, but its fields are not documented.
+- **Quota:** read from `agy usage --json` (`command.data.groups` → `"Gemini Models"` group only, converting `remaining_fraction` to `usedPercent` for each window such as `5h` and `weekly`).
 
 | `agy` line | Protheon |
 |---|---|
@@ -525,7 +525,7 @@ Any website open in the browser can send requests to `127.0.0.1`, and Protheon c
 6. Files are read with the same rules as snapshots: inside the workspace, never through a symlink, and nothing from a skipped folder. SVG is shown as text, because it can hold script.
 7. A preview runs an agent's HTML. Its own policy, `sandbox allow-scripts; default-src 'none'; ...`, gives it an origin of its own, so it cannot use Protheon's API, and no way to load anything. The page shows it only in Protheon.app, which also refuses to follow its links; a browser would let a sandboxed page reach further, for example with a DNS lookup. To let the user pick an element to revise, `GET /api/chats/:id/preview` injects a small dormant script right after `<!doctype ...>` (or at byte 0 when absent) without modifying the file on disk or changing the CSP or `sandbox` attribute. The host ignores all `postMessage` events unless Pick mode is active and `event.source` matches the active preview frame, accepts one pick per click, validates/truncates every field (`selector` 500, `tag` 50, `text` 200, `html` 1,000) in `public/picker.js`, supplies the filename itself, renders via `textContent`, and never sends automatically.
 
-**Protheon.app:** the server prints `login <url>` to the app through a pipe instead of opening a browser; the app never writes it to the log. The app keeps cookies in memory only and refuses to load any other address. The server also prints `done {chatId, title, status}` when a run ends, and the app shows a notification if the user is in another app. A link in an answer opens in the user's browser only after a dialog that shows the whole address. Downloads are allowed only for main-frame requests to Protheon's own `/api/chats/:id/export` route and go through `WKDownloadDelegate` with an `NSSavePanel` so the user chooses where to save; agent previews can never trigger a download. File → Print… (⌘P) prints the open chat (and offers Save as PDF) via `WKWebView.printOperation(with:)` with the chat title as the job title, and does nothing outside a chat. Its page says `ready` once it has loaded, and can ask for three things through `webkit.messageHandlers.samut`: `pickFolder` and `pickLink` (a folder or a file), where the user chooses, and `reveal`, which shows a path in Finder and never opens it. Do not add a call that reads, writes or runs files.
+**Protheon.app:** the server prints `login <url>` to the app through a pipe instead of opening a browser; the app never writes it to the log. The app keeps cookies in memory only and refuses to load any other address. The server also prints `done {chatId, title, status}` when a run ends, and the app shows a notification if the user is in another app. A link in an answer opens in the user's browser only after a dialog that shows the whole address. Downloads are allowed only for main-frame requests to Protheon's own `/api/chats/:id/export` route and go through `WKDownloadDelegate` with an `NSSavePanel` so the user chooses where to save; agent previews can never trigger a download. File → Print… (⌘P) prints the open chat (and offers Save as PDF) via `WKWebView.printOperation(with:)` with the chat title as the job title, and does nothing outside a chat. Its page says `ready` once it has loaded, and can ask for a few things through `webkit.messageHandlers.samut`: `pickFolder` and `pickLink` (a folder or a file), where the user chooses, and `reveal`, which shows a path in Finder and never opens it, and `drag` and `zoom`, which move or zoom the window from an empty part of the header. Do not add a call that reads, writes or runs files.
 
 **Workspace rules:** the user types or pastes a full path; an empty field means the default folder. A browser cannot give a page the real path of a picked folder, so only Protheon.app has a folder picker. A picked path goes through the same checks as a typed one. The folder must already exist. Resolve it with `fs.realpathSync.native`, which also fixes letter case on macOS **[tested]**, and compare folders by device and inode while walking up the parents, not by text.
 

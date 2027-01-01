@@ -125,7 +125,7 @@ test('Fable needs a Max or Ultra plan', async (t) => {
   assert.ok(app.calls()[1].args.includes('--model=default')); // Or the session would go on with Fable.
 });
 
-test('a lost session is rebuilt, and quota comes from the last answer', async (t) => {
+test('a lost session is rebuilt, and quota is read live or from the last answer', async (t) => {
   const app = await startClaude(t);
   const chat = await app.createChat();
   assert.equal((await app.request('GET', 'quota')).body.claude, null);
@@ -133,6 +133,11 @@ test('a lost session is rebuilt, and quota comes from the last answer', async (t
   await app.finished(chat.id);
   assert.deepEqual((await app.request('GET', 'quota')).body.claude, { exhausted: false, windows: [{ minutes: 300, usedPercent: 35, resetsAt: 1900000000000 }] });
   assert.equal((await createClaude(join(app.root, 'data')).quota())?.windows[0]?.usedPercent, 35); // Still known after a restart.
+  app.mode('live-usage');
+  const live = { exhausted: false, windows: [{ minutes: 300, usedPercent: 0, resetsAt: null }, { minutes: 10080, usedPercent: 55, resetsAt: Date.parse('2030-01-01') }] };
+  assert.deepEqual((await app.request('GET', 'quota')).body.claude, live); // Without another message.
+  app.mode('good');
+  assert.deepEqual((await app.request('GET', 'quota')).body.claude, live); // Kept when Claude Code does not say.
   app.mode('no-session');
   await app.send(chat.id, 'two');
   const rebuilt = await app.finished(chat.id);
