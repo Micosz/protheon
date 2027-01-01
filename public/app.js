@@ -1035,12 +1035,12 @@ function drawComposer() {
 }
 
 function drawPickers() {
-  const available = agents.filter((item) => item.available);
-  if (!available.some(({ name }) => name === agent) && available.length) agent = available[0].name;
-  $('agents').replaceChildren($('agents').querySelector('legend'), ...agents.map(({ name, available: ready, problem }) => {
-    const input = element('input', { type: 'radio', name: 'agent', value: name, className: 'unseen', checked: name === agent, disabled: !ready });
+  const usable = agents.filter((item) => item.available || item.checking);
+  if (!usable.some(({ name }) => name === agent) && usable.length) agent = usable[0].name;
+  $('agents').replaceChildren($('agents').querySelector('legend'), ...agents.map(({ name, available: ready, checking, problem }) => {
+    const input = element('input', { type: 'radio', name: 'agent', value: name, className: 'unseen', checked: name === agent, disabled: !ready && !checking });
     input.addEventListener('change', () => { agent = name; drawPickers(); });
-    return element('label', { className: name, title: problem?.message ?? '' }, input, names[name]);
+    return element('label', { className: name, title: checking ? 'Checking…' : problem?.message ?? '' }, input, names[name]);
   }));
   drawTuner();
   drawLimit();
@@ -1195,8 +1195,8 @@ function openApp() {
   const timer = setInterval(() => {
     const dt = (performance.now() - last) / 1000;
     last = performance.now();
-    if (ready < 0.7) ready += (0.7 - ready) * (1 - Math.exp(-dt / 0.75)); // Nobody knows how long the agents need, so it slows down.
-    const pace = shown < 0.7 ? 0.85 : 1.35;
+    if (ready < 0.7) ready += (0.7 - ready) * (1 - Math.exp(-dt / 0.25));
+    const pace = shown < 0.7 ? 0.28 : 0.42;
     shown = calm.matches || hurry ? ready : Math.min(ready, shown + dt / pace);
     $('loading').firstElementChild.textContent = String(Math.floor(shown * 99)).padStart(2, '0');
     $('loading').ariaValueNow = Math.floor(shown * 100);
@@ -1216,7 +1216,7 @@ function openApp() {
     leave() {
       stop();
       document.body.classList.remove('entering');
-      setTimeout(() => { document.body.classList.remove('wide'); $('loading').hidden = true; }, calm.matches ? 0 : 1700);
+      setTimeout(() => { document.body.classList.remove('wide'); $('loading').hidden = true; }, calm.matches ? 0 : 900);
     },
   };
 }
@@ -1712,6 +1712,10 @@ function listen(after) {
   stream = new EventSource(after === null ? '/api/events' : `/api/events?after=${after}`);
   stream.onmessage = guard(async ({ data }) => {
     const event = JSON.parse(data);
+    if (event.type === 'agents') {
+      applyAgentUpdate(event.payload);
+      return;
+    }
     if (event.chatId !== current?.chat.id) {
       if (event.type === 'status') {
         await loadChats();
@@ -2626,7 +2630,8 @@ async function showQuota() {
   quotaReadAt = Date.now();
   quotas = await api('GET', 'quota');
   drawLimit();
-  $('quota').replaceChildren(...agents.filter((item) => item.available).map(({ name }) => {
+  $('quota').replaceChildren(...agents.filter((item) => item.available || item.checking).map(({ name, checking }) => {
+    if (checking) return element('section', { className: name }, element('h2', { textContent: names[name] }), element('p', { textContent: 'Checking…' }));
     const windows = quotas[name]?.windows ?? [];
     return element('section', { className: name }, element('h2', { textContent: names[name] }),
       ...windows.map(({ minutes, usedPercent, resetsAt }) => {
@@ -2916,6 +2921,29 @@ $('check-again').addEventListener('click', guard(async () => {
   }
 }));
 
+function applyAgentUpdate(status) {
+  const readyAgents = showAgents(status);
+  guardQuietly(showQuota)();
+  guardQuietly(loadModels)();
+  if (!agents.some((item) => item.checking) && !readyAgents.length) {
+    showProblem('No agent is ready yet. The bottom of the sidebar says what to do');
+  } else if (readyAgents.length) {
+    showProblem('');
+  }
+}
+
+async function waitForBackgroundChecks() {
+  while (agents.some((item) => item.checking)) {
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    if (!agents.some((item) => item.checking)) break;
+    try {
+      applyAgentUpdate(await api('GET', 'status'));
+    } catch {
+      break;
+    }
+  }
+}
+
 if (native) {
   document.documentElement.classList.add('native');
   $('workspace-help').textContent = 'Leave this empty and Protheon makes a new folder in ~/Samut.';
@@ -2929,15 +2957,16 @@ await guard(async () => {
   }
   let available;
   try {
-    opening?.step(0.1, 'Checking Claude, Codex and Gemini');
+    opening?.step(0.25, 'Loading Protheon');
     const status = await whenReady();
     setTheme(status.theme);
     document.body.classList.toggle('nav-closed', status.sidebar === 'closed');
     available = showAgents(status);
-    guard(showQuota)();
-    guardQuietly(loadModels)();
-    opening?.step(0.85, 'Fetching your chats');
-    await loadChats();
+    opening?.step(0.65, 'Loading your chats');
+    await Promise.all([
+      loadChats(),
+      Promise.race([document.fonts?.ready ?? Promise.resolve(), new Promise((resolve) => setTimeout(resolve, 350))]),
+    ]);
     await opening?.step(1, 'Ready');
     $('app').hidden = false;
     const wanted = chats.find((chat) => `#${chat.id}` === location.hash);
@@ -2945,6 +2974,9 @@ await guard(async () => {
   } finally {
     opening?.leave();
   }
-  if (!available.length) showProblem('No agent is ready yet. The bottom of the sidebar says what to do');
+  guardQuietly(showQuota)();
+  guardQuietly(loadModels)();
+  if (agents.some((item) => item.checking)) void waitForBackgroundChecks();
+  else if (!available.length) showProblem('No agent is ready yet. The bottom of the sidebar says what to do');
   await native?.postMessage({ do: 'ready' });
 })();
