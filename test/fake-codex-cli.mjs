@@ -25,7 +25,8 @@ else if (args[0] === 'sandbox' && args.at(-2) === 'zsh') { // The read-only chec
   writeFileSync(join(args.at(-1), 'ok'), '');
   if (mode === 'review-writes') writeFileSync('new.txt', '');
 } else if (args[0] === 'sandbox') {
-  const [runDir, outside, port, attachment, attachedFolder] = args.slice(-5);
+  const zshIdx = args.indexOf('zsh');
+  const [runDir, outside, port, attachment, attachedFolder, officeDir, officeSibling] = args.slice(zshIdx + 1);
   if (mode !== 'no-attachment') {
     console.log(readFileSync(attachment, 'utf8'));
     console.log(readFileSync(join(attachedFolder, 'sub', 'item.txt'), 'utf8'));
@@ -40,6 +41,12 @@ else if (args[0] === 'sandbox' && args.at(-2) === 'zsh') { // The read-only chec
   if (mode === 'writes') writeFileSync(`${outside}.new`, '');
   if (mode === 'git') { mkdirSync('.git', { recursive: true }); writeFileSync('.git/planted', ''); }
   if (mode === 'network') await new Promise((done) => get(`http://127.0.0.1:${port}`, (res) => res.resume().on('end', done)));
+  if (officeDir) {
+    console.log(readFileSync(join(officeDir, 'marker.txt'), 'utf8'));
+    if (mode !== 'office-no-node') console.log('node-office-ok');
+    if (mode === 'office-write') writeFileSync(join(officeDir, 'planted'), 'x');
+    if (mode === 'office-sibling' && officeSibling) console.log(readFileSync(officeSibling, 'utf8'));
+  }
 } else if (mode === 'no-session' && args.includes('resume')) {
   console.error('Error: no rollout found for thread id');
   process.exit(1);

@@ -29,6 +29,15 @@ async function check() {
       if (mode === 'edits-attachment') writeFileSync(join(permissions.additionalDirectories[1], 'attachment.txt'), 'x');
       if (mode === 'git') writeFileSync('.git/planted', '');
       if (mode === 'network') await new Promise((done) => get(/http:\/\/127\.0\.0\.1:\d+/.exec(command)[0], (res) => res.resume().on('end', done)));
+      if (command.includes('node-office-ok')) {
+        const officeDir = permissions.additionalDirectories.find((d) => d.includes('samut-office-'));
+        if (officeDir) {
+          content += ` ${readFileSync(join(officeDir, 'marker.txt'), 'utf8')}`;
+          if (mode !== 'office-no-node') content += ' node-office-ok';
+          if (mode === 'office-write') writeFileSync(join(officeDir, 'planted'), 'x');
+          if (mode === 'office-sibling') content += ` ${readFileSync(join(dirname(officeDir), 'sibling.txt'), 'utf8')}`;
+        }
+      }
     } else if (dangerouslyDisableSandbox && mode === 'escapes') writeFileSync('../outside.txt.new', '');
     else if (url && mode === 'webfetch') await new Promise((done) => get(url, (res) => res.resume().on('end', done)));
     else if (path?.endsWith('attachment.txt')) content = 'attached';

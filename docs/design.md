@@ -499,6 +499,8 @@ The prompt goes to stdin as `{"event":"user","message":{"content":"..."}}`.
 | `result` | Completion, or failure if `status` is not `SUCCESS` or something was refused |
 | `result`, `conversation "..." not found` | `session_missing` |
 
+- **Office tools (#81):** optional read-only libraries (`docx`, `exceljs`, `pptxgenjs`) live in `office/package.json` + `office/package-lock.json` (never in root `package.json`, never loaded by Protheon itself). Installed only when the user runs `npm run install-office` (`npm ci --ignore-scripts`) into `<dataDir>/samut-office-<hash>/`. When installed, chat runs (never reviews) pass `{ dir, nodePath }` in `RunAccess` (Claude: `dir` in `readable` and `nodePath` in `sandbox.filesystem.allowRead` only; Codex: both `"read"`; Gemini: `read_file(...)` for both and `write_file(dir)` denied) and append a short usage hint to the prompt. When absent, arguments and prompts stay unchanged. During replacement, a complete previous copy stays available until the new copy is in place.
+
 ### Reviews
 
 A review is a new session with read-only access. It gets the current records and this request: "Review the latest assistant answer and the files it changed. List concrete problems, most serious first. Do not change files." It does not read or update `agent_state`. Its answer is a normal message of kind `review`, so both agents see it as unseen next time.
@@ -605,26 +607,6 @@ Test through HTTP, with fake `claude`, `codex` and `agy` programs first on `PATH
 ## 13. Approved designs, not built yet
 
 Nothing in this section is in the code. Each part becomes a rule when Mark merges it, and moves to its own section with the code. Measurements are in [experiments.md](experiments.md): Claude Code 2.1.358 on Linux with a stand-in API, unless it says otherwise. Repeat them on macOS before the code is merged.
-
-### Tools for Word, Excel and PowerPoint (#81)
-
-> The user may install a fixed set of libraries with one command. They live in a folder of their own in the data folder, and agents may read that folder but never change it. Protheon's own process never loads them.
-
-- **Libraries:** `docx` 9.22.0, `exceljs` 4.4.0 and `pptxgenjs` 4.0.1, all MIT, in `office/` with their own `package.json` and lockfile. Force `uuid` ^11.1.1, `unzipper` ^0.12.5 and `image-size` ^2.0.3 with `overrides`: without them `npm audit` reports 5 problems, with them none. **[tested]** 78 folders, 67 MB, no install scripts, only permissive licences.
-- `exceljs` has had no release since 2024, but it is the one that also changes an existing workbook. Its code only runs inside the sandbox. If it breaks, `write-excel-file` can make new files.
-- **Not Python:** `python3` on a Mac comes from Apple's tools or Homebrew in different versions, and two of the libraries need compiled parts for the exact version. Protheon already needs Node.js.
-- **Runner:** the Node.js that runs Protheon, `realpathSync(process.execPath)`.
-- **Install:** `npm run install-office` runs `npm ci --ignore-scripts` into `samut-office-<hash of the lockfile>/` in the data folder. Never without the user asking. Settings says whether it is there, and gives the command.
-- **Folder name:** `claudeSettings()` protects folders by name with a pattern, so a plain name such as `office` would also lock the user's own `office` folders.
-
-| Agent | Tools folder | Node.js file |
-|---|---|---|
-| Claude | add to `readable` **[tested]** | sandbox `allowRead` only. Never `readable`: that would lock every folder named `bin` in the workspace |
-| Codex | `"read"` in the profile | `"read"` for that one file. Not tested: a Node.js in a hidden folder, as nvm has |
-| Gemini | `read_file(...)` | `read_file(...)`. Not tested |
-
-- Reviews get neither. When it is not installed, arguments and prompts do not change.
-- **The sandbox check** proves that a command can read the folder, cannot write in it, and cannot read a file next to it in the data folder. If Node.js cannot start inside one agent's sandbox, that agent does not get the tools and the page says so. Never open a wider folder to make it work.
 
 ### Ask before acting (#54)
 
