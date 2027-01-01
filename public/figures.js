@@ -333,6 +333,7 @@ export function createFigures() {
     const drawn = new Map();
     for (const node of seen) {
       if (!node.isConnected) { seen.delete(node); eyes.unobserve(node); continue; }
+      if (node.offsetParent === null) continue; // Hidden pane (e.g. narrow split): pause drawing.
       const key = `${node.dataset.name} ${node.dataset.busy}`;
       if (!drawn.has(key)) drawn.set(key, paint(node.dataset.name, node.dataset.busy === 'true', node, dt));
       copy(node, drawn.get(key));

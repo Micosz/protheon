@@ -43,4 +43,69 @@ test('app.js keeps a single page-level EventSource and pane-template has no hard
     const hits = outsideTemplate.match(new RegExp(`\\bid="${id}"`, 'g')) ?? [];
     assert.equal(hits.length, 1, `expected exactly one #${id} outside pane-template`);
   }
+
+  // Split-view wiring (#86): 420px minimum width, hash parsing, keyboard splitter, Open beside, and hidden-pane figure pause.
+  assert.match(appJs, /const MIN_PANE_WIDTH = 420/);
+  assert.match(appJs, /function parseHashChats\(/);
+  assert.match(appJs, /role: 'separator'/);
+  assert.match(appJs, /ArrowLeft/);
+  assert.match(appJs, /Open beside/);
+  const figuresJs = readFileSync(new URL('../public/figures.js', import.meta.url), 'utf8');
+  assert.match(figuresJs, /offsetParent === null/);
+});
+
+test('two chats in different folders stream [slow] concurrently over one /api/events stream and stop independently', async (t) => {
+  const app = await start(t);
+  const a = await app.createChat({ title: 'Left chat' });
+  const b = await app.createChat({ title: 'Right chat' });
+
+  // Open a single /api/events stream and collect events for both chats.
+  const controller = new AbortController();
+  t.after(() => controller.abort());
+  const sse = await fetch(`${app.origin}/api/events`, { headers: { cookie: app.cookie }, signal: controller.signal });
+  assert.equal(sse.status, 200);
+  const seenByChat = new Map<string, string[]>();
+  const reader = sse.body!.getReader();
+  const decoder = new TextDecoder();
+  let buf = '';
+  const pump = (async () => {
+    try {
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buf += decoder.decode(value, { stream: true });
+        const parts = buf.split('\n\n');
+        buf = parts.pop() ?? '';
+        for (const chunk of parts) {
+          for (const line of chunk.split('\n')) {
+            if (!line.startsWith('data:')) continue;
+            const ev = JSON.parse(line.slice(5).trim());
+            if (ev.chatId) seenByChat.set(ev.chatId, [...(seenByChat.get(ev.chatId) ?? []), ev.type]);
+          }
+        }
+      }
+    } catch {
+      // Aborted at test end.
+    }
+  })();
+
+  await Promise.all([
+    app.send(a.id, 'claude', '[slow] left message'),
+    app.send(b.id, 'codex', '[slow] right message'),
+  ]);
+
+  // Wait until both chats are actively running at the same time, then stop only the left chat.
+  const leftRunning = await app.until(a.id, (d) => d.runs.at(-1)?.status === 'running');
+  await app.until(b.id, (d) => d.runs.at(-1)?.status === 'running');
+  await app.request('POST', `runs/${leftRunning.runs.at(-1).id}/stop`);
+
+  const leftDone = await app.finished(a.id);
+  const rightDone = await app.finished(b.id);
+  assert.equal(leftDone.runs.at(-1).status, 'stopped');
+  assert.equal(rightDone.runs.at(-1).status, 'succeeded');
+  assert.ok((seenByChat.get(a.id) ?? []).includes('status'));
+  assert.ok((seenByChat.get(b.id) ?? []).includes('status'));
+
+  controller.abort();
+  await pump;
 });
