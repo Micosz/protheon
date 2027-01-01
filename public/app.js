@@ -2618,7 +2618,8 @@ const resetLabel = (time) => {
   const date = new Date(time);
   const now = new Date();
   const sameDay = date.getFullYear() === now.getFullYear() && date.getMonth() === now.getMonth() && date.getDate() === now.getDate();
-  return `Resets ${date.toLocaleString('en-GB', sameDay ? { timeStyle: 'short' } : { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}`;
+  const day = sameDay ? '' : `${date.toLocaleDateString('en-GB', { day: 'numeric', month: 'short' })} `; // Joined here: Safari puts a wide "at" between them.
+  return day + date.toLocaleTimeString('en-GB', { timeStyle: 'short' });
 };
 async function loadModels() {
   models = await api('GET', 'models');
@@ -2640,8 +2641,8 @@ async function showQuota() {
         return element('p', { title: resetsAt ? `Resets ${when(resetsAt)}` : '' },
           element('span', { textContent: span(minutes) }),
           meter,
-          element('span', { className: 'pct', textContent: `${percent}%` }),
-          ...(resetsAt ? [element('small', { className: 'reset', textContent: resetLabel(resetsAt) })] : []));
+          element('span', { className: percent >= 80 ? 'pct high' : 'pct', textContent: `${percent}%` }),
+          ...(resetsAt ? [element('small', { className: 'reset' }, element('span', { className: 'unseen', textContent: 'Resets ' }), resetLabel(resetsAt))] : []));
       }),
       ...(windows.length ? [] : [element('p', { textContent: 'Usage unknown' })]));
   }));
