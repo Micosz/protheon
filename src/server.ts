@@ -7,6 +7,7 @@ import { isUtf8 } from 'node:buffer';
 import { agentNames, type AgentModel, type AgentName, type Agents, type AgentStatus } from './agent.ts';
 import { createAttachments } from './attachments.ts';
 import { createBackups } from './backup.ts';
+import { askCalendar, defaultCalendarStatus, type CalendarClaudeRunner, type CalendarReaderFn, type CalendarStatusFn } from './calendar-ask.ts';
 import { listSubtasks, type CopyStatus } from './coordinator.ts';
 import { applyCopyChanges, inspectCopy, MergeConflictError, removeFolderCopy, undoAccept, type CopyCommand } from './copies.ts';
 import { openDb } from './db.ts';
@@ -55,6 +56,9 @@ export type ServerOptions = {
   /** Run initial agent sandbox checks after the server becomes ready, so the page opens immediately. */
   checkAgentsInBackground?: boolean;
   readWebPage?: ReadWebPage;
+  calendarClaude?: CalendarClaudeRunner;
+  calendarReader?: CalendarReaderFn;
+  calendarStatus?: CalendarStatusFn;
   onRunEnd?(run: { chatId: string; title: string; status: string }): void;
 };
 
@@ -1286,6 +1290,34 @@ export async function startServer(options: ServerOptions) {
         else if (id === 'keep') await lease.keepLocal();
         else throw new AppError(404, 'not_found', 'Not found');
         return reply(200, readStatus());
+      }
+      case 'GET calendar/:id': {
+        if (id !== 'status') throw new AppError(404, 'not_found', 'Not found');
+        const checkStatus = options.calendarStatus ?? defaultCalendarStatus(options.dataDir);
+        const { connected } = await checkStatus();
+        const claudeAvailable = !checking.has('claude') && Boolean(statuses.claude && !statuses.claude.problem);
+        return reply(200, { connected, claudeAvailable });
+      }
+      case 'POST calendar/:id': {
+        if (id !== 'ask') throw new AppError(404, 'not_found', 'Not found');
+        lease.assertWritable();
+        const claudeAvailable = !checking.has('claude') && Boolean(statuses.claude && !statuses.claude.problem);
+        if (!claudeAvailable) throw new AppError(503, 'agent_unavailable', 'Claude is not ready yet');
+        const body = await readJson(req);
+        const result = await askCalendar(
+          {
+            question: typeof body.question === 'string' ? body.question : '',
+            startDate: typeof body.startDate === 'string' && body.startDate ? body.startDate : undefined,
+            endDate: typeof body.endDate === 'string' && body.endDate ? body.endDate : undefined,
+          },
+          {
+            dataDir: options.dataDir,
+            now: options.now,
+            runClaude: options.calendarClaude,
+            readCalendar: options.calendarReader,
+          },
+        );
+        return reply(200, result);
       }
       case 'GET events': {
         const from = req.headers['last-event-id'] ?? url.searchParams.get('after');
