@@ -293,9 +293,9 @@ test('Step 4: answered cards remain readable in chat history and Enter is blocke
   assert.ok(typeof reloaded.requests[0].answeredAt === 'number');
 
   // Card UI prevents Enter submission, preserves pending picks in memory, and disables Allow selected when none are checked.
-  const appJs = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
-  assert.match(appJs, /function permissionCard\(/);
-  assert.match(appJs, /event\.key === 'Enter'\) event\.preventDefault\(\)/);
-  assert.match(appJs, /pendingPermissionPicks/);
-  assert.match(appJs, /textContent: 'Allow selected', disabled: readOnly \|\| selected\.size === 0/);
+  const paneJs = readFileSync(new URL('../public/pane.js', import.meta.url), 'utf8');
+  assert.match(paneJs, /function permissionCard\(/);
+  assert.match(paneJs, /event\.key === 'Enter'\) event\.preventDefault\(\)/);
+  assert.match(paneJs, /pendingPermissionPicks/);
+  assert.match(paneJs, /textContent: 'Allow selected', disabled: readOnly \|\| selected\.size === 0/);
 });
