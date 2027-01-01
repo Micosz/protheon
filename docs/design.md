@@ -755,7 +755,7 @@ Create a new [Personal mode](https://support.google.com/cloud/answer/15544987) a
 
 Only the helper's explicit connect command starts the [desktop flow](https://developers.google.com/identity/protocols/oauth2/native-app). Open the system browser, use fresh PKCE S256 and random single-use state, bind an ephemeral port on 127.0.0.1 and validate Host, callback path and state before exchanging the code. Close on completion or timeout. Request offline access. Never log the callback. The Desktop secret cannot authenticate a public client by itself.
 
-Only the helper may access its non-syncing macOS Keychain items for client secret and tokens. Use protected input and Keychain APIs, never argv, environment, files, protocol output, logs or backups for secrets. A service name or access granted to any Node script is insufficient. Require evidence of helper-only access before implementation. On expiry or 401 refresh once and retry the read once. On invalid_grant, revocation or repeated 401 stop, clear invalid credentials and show “Reconnect Google Calendar.” A timeout returns a temporary error. Disconnect revokes the grant and clears local items, reporting any failed revocation. History stays restricted.
+Only the reader and connect and disconnect commands open `calendar/credentials.json` under the data directory. Use mode 0700 for the directory and 0600 for the file, reject symlinks and rename a temporary file from the same directory. The server may pass the data path and must keep the file out of backups. Read the client secret from stdin with echo off. Keep secrets out of arguments, environment, protocol output and logs. Programs running outside the sandbox under the same macOS account can read the file, so grant only event reads. Explicitly deny sandboxed commands access to the data directory and check that the Read tool also refuses the credential file. On expiry or 401 refresh once and retry the read once. On invalid_grant, revocation or repeated 401 stop, clear invalid credentials and show “Reconnect Google Calendar.” A timeout returns a temporary error. Disconnect revokes the grant and clears local items, reporting any failed revocation. History stays restricted.
 
 [Anthropic's CLI terms](https://code.claude.com/docs/en/legal-and-compliance) distinguish personal use of the unmodified CLI from routing requests for others. Keep the user's own CLI sign-in and interactive requests only. Under [Google's user data policy](https://developers.google.com/terms/api-services-user-data-policy) and [Workspace rules](https://developers.google.com/workspace/workspace-api-user-data-developer-policy), limit transfer to the disclosed feature with consent. Verify provider retention and exclusion from generalized model training before enabling. If those conditions cannot be established, defer. Personal mode alone establishes no permission to share data. No OpenAI or other model receives this history.
 
@@ -796,6 +796,10 @@ Keep “Calendar · Read only · Claude only” visible throughout the chat. Bef
 > Cancel / Start Calendar chat
 
 Repeat the loss warning before restore. Before export show “This file may contain private event details. Anyone with the file can read them.” Never render event content as trusted controls.
+
+### Experiment gates
+
+B1–B3 must pass before coding #160. Stop all Calendar work if B1 fails and keep safe mode. B4–B5 must pass before using a real account. See the [experiment table](experiments.md#calendar-41).
 
 ### Work after approval
 
