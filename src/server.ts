@@ -1111,6 +1111,7 @@ export async function startServer(options: ServerOptions) {
 
         const createdAttachments: string[] = [];
         const allowedFiles: string[] = [];
+        const allowedSites: string[] = [];
         const allowedIds: string[] = [];
         const expiredIds: string[] = [];
         const deniedIds: string[] = [];
@@ -1132,8 +1133,8 @@ export async function startServer(options: ServerOptions) {
               allowedFiles.push(verified.name);
               allowedIds.push(row.id);
             } else {
-              // Site allowance is wired in Step 3.
-              deniedIds.push(row.id);
+              allowedSites.push(row.target);
+              allowedIds.push(row.id);
             }
           }
 
@@ -1151,12 +1152,16 @@ export async function startServer(options: ServerOptions) {
             for (const rid of deniedIds) db.run("UPDATE requests SET status = 'denied', answered_at = ? WHERE id = ?", now, rid);
           });
 
-          const prompt = `The user allowed you to read ${allowedFiles.join(', ')}. A copy is attached. Continue.`;
-          const sent = await runner.enqueueOrSend(
+          const parts: string[] = [];
+          if (allowedFiles.length) parts.push(`The user allowed you to read ${allowedFiles.join(', ')}. A copy is attached.`);
+          if (allowedSites.length) parts.push(`The user allowed you to reach ${allowedSites.join(', ')} for this run.`);
+          parts.push('Continue.');
+          const prompt = parts.join(' ');
+          const runId = await runner.send(
             run.chatId, run.agent, { model: run.model, effort: run.effort },
-            { text: prompt, attachmentIds: createdAttachments, queue: true },
+            { type: 'message', text: prompt, attachmentIds: createdAttachments, allowedHosts: allowedSites },
           );
-          return reply(202, { ...sent, requests: listChatRequests(db, run.chatId, now).filter((r) => r.runId === run.id) });
+          return reply(202, { runId, requests: listChatRequests(db, run.chatId, now).filter((r) => r.runId === run.id) });
         } catch (error) {
           for (const attId of createdAttachments) {
             try { attachments.remove(attId); } catch {}

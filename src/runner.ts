@@ -29,7 +29,7 @@ type Result = {
   commandOutputs?: string[];
 };
 type RunOrigin = 'user' | 'report' | 'schedule';
-type Task = { type: 'message'; text: string; attachmentIds: unknown; replaces?: string; origin?: RunOrigin; unattended?: boolean } | { type: 'retry'; runId: string } | { type: 'review' } | { type: 'side'; text: string };
+type Task = { type: 'message'; text: string; attachmentIds: unknown; replaces?: string; origin?: RunOrigin; unattended?: boolean; allowedHosts?: string[] } | { type: 'retry'; runId: string } | { type: 'review' } | { type: 'side'; text: string };
 /** One run that is waiting or working. */
 type Job = {
   runId: string;
@@ -49,6 +49,7 @@ type Job = {
   role: 'chat' | 'coordinator' | 'task';
   model: string | null;
   effort: string | null;
+  allowedHosts?: string[];
   /** Text that is being written now. It is not saved until its part is whole. */
   live: string;
   /** What the prompt says about the files linked to the project. */
@@ -395,6 +396,7 @@ export function createRunner(options: {
     const copyPlan = planCopy(row, kind);
     jobs.set(runId, {
       runId, chatId, projectId: row.projectId, agentName, agent, kind, readOnly, unattended, role: row.role, model, effort,
+      allowedHosts: task.type === 'message' && task.allowedHosts?.length ? task.allowedHosts : undefined,
       live: '', links: '', workspace: copyPlan.workspace, realWorkspace: row.workspace,
       useCopy: copyPlan.useCopy, needsNewCopy: copyPlan.needsNewCopy, independent: row.copyIndependent === 1, chatRowid: row.rowid,
       rebuilt: false, started: false, launched: false, done: Promise.withResolvers(),
@@ -808,7 +810,7 @@ export function createRunner(options: {
     const office = job.kind === 'chat' && !job.readOnly && (!options.officeAvailable || options.officeAvailable(agentName))
       ? findOfficeTools(options.dataDir)
       : null;
-    const { file, args, env, cleanUp, input } = agent.command({ sessionId: resumed, workspace: job.workspace, runDir, network: Boolean(readChat(chatId)!.network), attachments, model: job.model, effort: job.effort, readOnly: job.readOnly, office });
+    const { file, args, env, cleanUp, input } = agent.command({ sessionId: resumed, workspace: job.workspace, runDir, network: Boolean(readChat(chatId)!.network), attachments, model: job.model, effort: job.effort, readOnly: job.readOnly, office, allowedHosts: job.allowedHosts });
     const text = db.get<{ text: string }>('SELECT text FROM messages WHERE chat_id = ? AND seq = ?', chatId, prompt_seq)?.text ?? REVIEW;
     const asked = prompt_seq === null ? [] : db.all<{ text: string }>("SELECT text FROM messages m JOIN runs r ON r.id = m.run_id WHERE m.chat_id = ? AND author = 'user' AND seq <= ? AND replaced_at IS NULL AND (r.kind != 'side' OR r.id = ?) ORDER BY seq", chatId, prompt_seq, runId);
     const skills = useSkills(rules.home, asked.map((message) => message.text), runDir);

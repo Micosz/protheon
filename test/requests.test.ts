@@ -233,3 +233,37 @@ test('Step 2: allowing a file attaches a copy; swapping the file or replacing it
   const afterDeny = await app.finished(chat.id);
   assert.equal(afterDeny.requests.filter((r: any) => r.target === once).length, 1);
 });
+
+test('Step 3: allowing a site applies to one run only, next run returns to allowedDomains [], and allowed-host leak fails sandbox_failed', async (t) => {
+  const app = await startClaudeApp(t);
+  const chat = await app.createChat();
+
+  app.denials({ commandOutput: 'deny network-outbound registry.npmjs.org:443 (host is not on the allow list)' });
+  await app.send(chat.id, 'install pkg', { agent: 'claude' });
+  const first = await app.finished(chat.id);
+  const req = first.requests[0];
+  assert.equal(req.kind, 'site');
+  assert.equal(req.target, 'registry.npmjs.org');
+
+  app.denials(null);
+  const allowRes = await app.request('POST', `runs/${req.runId}/requests`, { allow: [req.id] });
+  assert.equal(allowRes.status, 202);
+  await app.finished(chat.id);
+
+  // Next normal run must go back to allowedDomains: [].
+  await app.send(chat.id, 'follow up', { agent: 'claude' });
+  await app.finished(chat.id);
+
+  const settingsOf = (call: any) => JSON.parse(call.args[call.args.indexOf('--settings') + 1]);
+  const toolsOf = (call: any) => call.args[call.args.indexOf('--tools') + 1].split(',');
+  const [c1, c2, c3] = app.calls();
+  assert.deepEqual(settingsOf(c1).sandbox.network.allowedDomains, []);
+  assert.deepEqual(settingsOf(c2).sandbox.network.allowedDomains, ['registry.npmjs.org']);
+  assert.ok(!toolsOf(c2).includes('WebFetch'), 'site allow must not turn on WebFetch');
+  assert.deepEqual(settingsOf(c3).sandbox.network.allowedDomains, []);
+
+  // Sandbox check must fail if allowing a host leaks to 127.0.0.1.
+  app.mode('allowed-host-leak');
+  const blocked = await app.send(chat.id, 'should fail', { agent: 'claude' });
+  assert.deepEqual([blocked.status, blocked.body.error?.code], [503, 'sandbox_failed']);
+});
