@@ -513,6 +513,12 @@ Run this at every start, before every message is accepted (it takes about 0.2 se
 
 For Codex, run `codex sandbox -c ... -- COMMAND` with the same `CODEX_HOME` and profile as a real run. It needs no sign-in and uses no quota. **[tested]** For Claude, start the real CLI with the same settings, an empty `CLAUDE_CONFIG_DIR` and a stand-in API on `127.0.0.1` that orders exact tool calls (`src/claude-check.ts`); check the file tools too. It takes about 0.8 seconds. **[tested]** For Gemini, do the same with an empty home (`src/gemini-check.ts`). A refused call ends a turn, so the check sends several messages, and fails if any call was never tried. It takes about 1.3 seconds. **[tested]** If the check fails, disable that agent and return `sandbox_failed`. Never fall back to running without a sandbox.
 
+### Calendar reader prototype (#159)
+
+This is separate from the app and the Claude adapter. The stdio entry point in `src/calendar-mcp.ts` advertises only `list_events` and fails closed on reads. It accepts no credentials. There is no live connection or sign-in command yet. Do not wire it to a chat until the helper alone can access its non-syncing Keychain items and the checks in #158 have passed.
+
+`test/calendar.test.ts` wires the reader to `src/calendar-google.ts` with a test-only in-memory grant and loopback HTTP transport. It tests desktop PKCE and state, primary-only reads, one refresh, revocation and disconnect. Search stays local. Read at most four pages of 50 events and 512 KiB each, return at most 20 matches in 32 KiB of JSON, and flag incomplete results. All-day end dates are exclusive.
+
 ## 8. Web security
 
 Any website open in the browser can send requests to `127.0.0.1`, and Protheon can start agents. All of these are required:
