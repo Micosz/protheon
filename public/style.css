@@ -996,3 +996,19 @@ input[type=radio], input[type=checkbox] { accent-color: var(--water); }
     scale: .96;
   }
 }
+
+/* Floating Quote/Reply button on selected answer text (#55) */
+.quote-reply {
+  position: absolute;
+  z-index: 4;
+  padding: 4px 12px;
+  border: 1px solid var(--pill);
+  border-radius: 99px;
+  background: var(--pill);
+  color: var(--on-pill);
+  font-size: .82rem;
+  font-weight: 500;
+  box-shadow: 0 8px 20px var(--shade);
+  cursor: pointer;
+}
+.quote-reply:hover { background: var(--water); border-color: var(--water); color: var(--ground); }
