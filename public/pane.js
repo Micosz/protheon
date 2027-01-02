@@ -416,15 +416,31 @@ export function createPane(root, ctx) {
   }
 
   function reviewButton(run) {
-    const other = ctx.getAgents().find((item) => item.available && item.name !== run.agent) ?? ctx.getAgents().find((item) => item.available);
-    const button = element('button', { type: 'button', className: 'quiet', textContent: other ? `Ask ${names[other.name]} to review` : 'Review', disabled: !other || Boolean(mainWork()) || ctx.getReadOnly() });
+    const available = ctx.getAgents().filter((item) => item.available);
+    const defaultAgent = available.find((item) => item.name !== run.agent) ?? available[0] ?? null;
+    const disabled = !defaultAgent || Boolean(mainWork()) || ctx.getReadOnly();
+    const button = element('button', { type: 'button', className: 'quiet', textContent: defaultAgent ? `Ask ${names[defaultAgent.name]} to review` : 'Review', disabled });
+    if (available.length <= 1) {
+      button.addEventListener('click', guard(async () => {
+        if (!defaultAgent) return;
+        button.disabled = true;
+        await api('POST', `chats/${current.chat.id}/review`, { agent: defaultAgent.name });
+        await reload();
+      }));
+      return button;
+    }
+    const select = element('select', { className: 'review-select', ariaLabel: 'Reviewer agent', disabled },
+      ...available.map((item) => element('option', { value: item.name, textContent: names[item.name] ?? item.name, selected: item.name === defaultAgent.name })));
+    select.addEventListener('change', () => {
+      button.textContent = `Ask ${names[select.value] ?? select.value} to review`;
+    });
     button.addEventListener('click', guard(async () => {
-      if (!other) return;
       button.disabled = true;
-      await api('POST', `chats/${current.chat.id}/review`, { agent: other.name });
+      select.disabled = true;
+      await api('POST', `chats/${current.chat.id}/review`, { agent: select.value });
       await reload();
     }));
-    return button;
+    return element('span', { className: 'review-picker' }, select, button);
   }
 
   function answerNodes(run, events, messages) {
