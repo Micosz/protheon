@@ -556,16 +556,20 @@ export async function startServer(options: ServerOptions) {
       case 'GET chats': {
         const query = `%${(url.searchParams.get('q') ?? '').slice(0, 200).replace(/[\\%_]/g, '\\$&')}%`;
         return reply(200, {
-          chats: db.all<ChatRow & { active: number; lastRun: string | null }>( // max(rowid) picks the row that the other columns come from.
-            `SELECT ${chatColumns}, EXISTS (SELECT 1 FROM runs WHERE chat_id = chats.id AND status IN ('queued', 'running')) AS active, lastRun
+          chats: db.all<ChatRow & { active: number; waitingApproval: number; lastRun: string | null }>( // max(rowid) picks the row that the other columns come from.
+            `SELECT ${chatColumns},
+               EXISTS (SELECT 1 FROM runs WHERE chat_id = chats.id AND status IN ('queued', 'running')) AS active,
+               EXISTS (SELECT 1 FROM requests rq JOIN runs rr ON rr.id = rq.run_id WHERE rr.chat_id = chats.id AND rq.status = 'pending') AS waitingApproval,
+               lastRun
              FROM chats LEFT JOIN (
                SELECT chat_id, max(rowid), json_object('agent', agent, 'kind', kind, 'status', status, 'errorMessage', error_message,
                  'startedAt', started_at, 'endedAt', ended_at) AS lastRun
                FROM runs WHERE kind != 'side' GROUP BY chat_id) ON chat_id = chats.id
              WHERE title LIKE ?1 ESCAPE '\\' OR EXISTS (SELECT 1 FROM messages WHERE chat_id = chats.id AND text LIKE ?1 ESCAPE '\\')
              ORDER BY updated_at DESC, chats.rowid DESC`, query)
-            .map(({ copyWorkspace, copyBaseSnapshot, copyIndependent, acceptSnapshot, acceptedSnapshot, ...chat }) => ({
+            .map(({ copyWorkspace, copyBaseSnapshot, copyIndependent, acceptSnapshot, acceptedSnapshot, waitingApproval, ...chat }) => ({
               ...chat, network: Boolean(chat.network), starred: Boolean(chat.starred), active: Boolean(chat.active),
+              waitingApproval: Boolean(waitingApproval),
               independent: copyIndependent === 1, hasCopy: Boolean(copyWorkspace && existsSync(copyWorkspace)),
               undoAvailable: Boolean(acceptSnapshot), lastRun: chat.lastRun && JSON.parse(chat.lastRun),
             })),

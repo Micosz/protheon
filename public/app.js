@@ -557,6 +557,7 @@ function chatNode(chat) {
   const button = element('button', { type: 'button' }, element('span', { textContent: chat.title }));
   if (openChatIds().has(chat.id)) button.setAttribute('aria-current', 'true');
   if (chat.active) button.append(workingMark());
+  else if (chat.waitingApproval) button.append(approvalMark());
   button.addEventListener('click', guard(async () => {
     await openChat(chat.id);
     if (document.body.classList.contains('nav-peek') && !$('search').hidden) await closeSearch();
@@ -570,7 +571,8 @@ function chatNode(chat) {
   remove.disabled ||= Boolean(chat.active);
   return element('li', {}, button, beside, remove);
 }
-const workingMark = () => element('i', { className: 'zero', title: 'Working', role: 'img', ariaLabel: 'Working' });
+const workingMark = () => element('i', { className: 'status-dot running', title: 'Working', role: 'img', ariaLabel: 'Working' });
+const approvalMark = () => element('i', { className: 'status-dot waiting', title: 'Waiting for approval', role: 'img', ariaLabel: 'Waiting for approval' });
 function iconButton(icon, title, ariaLabel, action) {
   const button = element('button', { type: 'button', className: 'icon', title, ariaLabel, disabled: readOnly });
   button.append($(icon).content.cloneNode(true));
@@ -597,6 +599,7 @@ function projectsNode() {
     const button = element('button', { type: 'button', ariaExpanded: String(project.id === open) }, $('case').content.cloneNode(true), element('span', { textContent: project.name }));
     if ((!cur && project.id === open) || isCoord) button.setAttribute('aria-current', 'true');
     if (project.id !== open && mine.some((chat) => chat.active)) button.append(workingMark());
+    else if (project.id !== open && mine.some((chat) => chat.waitingApproval)) button.append(approvalMark());
     button.addEventListener('click', guard(() => (readOnly ? goHome(project) : openProjectCoordinator(project))));
     const start = element('button', { type: 'button', className: 'icon start', title: 'New chat in this project', ariaLabel: `New chat in “${project.name}”`, textContent: '+', disabled: readOnly });
     start.addEventListener('click', guard(() => goHome(project)));
