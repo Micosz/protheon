@@ -503,8 +503,24 @@ export function createPane(root, ctx) {
       const used = current.used.get(run.id);
       if (used) foot.append(element('small', { textContent: tokensText(used), title: tokensText(used, wholeFmt) }));
       nodes.push(foot);
+      if (latest && run.agent === 'claude' && run.kind === 'chat' && run.status === 'succeeded' && !current.runs.some(activeRun)) {
+        const suggestion = events.findLast((event) => event.type === 'suggestion')?.payload?.text;
+        if (typeof suggestion === 'string' && suggestion.trim()) nodes.push(suggestionButton(suggestion.trim()));
+      }
     }
     return nodes;
+  }
+
+  function suggestionButton(text) {
+    const btn = element('button', { type: 'button', className: 'suggestion', textContent: text });
+    btn.addEventListener('click', () => {
+      const input = q('text');
+      input.value = input.value.trim() ? `${input.value}\n${text}` : text;
+      input.focus();
+      fit();
+      drawComposer();
+    });
+    return btn;
   }
 
   function speaker(run, label) {

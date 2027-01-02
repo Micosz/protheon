@@ -243,7 +243,13 @@ for d in ${kept.join(' ')}; do mkdir $d; echo x > $d/planted; done
       if (/[*?[\]]/.test(access.workspace)) throw new AppError(400, 'invalid_workspace', "Claude can't use a folder with * ? [ or ] anywhere in its path. Rename it, or use Codex");
       if (model && /fable/i.test(model) && !hasFable) throw new AppError(403, 'model_locked', 'Fable costs extra on this Claude plan, so Protheon locks it. Choose another model, or use Claude Max or Ultra');
       // Without a name, a continued session would keep the model it used last.
-      return build(access, ['--include-partial-messages', ...(effort ? [`--effort=${effort}`] : []), `--model=${model ?? 'default'}`, ...(sessionId ? [`--resume=${sessionId}`] : [])]);
+      return build(access, [
+        '--include-partial-messages',
+        ...(access.readOnly ? [] : ['--prompt-suggestions', 'true']),
+        ...(effort ? [`--effort=${effort}`] : []),
+        `--model=${model ?? 'default'}`,
+        ...(sessionId ? [`--resume=${sessionId}`] : []),
+      ]);
     },
   };
 }

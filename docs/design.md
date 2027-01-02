@@ -378,6 +378,7 @@ Each adapter does five things: `check()` (installed, signed in, version), `quota
 | `tool` | `{id, name, target}`: a file or web tool, such as `Read` and its path |
 | `command` | `{id, command, exitCode?, output?}`. Sent when it starts and again, with the same `id`, when it ends. Output is cut at 20,000 characters |
 | `notice` | `{code, message}`, such as omitted history or skipped snapshot files |
+| `suggestion` | `{text}`: optional follow-up prompt suggestion from Claude (`--prompt-suggestions true`), trimmed and capped at 500 chars. Never saved to `messages` or sent to another agent |
 | `usage` | `{inputTokens, cachedInputTokens, outputTokens}`. `inputTokens` includes the cached ones. Saved as the CLI gives it: for one run, but for Codex the total of its session so far ([openai/codex#49574](https://github.com/openai/codex/issues/49574)) |
 | `files` | `{added, changed, deleted}`, as counts. The full list comes from `GET /api/runs/:id/changes` |
 | `restore` | `{undo, snapshot}`: the files were restored, and `snapshot` holds how they were just before |

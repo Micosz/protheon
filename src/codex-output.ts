@@ -6,6 +6,7 @@ export type AgentOutput =
   | { type: 'delta'; text: string }
   | { type: 'tool'; payload: { id: string; name: string; target: string } }
   | { type: 'notice'; payload: { code: string; message: string } }
+  | { type: 'suggestion'; payload: { text: string } }
   | { type: 'usage'; payload: { inputTokens: number; cachedInputTokens: number; outputTokens: number } }
   | { type: 'denials'; denials: { toolName: string; filePath?: string }[] }
   | { type: 'completed' }

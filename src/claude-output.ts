@@ -70,6 +70,10 @@ export function createClaudeParser(file: string) {
         return limits.isUsingOverage
           ? [{ type: 'notice', payload: { code: 'extra_usage', message: "Your plan's limit is used up. Claude is now using usage credits, which cost extra" } }]
           : [];
+      case 'prompt_suggestion': {
+        const text = typeof line.suggestion === 'string' ? line.suggestion.trim().slice(0, 500) : '';
+        return text ? [{ type: 'suggestion', payload: { text } }] : [];
+      }
       case 'result': {
         if (line.startup_failure_reason === 'resume_target_not_found') return []; // Saying nothing means a missing session.
         if (line.is_error || line.subtype !== 'success') return [{ type: 'failed', message: String(line.result || line.errors?.join('\n') || '') }];
