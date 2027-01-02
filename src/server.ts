@@ -12,6 +12,7 @@ import { DEFAULT_KAIROTIC_URL, kairoticCredentials, normalizeKairoticUrl, readKa
 import { listSubtasks, type CopyStatus } from './coordinator.ts';
 import { applyCopyChanges, inspectCopy, MergeConflictError, removeFolderCopy, undoAccept, type CopyCommand } from './copies.ts';
 import { openDb } from './db.ts';
+import { summarizeRecords } from './history.ts';
 import { pickDefaultModel, readDefaultModels, saveDefaultModels, type DefaultModelScope } from './default-models.ts';
 import { AppError } from './errors.ts';
 import { exportChatMarkdown, exportDisposition } from './export.ts';
@@ -884,6 +885,15 @@ export async function startServer(options: ServerOptions) {
         attachments.removeForQueue(row.chatId, row.id);
         db.run('DELETE FROM queued_messages WHERE id = ?', row.id);
         return reply(200, {});
+      }
+      case 'POST chats/:id/compact': {
+        const chat = findChat(id!);
+        const rows = db.all<{ author: string; text: string }>(
+          `SELECT m.author, m.text FROM messages m JOIN runs r ON r.id = m.run_id
+           WHERE m.chat_id = ? AND r.replaced_at IS NULL AND r.kind != 'side' ORDER BY m.seq`, chat.id);
+        const older = rows.length > 2 ? rows.slice(0, -2) : [];
+        const summary = summarizeRecords(older);
+        return reply(200, { summarized: older.length, summary, keptOriginal: rows.length });
       }
       case 'POST chats/:id/review': {
         const body = await readJson(req);

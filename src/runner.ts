@@ -875,7 +875,7 @@ export function createRunner(options: {
     }
     if (omitted) {
       options.onEvent(saveEvent(chatId, runId, 'notice', {
-        code: 'history_omitted', message: `This chat is long, so ${omitted} messages were left out. The agent can still open the full history`,
+        code: 'history_omitted', message: `Earlier messages summarized (${omitted} older messages compacted; full history kept)`,
       }));
     }
     const child = spawn(file, args, { cwd: job.workspace, env: { ...childEnv(runDir), ...env }, detached: true, stdio: ['pipe', 'pipe', 'pipe'] });
