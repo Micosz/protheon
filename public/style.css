@@ -624,8 +624,8 @@ dialog textarea { padding: 8px 12px; border: 1px solid var(--edge); border-radiu
 :is(#theme, #figure) legend { margin-bottom: 4px; font-weight: 600; }
 input[type=radio], input[type=checkbox] { accent-color: var(--water); }
 .actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
-.actions [type=submit] { background: var(--pill); border-color: var(--pill); color: var(--on-pill); }
-.actions [type=submit]:hover:not(:disabled) { background: var(--water); border-color: var(--water); color: var(--ground); }
+.actions :is([type=submit], .primary) { background: var(--pill); border-color: var(--pill); color: var(--on-pill); }
+.actions :is([type=submit], .primary):hover:not(:disabled) { background: var(--water); border-color: var(--water); color: var(--ground); }
 #backups { display: grid; }
 #backups li { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 0; border-bottom: 1px solid var(--rule); font-size: .9rem; }
 [role=alert] { color: var(--bad); }
