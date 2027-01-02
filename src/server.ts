@@ -86,7 +86,7 @@ const headers = {
 const previewPolicy = "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; base-uri 'none'; form-action 'none'; frame-ancestors 'self'";
 /** A PDF viewed beside the chat inside Protheon.app. WebKit refuses PDFs in a sandboxed iframe; CSP blocks scripts and network. */
 const pdfPolicy = "default-src 'none'; frame-ancestors 'self'";
-const looks: Record<string, string[]> = { theme: ['light', 'dark', 'auto'], sidebar: ['open', 'closed'], figure: ['cloud', 'grass'] }; // The first is the default.
+const looks: Record<string, string[]> = { theme: ['light', 'dark', 'auto'], sidebar: ['open', 'closed'], figure: ['cloud', 'grass'], quotaMode: ['manual', 'switch', 'resume'] }; // The first is the default.
 const files: Record<string, [string, string]> = {
   '/': ['index.html', 'text/html; charset=utf-8'],
   '/app.js': ['app.js', 'text/javascript; charset=utf-8'],
@@ -241,9 +241,38 @@ export async function startServer(options: ServerOptions) {
       return pickDefaultModel(defaults, scope, agentName, models[agentName]);
     },
     onEvent: (event) => streams.forEach((res) => writeEvent(res, event)),
-    onEnd: ({ chatId, status }) => options.onRunEnd?.({ chatId, status, title: findChat(chatId).title }),
+    onEnd: ({ chatId, status }) => {
+      options.onRunEnd?.({ chatId, status, title: findChat(chatId).title });
+      if (status !== 'quota_exhausted') return;
+      const mode = db.get<{ value: string }>("SELECT value FROM settings WHERE key = 'quotaMode'")?.value ?? 'manual';
+      if (mode !== 'resume') return;
+      const last = db.get<{ id: string; agent: AgentName; model: string | null; effort: string | null; kind: string }>(
+        'SELECT id, agent, model, effort, kind FROM runs WHERE chat_id = ? ORDER BY rowid DESC LIMIT 1', chatId);
+      if (!last || last.kind !== 'chat' || retriedOnQuota.has(last.id)) return;
+      retriedOnQuota.add(last.id);
+      const agent = options.agents[last.agent];
+      if (!agent) return;
+      void agent.quota().then((q) => {
+        const nextReset = q?.windows.map((w) => w.resetsAt).filter((t): t is number => typeof t === 'number' && t > nowFn()).sort((a, b) => a - b)[0];
+        if (!nextReset || nextReset - nowFn() > 12 * 3600_000) return;
+        const timer = setTimeout(() => {
+          quotaTimers.delete(chatId);
+          const stillLatest = db.get<{ id: string }>('SELECT id FROM runs WHERE chat_id = ? ORDER BY rowid DESC LIMIT 1', chatId)?.id === last.id;
+          const stillResume = (db.get<{ value: string }>("SELECT value FROM settings WHERE key = 'quotaMode'")?.value ?? 'manual') === 'resume';
+          if (stillLatest && stillResume && ready && lease.state().state !== 'locked' && lease.state().state !== 'choose') {
+            void runner.send(chatId, last.agent, { model: last.model, effort: last.effort }, { type: 'retry', runId: last.id }).catch(() => {});
+          }
+        }, Math.max(1000, nextReset - nowFn()));
+        timer.unref?.();
+        const prev = quotaTimers.get(chatId);
+        if (prev) clearTimeout(prev);
+        quotaTimers.set(chatId, timer);
+      }).catch(() => {});
+    },
   });
   const nowFn = options.now ?? Date.now;
+  const retriedOnQuota = new Set<string>();
+  const quotaTimers = new Map<string, NodeJS.Timeout>();
   const scheduler = createScheduler({
     db, agents: options.agents, rules, now: nowFn,
     intervalMs: options.scheduleMs ?? 30_000,

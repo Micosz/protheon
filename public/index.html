@@ -269,6 +269,12 @@
         <label><input type="radio" name="figure" value="cloud"> Cloud</label>
         <label><input type="radio" name="figure" value="grass"> Grass flower</label>
       </fieldset>
+      <fieldset id="quota-mode">
+        <legend>When quota runs out</legend>
+        <label><input type="radio" name="quotaMode" value="manual"> Manual (stop and wait)</label>
+        <label><input type="radio" name="quotaMode" value="switch"> Ask to switch AI</label>
+        <label><input type="radio" name="quotaMode" value="resume"> Resume once when reset</label>
+      </fieldset>
       <h3>Default models</h3>
       <p class="notice">Choose which model each agent starts with when Default is selected. If a saved model is unavailable later, Protheon falls back to Auto.</p>
       <div id="default-models" class="default-models"></div>
