@@ -1,4 +1,5 @@
 // Protheon.app: a window for the local Protheon server. It starts the server, shows its page, and stops it on quit.
+import Carbon.HIToolbox
 import Cocoa
 import UserNotifications
 import WebKit
@@ -24,6 +25,10 @@ final class App: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDele
   var quitting = false
   var window: NSWindow!
   var web: WKWebView!
+  var statusItem: NSStatusItem!
+  var quickPanel: NSPanel!
+  var quickInput: NSTextField!
+  var hotKeyRef: EventHotKeyRef?
 
   func applicationDidFinishLaunching(_ notification: Notification) {
     NSWindow.allowsAutomaticWindowTabbing = false
@@ -56,6 +61,7 @@ final class App: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDele
     window.contentView = content
     window.center()
     window.setFrameAutosaveName("main")
+    setupMenuBarAndQuickCapture()
     showWindow()
     startServer()
   }
@@ -335,6 +341,113 @@ final class App: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDele
   @objc func smaller() { web.pageZoom = max(0.6, web.pageZoom - 0.1) }
   @objc func normalSize() { web.pageZoom = 1 }
   @objc func reload() { if ready { web.reload() } }
+
+  // MARK: Menu Bar & Quick Capture (#35)
+
+  func setupMenuBarAndQuickCapture() {
+    statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+    if let button = statusItem.button {
+      if let icon = NSImage(systemSymbolName: "bubble.left.and.text.bubble.right", accessibilityDescription: "Protheon") {
+        icon.isTemplate = true
+        button.image = icon
+      } else {
+        button.title = "P"
+      }
+      button.toolTip = "Protheon Quick Ask (⌥Space)"
+    }
+    let menu = NSMenu()
+    menu.addItem(NSMenuItem(title: "Quick Ask… (⌥Space)", action: #selector(toggleQuickCapture), keyEquivalent: ""))
+    menu.addItem(NSMenuItem(title: "Open Protheon", action: #selector(openMainWindow), keyEquivalent: ""))
+    menu.addItem(.separator())
+    menu.addItem(NSMenuItem(title: "Quit Protheon", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
+    statusItem.menu = menu
+
+    let panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 460, height: 64),
+                        styleMask: [.titled, .closable, .nonactivatingPanel, .utilityWindow],
+                        backing: .buffered, defer: false)
+    panel.title = "Quick Ask"
+    panel.level = .floating
+    panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+    panel.hidesOnDeactivate = true
+    panel.isReleasedWhenClosed = false
+
+    let input = NSTextField(frame: NSRect(x: 14, y: 16, width: 356, height: 32))
+    input.placeholderString = "Ask Protheon…"
+    input.font = .systemFont(ofSize: 14)
+    input.target = self
+    input.action = #selector(submitQuickCapture)
+
+    let send = NSButton(frame: NSRect(x: 378, y: 14, width: 68, height: 36))
+    send.title = "Send"
+    send.bezelStyle = .rounded
+    send.keyEquivalent = "\r"
+    send.target = self
+    send.action = #selector(submitQuickCapture)
+
+    let holder = NSView(frame: NSRect(x: 0, y: 0, width: 460, height: 64))
+    holder.addSubview(input)
+    holder.addSubview(send)
+    panel.contentView = holder
+    quickPanel = panel
+    quickInput = input
+
+    registerQuickHotKey()
+  }
+
+  func registerQuickHotKey() {
+    let hotKeyID = EventHotKeyID(signature: 0x50525448, id: 1) // "PRTH"
+    let status = RegisterEventHotKey(UInt32(kVK_Space), UInt32(optionKey), hotKeyID, GetApplicationEventTarget(), 0, &hotKeyRef)
+    guard status == noErr else { return }
+    var eventSpec = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
+    InstallEventHandler(GetApplicationEventTarget(), { _, _, userData in
+      guard let userData else { return noErr }
+      let app = Unmanaged<App>.fromOpaque(userData).takeUnretainedValue()
+      DispatchQueue.main.async { app.toggleQuickCapture() }
+      return noErr
+    }, 1, &eventSpec, Unmanaged.passUnretained(self).toOpaque(), nil)
+  }
+
+  @objc func openMainWindow() { showWindow() }
+
+  @objc func toggleQuickCapture() {
+    if quickPanel.isVisible {
+      quickPanel.orderOut(nil)
+      return
+    }
+    if let screen = NSScreen.main?.visibleFrame {
+      let x = screen.midX - quickPanel.frame.width / 2
+      let y = screen.midY + screen.height * 0.2
+      quickPanel.setFrameOrigin(NSPoint(x: x, y: y))
+    } else {
+      quickPanel.center()
+    }
+    quickInput.stringValue = ""
+    quickPanel.makeKeyAndOrderFront(nil)
+    quickPanel.makeFirstResponder(quickInput)
+    NSApp.activate(ignoringOtherApps: true)
+  }
+
+  @objc func submitQuickCapture() {
+    let prompt = quickInput.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !prompt.isEmpty else { return }
+    quickPanel.orderOut(nil)
+    showWindow()
+    guard ready else { return }
+    web.callAsyncJavaScript(
+      """
+      const newBtn = document.getElementById('new-chat');
+      if (newBtn) newBtn.click();
+      setTimeout(() => {
+        const box = document.querySelector('#desk .composer textarea') || document.querySelector('textarea');
+        if (!box) return;
+        box.value = text;
+        box.dispatchEvent(new Event('input', { bubbles: true }));
+        box.focus();
+      }, 150);
+      """,
+      arguments: ["text": prompt], in: nil, in: .page
+    )
+  }
   @objc func openFolder() {
     showWindow()
     if window.attachedSheet == nil { pickFolder { if let folder = $0 { self.open(folder: folder) } } }
