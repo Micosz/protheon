@@ -1,3 +1,22 @@
+export function parseQuestionCard(text) {
+  if (typeof text !== 'string') return null;
+  const matches = [...text.matchAll(/```protheon-question\s*\n([\s\S]*?)\n```/g)];
+  if (!matches.length) return null;
+  try {
+    const data = JSON.parse(matches.at(-1)[1]);
+    if (!data || typeof data.question !== 'string' || !data.question.trim()) return null;
+    if (!Array.isArray(data.options)) return null;
+    const options = data.options
+      .filter((item) => typeof item === 'string' && item.trim())
+      .map((item) => item.trim().slice(0, 200))
+      .slice(0, 6);
+    if (options.length < 2) return null;
+    return { question: data.question.trim().slice(0, 400), options };
+  } catch {
+    return null;
+  }
+}
+
 /** Agent text is untrusted: it becomes text nodes only, never HTML. Links go to http and https only, and images are never loaded. */
 export function renderText(text, doc) {
   const el = (tag, ...children) => {
