@@ -1373,18 +1373,79 @@ export function createPane(root, ctx) {
     return true;
   }
 
+  /* Quote reply on selected answer text */
+  const quoteBtn = element('button', { type: 'button', className: 'quote-reply', textContent: 'Reply', hidden: true });
+  let quotedSelection = '';
+  quoteBtn.addEventListener('pointerdown', (event) => event.preventDefault());
+  quoteBtn.addEventListener('click', () => {
+    const selected = quotedSelection.trim();
+    if (!selected) return;
+    const quoted = selected.split('\n').map((line) => `> ${line}`).join('\n');
+    const input = q('text');
+    input.value = input.value.trim() ? `${input.value}\n\n${quoted}\n\n` : `${quoted}\n\n`;
+    input.focus();
+    fit();
+    drawComposer();
+    window.getSelection()?.removeAllRanges();
+    quoteBtn.hidden = true;
+    quotedSelection = '';
+  });
+  root.append(quoteBtn);
+
+  function updateQuoteReply() {
+    const sel = window.getSelection();
+    if (!sel || sel.isCollapsed || !sel.rangeCount) {
+      quoteBtn.hidden = true;
+      quotedSelection = '';
+      return;
+    }
+    const text = sel.toString().trim();
+    if (!text) {
+      quoteBtn.hidden = true;
+      quotedSelection = '';
+      return;
+    }
+    const range = sel.getRangeAt(0);
+    const node = range.commonAncestorContainer.nodeType === 1 ? range.commonAncestorContainer : range.commonAncestorContainer.parentElement;
+    if (!node || !q('log').contains(node) || !node.closest('article:not(.user)') || node.closest('button, input, textarea, select')) {
+      quoteBtn.hidden = true;
+      quotedSelection = '';
+      return;
+    }
+    const rect = range.getBoundingClientRect();
+    const host = root.getBoundingClientRect();
+    if (!rect.width && !rect.height) {
+      quoteBtn.hidden = true;
+      quotedSelection = '';
+      return;
+    }
+    quotedSelection = text;
+    quoteBtn.hidden = false;
+    const left = Math.max(8, Math.min(rect.right - host.left - quoteBtn.offsetWidth, host.width - quoteBtn.offsetWidth - 8));
+    const top = Math.max(8, rect.top - host.top - quoteBtn.offsetHeight - 6);
+    quoteBtn.style.left = `${left}px`;
+    quoteBtn.style.top = `${top}px`;
+  }
+
   /* Wire pane-local DOM listeners */
   root.addEventListener('pointerdown', () => ctx.onFocus(pane));
   root.addEventListener('focusin', () => ctx.onFocus(pane));
   q('log').addEventListener('scroll', () => {
     markRail();
+    quoteBtn.hidden = true;
     ctx.waterScroll(pane, q('log').scrollTop);
   }, { passive: true });
   q('tuner').addEventListener('beforetoggle', (event) => { if (event.newState === 'open') placeTuner(); });
-  onWin('resize', () => { if (q('tuner').matches(':popover-open')) placeTuner(); });
+  onWin('resize', () => { if (q('tuner').matches(':popover-open')) placeTuner(); quoteBtn.hidden = true; });
   q('menu').addEventListener('click', (event) => { if (event.target.closest('button')) q('menu').open = false; });
-  onDoc('pointerdown', (event) => { if (!q('menu').contains(event.target)) q('menu').open = false; });
-  onDoc('selectionchange', () => { if (caret >= 0 && document.activeElement === q('text') && q('text').selectionStart !== caret) suggest(); });
+  onDoc('pointerdown', (event) => {
+    if (!q('menu').contains(event.target)) q('menu').open = false;
+    if (!quoteBtn.contains(event.target)) quoteBtn.hidden = true;
+  });
+  onDoc('selectionchange', () => {
+    if (caret >= 0 && document.activeElement === q('text') && q('text').selectionStart !== caret) suggest();
+    updateQuoteReply();
+  });
   onDoc('keydown', (event) => {
     if (event.key === 'Escape' && !q('find').hidden && !event.defaultPrevented && !event.isComposing && event.keyCode !== 229) {
       if (root.contains(document.activeElement) || ctx.isActive(pane)) {
