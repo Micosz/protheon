@@ -1781,6 +1781,15 @@ function setFigure(value) {
 }
 $('figure').addEventListener('change', guard(async (event) => setFigure((await api('PATCH', 'settings', { figure: event.target.value })).figure)));
 
+function setQuotaMode(value) {
+  const mode = ['manual', 'switch', 'resume'].includes(value) ? value : 'manual';
+  for (const input of $('quota-mode').querySelectorAll('input')) input.checked = input.value === mode;
+}
+$('quota-mode').addEventListener('change', guard(async (event) => {
+  setQuotaMode((await api('PATCH', 'settings', { quotaMode: event.target.value })).quotaMode);
+  showToast('Quota mode saved');
+}));
+
 function setDefaultModels(value) {
   if (!value) return;
   defaultModels = value;
@@ -2230,6 +2239,7 @@ await guard(async () => {
     const status = await whenReady();
     setTheme(status.theme);
     setFigure(status.figure);
+    setQuotaMode(status.quotaMode);
     setDefaultModels(status.defaultModels);
     document.body.classList.toggle('nav-closed', status.sidebar === 'closed');
     available = showAgents(status);

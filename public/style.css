@@ -628,8 +628,8 @@ dialog textarea { padding: 8px 12px; border: 1px solid var(--edge); border-radiu
 #project-links :is(button, .check) { flex: none; }
 .pick { display: flex; gap: 8px; }
 .pick button { flex: none; }
-#theme, #figure { display: flex; flex-wrap: wrap; gap: 4px 20px; margin: 0; padding: 0; border: 0; }
-:is(#theme, #figure) legend { margin-bottom: 4px; font-weight: 600; }
+#theme, #figure, #quota-mode { display: flex; flex-wrap: wrap; gap: 4px 20px; margin: 0; padding: 0; border: 0; }
+:is(#theme, #figure, #quota-mode) legend { margin-bottom: 4px; font-weight: 600; }
 input[type=radio], input[type=checkbox] { accent-color: var(--water); }
 .actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
 .actions :is([type=submit], .primary) { background: var(--pill); border-color: var(--pill); color: var(--on-pill); }
