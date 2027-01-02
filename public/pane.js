@@ -1,7 +1,7 @@
 import { fileWord, matching, quotaWarning, quoted } from './composer.js';
 import { findText } from './find.js';
 import { formatPickedMessage, pickedChipLabel } from './picker.js';
-import { renderText } from './render.js';
+import { parseQuestionCard, renderText } from './render.js';
 import { sumUsage, usageOfRuns } from './usage.js';
 
 let nextPaneId = 0;
@@ -523,8 +523,44 @@ export function createPane(root, ctx) {
         const suggestion = events.findLast((event) => event.type === 'suggestion')?.payload?.text;
         if (typeof suggestion === 'string' && suggestion.trim()) nodes.push(suggestionButton(suggestion.trim()));
       }
+      if (latest && run.kind === 'chat' && run.status === 'succeeded' && !current.runs.some(activeRun) && !dismissedQuestions.has(run.id)) {
+        const parsed = parseQuestionCard(answer.text);
+        if (parsed) nodes.push(questionCard(run.id, parsed));
+      }
     }
     return nodes;
+  }
+
+  const dismissedQuestions = new Set();
+
+  function questionCard(runId, { question, options }) {
+    const card = element('section', { className: 'question-card', ariaLabel: 'Question choices' });
+    card.append(element('p', { className: 'question-text', textContent: question }));
+    const sendAnswer = async (value) => {
+      const text = value.trim();
+      if (!text) return;
+      dismissedQuestions.add(runId);
+      const choice = { agent, ...chosen[agent] };
+      await api('POST', `chats/${current.chat.id}/messages`, { ...choice, text, queue: true });
+      await reload();
+    };
+    const choices = element('div', { className: 'question-options' },
+      ...options.map((option, idx) => {
+        const btn = element('button', { type: 'button', className: 'question-option', textContent: `${String.fromCharCode(65 + idx)}. ${option}`, disabled: ctx.getReadOnly() });
+        btn.addEventListener('click', guard(() => sendAnswer(option)));
+        return btn;
+      }));
+    const other = element('input', { type: 'text', placeholder: 'Or type your own answer...', ariaLabel: 'Custom answer', disabled: ctx.getReadOnly() });
+    const sendBtn = element('button', { type: 'button', className: 'primary', textContent: 'Send', disabled: ctx.getReadOnly() });
+    sendBtn.addEventListener('click', guard(() => sendAnswer(other.value)));
+    other.addEventListener('keydown', (event) => { if (event.key === 'Enter' && !event.isComposing) guard(() => sendAnswer(other.value))(); });
+    const skip = element('button', { type: 'button', className: 'quiet', textContent: 'Skip' });
+    skip.addEventListener('click', () => { dismissedQuestions.add(runId); card.remove(); });
+    const reply = element('button', { type: 'button', className: 'quiet', textContent: 'Reply in chat' });
+    reply.addEventListener('click', () => { dismissedQuestions.add(runId); card.remove(); q('text').focus(); });
+    const actions = element('div', { className: 'question-actions' }, other, sendBtn, skip, reply);
+    card.append(choices, actions);
+    return card;
   }
 
   function suggestionButton(text) {
